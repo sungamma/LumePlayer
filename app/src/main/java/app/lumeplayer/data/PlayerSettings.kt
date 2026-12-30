@@ -67,6 +67,17 @@ class PlayerSettings(context: Context) {
             prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATE, value).apply()
         }
 
+    /** 防剧透（参照 Infuse Hide Spoilers，默认关）：未看单集剧照模糊、
+     *  简介隐藏，看过或看到一半的集不受影响。 */
+    var hideSpoilers: Boolean
+        get() = prefs.getBoolean(KEY_HIDE_SPOILERS, false)
+        set(value) { prefs.edit().putBoolean(KEY_HIDE_SPOILERS, value).apply() }
+
+    /** 海报墙紧凑密度（默认关=舒适）：开后网格列更密，一屏看更多。 */
+    var posterCompact: Boolean
+        get() = prefs.getBoolean(KEY_POSTER_COMPACT, false)
+        set(value) { prefs.edit().putBoolean(KEY_POSTER_COMPACT, value).apply() }
+
     var gesturesEnabled: Boolean
         get() = prefs.getBoolean(KEY_GESTURES, true)
         set(value) { prefs.edit().putBoolean(KEY_GESTURES, value).apply() }
@@ -267,6 +278,8 @@ class PlayerSettings(context: Context) {
         private const val KEY_LONG_PRESS_SPEED = "long_press_speed"
         private const val KEY_SKIP = "skip_intro_outro"
         private const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
+        private const val KEY_HIDE_SPOILERS = "hide_spoilers"
+        private const val KEY_POSTER_COMPACT = "poster_compact"
         private const val KEY_MANUAL_INTRO = "manual_intro_sec"
         private const val KEY_MANUAL_OUTRO = "manual_outro_sec"
         private const val KEY_SUB_SIZE = "subtitle_size"

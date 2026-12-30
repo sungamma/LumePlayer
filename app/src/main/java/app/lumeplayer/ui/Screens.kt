@@ -65,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -986,7 +987,7 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                 if (filter == LibraryFilter.All && year == null) "这个媒体库是空的"
                 else "没有符合筛选的条目，换个筛选试试",
                 color = TextDim)
-            else -> LazyVerticalGrid(GridCells.Adaptive(if (isTv) 170.dp else 104.dp),
+            else -> LazyVerticalGrid(GridCells.Adaptive(posterCellDp(isTv)),
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -1028,6 +1029,19 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
     }
 }
 
+/** 海报墙格宽：紧凑密度一屏更多（设置「外观与动画」可切）。 */
+@Composable
+private fun posterCellDp(isTv: Boolean): androidx.compose.ui.unit.Dp {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val compact = remember { PlayerSettings(ctx).posterCompact }
+    return when {
+        isTv && compact -> 140.dp
+        isTv -> 170.dp
+        compact -> 88.dp
+        else -> 104.dp
+    }
+}
+
 /**
  * 板块「查看全部」/类型筛选共用海报网格页：条目快照直接展示，
  * TV 初始焦点落第一张，返回由导航层恢复上一页焦点。
@@ -1057,7 +1071,7 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
             Text("这里暂时没有内容", color = TextDim)
         } else {
             LazyVerticalGrid(
-                GridCells.Adaptive(if (isTv) 170.dp else 104.dp),
+                GridCells.Adaptive(posterCellDp(isTv)),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.weight(1f)) {
@@ -1733,13 +1747,21 @@ private fun episodeLabel(ep: MediaItem): String {
 
 @Composable
 private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean, onClick: () -> Unit) {
+    val epSettingsContext = androidx.compose.ui.platform.LocalContext.current
+    val hideSpoiler = remember(ep.id) {
+        PlayerSettings(epSettingsContext).hideSpoilers &&
+            !ep.played && ep.progressFraction <= 0f
+    }
     FocusableCard(onClick = onClick) {
         Row(Modifier.fillMaxWidth().padding(10.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(if (isTv) 190.dp else 140.dp).aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(8.dp)).background(Surface2)) {
                 api.imageUrl(ep, "Primary", 360)?.let {
-                    SafeAsyncImage(it, ep.name, Modifier.matchParentSize())
+                    SafeAsyncImage(it, ep.name,
+                        Modifier.matchParentSize()
+                            .then(if (hideSpoiler) Modifier.blur(18.dp)
+                                  else Modifier))
                 }
                 if (ep.progressFraction > 0f && !ep.played) {
                     LinearProgressIndicator(
@@ -1769,7 +1791,11 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean, onClick: () -
                     Spacer(Modifier.height(4.dp))
                     Text(meta, color = if (ep.played) Accent else TextDim, fontSize = 13.sp)
                 }
-                ep.overview?.let {
+                if (hideSpoiler) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("防剧透已开启，看完解锁简介", color = TextDim,
+                        fontSize = 13.sp)
+                } else ep.overview?.let {
                     Spacer(Modifier.height(6.dp))
                     Text(it, color = TextDim, fontSize = 13.sp, lineHeight = 18.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -2301,7 +2327,7 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
             loadingFirst -> Box(Modifier.weight(1f)) { LoadingBox() }
             items.isEmpty() -> Text("服务器里暂无收录这位演职员的作品",
                 color = TextDim, fontSize = 14.sp)
-            else -> LazyVerticalGrid(GridCells.Adaptive(if (isTv) 170.dp else 104.dp),
+            else -> LazyVerticalGrid(GridCells.Adaptive(posterCellDp(isTv)),
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -2362,6 +2388,8 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         mutableStateOf(resolveAnimationEnhanced(context, playerSettings))
     }
     var gesturesEnabled by remember { mutableStateOf(playerSettings.gesturesEnabled) }
+    var hideSpoilers by remember { mutableStateOf(playerSettings.hideSpoilers) }
+    var posterCompact by remember { mutableStateOf(playerSettings.posterCompact) }
     var skipEnabled by remember { mutableStateOf(playerSettings.skipIntroOutro) }
     var manualIntroSec by remember { mutableStateOf(playerSettings.manualIntroSec) }
     var manualOutroSec by remember { mutableStateOf(playerSettings.manualOutroSec) }
@@ -2786,6 +2814,23 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 })
             }
         }
+        Spacer(Modifier.height(14.dp))
+        StaticCard {
+            Row(Modifier.fillMaxWidth().padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("海报墙紧凑密度", color = TextMain, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold)
+                    Text("媒体库与查看全部网格更密，一屏看更多海报；" +
+                        "关闭为舒适大海报。", color = TextDim, fontSize = 13.sp)
+                }
+                Spacer(Modifier.width(16.dp))
+                LumeSwitch(checked = posterCompact, onCheckedChange = {
+                    posterCompact = it
+                    playerSettings.posterCompact = it
+                })
+            }
+        }
         }
         if (category == "播放") {
         SettingsSection(Icons.Filled.PlayCircle, "播放")
@@ -2810,6 +2855,24 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 LumeSwitch(checked = autoPlayNext, onCheckedChange = {
                     autoPlayNext = it
                     playerSettings.autoPlayNext = it
+                })
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        StaticCard {
+            Row(Modifier.fillMaxWidth().padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("防剧透", color = TextMain, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold)
+                    Text("未看单集的剧照模糊、简介隐藏；" +
+                        "看过或看到一半的集不受影响。",
+                        color = TextDim, fontSize = 13.sp)
+                }
+                Spacer(Modifier.width(16.dp))
+                LumeSwitch(checked = hideSpoilers, onCheckedChange = {
+                    hideSpoilers = it
+                    playerSettings.hideSpoilers = it
                 })
             }
         }
