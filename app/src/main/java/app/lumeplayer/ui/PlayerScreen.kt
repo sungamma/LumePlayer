@@ -1,0 +1,335 @@
+package app.lumeplayer.ui
+
+import android.view.SurfaceView
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import app.lumeplayer.data.EmbyApi
+import app.lumeplayer.data.MediaItem
+import app.lumeplayer.data.MediaSource
+import app.lumeplayer.data.Ticks
+import app.lumeplayer.player.DlnaCast
+import app.lumeplayer.player.DlnaDevice
+import app.lumeplayer.player.EngineKind
+import app.lumeplayer.player.EngineSelector
+import app.lumeplayer.player.PlayRequest
+import app.lumeplayer.player.PlaybackReporter
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * 统一播放界面：按杜比判定选引擎（mpv / DV），App 内播放不跳转。
+ * 手机触摸点按显隐控制层；TV 遥控器左右快进退、确定暂停/播放、上下调出控制层。
+ */
+@Composable
+fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolean,
+                 onBack: () -> Unit) {
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val scope = rememberCoroutineScope()
+    val engineKind = remember(source) { EngineSelector.select(source) }
+    val engine = remember(engineKind) { EngineSelector.create(context, engineKind) }
+    val reporter = remember { PlaybackReporter(api, item.id, source?.id, scope) }
+
+    var playing by remember { mutableStateOf(false) }
+    var buffering by remember { mutableStateOf(true) }
+    var positionMs by remember { mutableLongStateOf(0) }
+    var durationMs by remember { mutableLongStateOf(0) }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var trackDialog by remember { mutableStateOf<String?>(null) } // "audio" / "subtitle"
+    val rootFocus = remember { FocusRequester() }
+
+    DisposableEffect(Unit) {
+        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        engine.onStateChanged = { p, b -> playing = p; buffering = b }
+        engine.onEnded = { onBack() }
+        engine.onError = { error = it }
+        onDispose {
+            reporter.stop(engine)
+            engine.release()
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+    LaunchedEffect(Unit) {
+        runCatching { rootFocus.requestFocus() }
+        engine.load(PlayRequest(
+            url = api.directStreamUrl(item.id, source?.id),
+            headers = api.streamHeaders(),
+            title = item.displayTitle,
+            startPositionMs = Ticks.ticksToMs(item.playbackPositionTicks),
+        ))
+        reporter.start(engine)
+        while (true) {
+            positionMs = engine.positionMs()
+            durationMs = engine.durationMs()
+            delay(500)
+        }
+    }
+    LaunchedEffect(controlsVisible, playing) {
+        if (controlsVisible && playing) {
+            delay(5000)
+            controlsVisible = false
+        }
+    }
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .focusRequester(rootFocus).focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.DirectionLeft -> { engine.seekTo(positionMs - 10_000); controlsVisible = true; true }
+                    Key.DirectionRight -> { engine.seekTo(positionMs + 10_000); controlsVisible = true; true }
+                    Key.DirectionUp, Key.DirectionDown -> { controlsVisible = true; true }
+                    Key.DirectionCenter, Key.Enter, Key.Spacebar -> {
+                        if (playing) engine.pause() else engine.play()
+                        controlsVisible = true; true
+                    }
+                    Key.MediaPlayPause -> {
+                        if (playing) engine.pause() else engine.play(); true
+                    }
+                    else -> false
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { controlsVisible = !controlsVisible })
+            }
+    ) {
+        AndroidView(
+            factory = { ctx -> SurfaceView(ctx).also { engine.attach(it) } },
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (buffering && error == null) {
+            CircularProgressIndicator(color = Accent, modifier = Modifier.align(Alignment.Center))
+        }
+        error?.let {
+            Column(Modifier.align(Alignment.Center).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("播放失败：$it", color = Color.White, fontSize = 16.sp)
+                Spacer(Modifier.height(14.dp))
+                Button(onClick = onBack) { Text("返回") }
+            }
+        }
+        if (controlsVisible && error == null) {
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.65f)).padding(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onBack) { Text("‹ 返回", color = Color.White) }
+                    Text(item.displayTitle, color = Color.White, fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(if (engineKind == EngineKind.DV) "DV 内核" else "mpv 内核",
+                        color = Accent, fontSize = 13.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(Ticks.formatMs(positionMs), color = Color.White, fontSize = 13.sp)
+                    Slider(
+                        value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
+                        onValueChange = { fraction ->
+                            if (durationMs > 0) engine.seekTo((fraction * durationMs).toLong())
+                        },
+                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                    )
+                    Text(Ticks.formatMs(durationMs), color = Color.White, fontSize = 13.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = { if (playing) engine.pause() else engine.play() }) {
+                        Text(if (playing) "⏸ 暂停" else "▶ 播放")
+                    }
+                    Button(onClick = { engine.seekTo(positionMs - 10_000) }) { Text("-10s") }
+                    Button(onClick = { engine.seekTo(positionMs + 10_000) }) { Text("+10s") }
+                    Button(onClick = { trackDialog = "audio" }) { Text("音轨") }
+                    Button(onClick = { trackDialog = "subtitle" }) { Text("字幕") }
+                    Button(onClick = {
+                        speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; else -> 1f }
+                        engine.setSpeed(speed)
+                    }) { Text("${speed}x") }
+                }
+            }
+        }
+    }
+
+    trackDialog?.let { kind ->
+        val tracks = if (kind == "audio") engine.audioTracks() else engine.subtitleTracks()
+        AlertDialog(
+            onDismissRequest = { trackDialog = null },
+            title = { Text(if (kind == "audio") "选择音轨" else "选择字幕") },
+            text = {
+                LazyColumn {
+                    if (kind == "subtitle") {
+                        item {
+                            Text("关闭字幕", fontSize = 16.sp,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable { engine.selectSubtitleTrack(null); trackDialog = null }
+                                    .padding(vertical = 12.dp))
+                        }
+                    }
+                    if (tracks.isEmpty()) {
+                        item { Text("暂无可选轨道（播放开始后重试）", color = TextDim) }
+                    }
+                    items(tracks) { track ->
+                        Text(track.label, fontSize = 16.sp,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    if (kind == "audio") engine.selectAudioTrack(track.id)
+                                    else engine.selectSubtitleTrack(track.id)
+                                    trackDialog = null
+                                }
+                                .padding(vertical = 12.dp))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { trackDialog = null }) { Text("关闭") }
+            },
+        )
+    }
+}
+
+/** 投屏界面：发现 DLNA 设备 → 推送直连地址 → 播放/暂停/停止/拖动/状态同步。 */
+@Composable
+fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolean,
+               onBack: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var devices by remember { mutableStateOf<List<DlnaDevice>?>(null) }
+    var selected by remember { mutableStateOf<DlnaDevice?>(null) }
+    var status by remember { mutableStateOf("") }
+    var castPosition by remember { mutableLongStateOf(0) }
+    var castDuration by remember { mutableLongStateOf(0) }
+    var transportState by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        status = "正在搜索局域网投屏设备…"
+        devices = runCatching { DlnaCast.discover() }.getOrElse { emptyList() }
+        status = if (devices.isNullOrEmpty()) "没找到投屏设备，确认电视/盒子已开机且在同一局域网"
+                 else "选择要投屏的设备"
+    }
+    LaunchedEffect(selected) {
+        val device = selected ?: return@LaunchedEffect
+        while (true) {
+            runCatching { DlnaCast.state(device) }.onSuccess { state ->
+                transportState = state.transportState
+                castPosition = state.positionMs
+                castDuration = state.durationMs
+            }
+            delay(2000)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(Bg).padding(20.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("‹ 返回", color = Accent, fontSize = 16.sp) }
+            Text("投屏", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        }
+        Text(item.displayTitle, color = TextDim, fontSize = 15.sp)
+        Spacer(Modifier.height(8.dp))
+        Text(status, color = TextDim, fontSize = 14.sp)
+        Spacer(Modifier.height(16.dp))
+        if (devices == null) {
+            CircularProgressIndicator(color = Accent)
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(devices!!) { device ->
+                    FocusableCard(onClick = {
+                        selected = device
+                        status = "正在推送到 ${device.name}…"
+                        scope.launch {
+                            runCatching {
+                                DlnaCast.cast(device, api.directStreamUrl(item.id, source?.id),
+                                    item.displayTitle)
+                            }.onSuccess { status = "已投屏到 ${device.name}" }
+                             .onFailure { status = "投屏失败：${it.message}" }
+                        }
+                    }) {
+                        Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                            Text(device.name, color = TextMain, fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text(device.location, color = TextDim, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+        selected?.let { device ->
+            Spacer(Modifier.height(24.dp))
+            Text("状态：$transportState", color = TextMain, fontSize = 15.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(Ticks.formatMs(castPosition), color = TextDim, fontSize = 13.sp)
+                Slider(
+                    value = if (castDuration > 0) castPosition.toFloat() / castDuration else 0f,
+                    onValueChange = { fraction ->
+                        if (castDuration > 0) scope.launch {
+                            runCatching { DlnaCast.seek(device, (fraction * castDuration).toLong()) }
+                        }
+                    },
+                    modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                )
+                Text(Ticks.formatMs(castDuration), color = TextDim, fontSize = 13.sp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = { scope.launch { runCatching { DlnaCast.play(device) } } }) {
+                    Text("▶ 播放")
+                }
+                Button(onClick = { scope.launch { runCatching { DlnaCast.pause(device) } } }) {
+                    Text("⏸ 暂停")
+                }
+                Button(onClick = {
+                    scope.launch { runCatching { DlnaCast.stop(device) } }
+                    selected = null; status = "已停止投屏"
+                }) { Text("停止") }
+            }
+        }
+    }
+}
