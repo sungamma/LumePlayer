@@ -2076,7 +2076,8 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                    onAggregateChange: (Boolean) -> Unit,
                    onToggleAggregateInclude: (String, Boolean) -> Unit,
                    onLogout: () -> Unit,
-                   onAnimationChange: (Boolean) -> Unit = {}) {
+                   onAnimationChange: (Boolean) -> Unit = {},
+                   onConfigSynced: () -> Unit = {}) {
     val session = hub.current?.session
     val context = androidx.compose.ui.platform.LocalContext.current
     val playerSettings = remember { PlayerSettings(context) }
@@ -2202,6 +2203,8 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     color = TextMain, fontSize = 16.sp)
             }
         }
+        Spacer(Modifier.height(14.dp))
+        ConfigSyncCard(onSynced = onConfigSynced)
         renameTarget?.let { target ->
             AlertDialog(
                 onDismissRequest = { renameTarget = null },

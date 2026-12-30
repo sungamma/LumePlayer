@@ -1,0 +1,212 @@
+package app.lumeplayer.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.lumeplayer.data.ConfigSyncClient
+import app.lumeplayer.data.SyncMode
+import app.lumeplayer.data.SyncSection
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 设置页「配置同步」卡片：注册/账号密码登录/恢复密钥登录，
+ * 服务器列表与设置两区分开勾选，下载/上传/同步三种模式。
+ * 配置端到端加密，服务器只存密文；忘密码可用恢复密钥登录，
+ * 两者都丢不可恢复（不提供重置密码），注册时明示保存恢复密钥。
+ * TV 遥控器可操作全部输入与按钮（密钥可粘贴输入）。
+ */
+@Composable
+fun ConfigSyncCard(onSynced: () -> Unit) {
+    val context = LocalContext.current
+    val client = remember { ConfigSyncClient(context) }
+    val scope = rememberCoroutineScope()
+    var loggedIn by remember { mutableStateOf(client.accountStore.loggedIn) }
+    var email by remember {
+        mutableStateOf(client.accountStore.email ?: "")
+    }
+    var password by remember { mutableStateOf("") }
+    var recoveryText by remember { mutableStateOf("") }
+    var useKeyLogin by remember { mutableStateOf(false) }
+    var syncServers by remember { mutableStateOf(true) }
+    var syncSettings by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var newRecoveryKey by remember { mutableStateOf<String?>(null) }
+
+    fun run(action: suspend () -> String, after: () -> Unit = {}) {
+        if (busy) return
+        busy = true
+        status = "处理中…"
+        scope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) { action() } }
+            busy = false
+            status = result.getOrElse {
+                it.message ?: "操作失败，请检查网络后重试"
+            }
+            if (result.isSuccess) after()
+        }
+    }
+
+    StaticCard {
+        Column(Modifier.fillMaxWidth().padding(18.dp)) {
+            Text("配置同步", color = TextMain, fontSize = 16.sp,
+                fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text("登录后把服务器列表与设置加密同步到云端，换手机/盒子" +
+                "登录即可恢复。配置在本地加密后才上传，服务器只存密文。",
+                color = TextDim, fontSize = 13.sp)
+            Spacer(Modifier.height(12.dp))
+            if (!loggedIn) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Chip("账号密码登录", selected = !useKeyLogin) {
+                        useKeyLogin = false
+                    }
+                    Chip("恢复密钥登录", selected = useKeyLogin) {
+                        useKeyLogin = true
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(email, { email = it },
+                    label = { Text("邮箱") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                if (useKeyLogin) {
+                    OutlinedTextField(recoveryText, { recoveryText = it },
+                        label = { Text("恢复密钥（可粘贴）") },
+                        modifier = Modifier.fillMaxWidth())
+                } else {
+                    OutlinedTextField(password, { password = it },
+                        label = { Text("密码（至少 8 位）") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth())
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(enabled = !busy, onClick = {
+                        run({
+                            if (useKeyLogin) {
+                                client.keyLogin(email.trim(), recoveryText)
+                                "已用恢复密钥登录"
+                            } else {
+                                client.login(email.trim(), password)
+                                "登录成功"
+                            }
+                        }) { loggedIn = true; password = "" }
+                    }) { Text("登录") }
+                    if (!useKeyLogin) {
+                        TextButton(enabled = !busy, onClick = {
+                            run({
+                                newRecoveryKey =
+                                    client.register(email.trim(), password)
+                                "注册成功，请保存恢复密钥"
+                            }) { loggedIn = true; password = "" }
+                        }) { Text("注册新账号") }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("忘记密码可用恢复密钥登录；不提供重置密码，" +
+                    "密码与恢复密钥都丢失时云端配置不可恢复。",
+                    color = TextDim, fontSize = 12.sp)
+            } else {
+                Text("已登录：${client.accountStore.email ?: email}",
+                    color = TextMain, fontSize = 14.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(syncServers, { syncServers = it })
+                    Text("服务器列表", color = TextMain, fontSize = 14.sp)
+                    Checkbox(syncSettings, { syncSettings = it })
+                    Text("设置", color = TextMain, fontSize = 14.sp)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for (mode in SyncMode.entries) {
+                        Button(enabled = !busy, onClick = {
+                            val sections = buildSet {
+                                if (syncServers) add(SyncSection.Servers)
+                                if (syncSettings) add(SyncSection.Settings)
+                            }
+                            run({ client.runMode(mode, sections) }) {
+                                onSynced()
+                            }
+                        }) { Text(mode.label) }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("下载=云端覆盖本机；上传=本机覆盖云端；" +
+                    "同步=两边合并（服务器按条目并集、设置键并集）。",
+                    color = TextDim, fontSize = 12.sp)
+                TextButton(enabled = !busy, onClick = {
+                    client.logout()
+                    loggedIn = false
+                    status = "已退出同步账号（本机配置保留）"
+                }) { Text("退出同步账号", color = TextDim) }
+            }
+            status?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, color = Accent, fontSize = 13.sp)
+            }
+        }
+    }
+
+    newRecoveryKey?.let { key ->
+        AlertDialog(
+            onDismissRequest = { newRecoveryKey = null },
+            title = { Text("保存恢复密钥") },
+            text = {
+                Column {
+                    Text("这是你的恢复密钥（同步密钥），只显示这一次。" +
+                        "忘记密码时凭它登录；密码与密钥都丢失，" +
+                        "云端配置不可恢复。请抄下或复制保存到安全的地方。",
+                        color = TextDim, fontSize = 13.sp)
+                    Spacer(Modifier.height(12.dp))
+                    Text(key, color = TextMain, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val clipboard = context.getSystemService(
+                        Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(
+                        ClipData.newPlainText("LumePlayer 恢复密钥", key))
+                    status = "恢复密钥已复制"
+                    newRecoveryKey = null
+                }) { Text("复制密钥") }
+            },
+            dismissButton = {
+                TextButton(onClick = { newRecoveryKey = null }) {
+                    Text("我已保存")
+                }
+            },
+        )
+    }
+}

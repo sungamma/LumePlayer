@@ -233,7 +233,14 @@ fun LumePlayerApp() {
                                 libraryRestoreIds = emptyMap()
                                 switchTab(Screen.Home)
                             },
-                            onAnimationChange = { animationEnhanced = it })
+                            onAnimationChange = { animationEnhanced = it },
+                            onConfigSynced = {
+                                // 同步下载/合并后刷新账号与聚合模式
+                                applyAccounts(store.loadAccounts())
+                                aggregate = playerSettings.aggregateServers
+                                homeRestoreKey = null
+                                libraryRestoreIds = emptyMap()
+                            })
                         is Screen.LibraryItems -> LibraryItemsScreen(
                             hub.apiFor(screen.library), screen.library, isTv,
                             restoreItemId = libraryRestoreIds[screen.library.id],
