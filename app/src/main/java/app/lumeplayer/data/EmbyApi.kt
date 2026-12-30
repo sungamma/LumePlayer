@@ -594,6 +594,19 @@ class EmbyApi(private val session: ServerSession?) {
             "?maxWidth=$maxWidth&quality=90&tag=$tag"
     }
 
+    /**
+     * 章节缩略图地址：/Items/{id}/Images/Chapter/{index}
+     * （Emby/Jellyfin 同路径；服务器没生成章节图时加载失败，
+     * 界面显示占位块，章节名/时间照常可点跳转）。
+     */
+    fun chapterImageUrl(itemId: String, chapterIndex: Int,
+                        imageTag: String?, maxWidth: Int = 320): String? {
+        val s = session ?: return null
+        val tagPart = imageTag?.let { "&tag=$it" } ?: ""
+        return "${s.serverUrl}/Items/$itemId/Images/Chapter/$chapterIndex" +
+            "?maxWidth=$maxWidth&quality=85$tagPart"
+    }
+
     /** 演职员头像地址；无头像 tag 时也给地址，服务器无图则加载失败显示占位。 */
     fun personImageUrl(person: Person, maxWidth: Int = 240): String? {
         val s = session ?: return null
@@ -1120,6 +1133,7 @@ class EmbyApi(private val session: ServerSession?) {
                 name = obj.optString("Name").ifBlank { null },
                 startTicks = obj.optLong("StartPositionTicks"),
                 markerType = obj.optString("MarkerType").ifBlank { null },
+                imageTag = obj.optString("ImageTag").ifBlank { null },
             )
         }.sortedBy { it.startTicks }
 

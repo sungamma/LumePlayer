@@ -38,6 +38,7 @@ import app.lumeplayer.data.SearchResults
 import app.lumeplayer.data.SearchGroup
 import app.lumeplayer.data.LibrarySort
 import app.lumeplayer.data.Chapter
+import app.lumeplayer.data.ChapterLogic
 import app.lumeplayer.data.MediaSegment
 import app.lumeplayer.data.MusicLogic
 import app.lumeplayer.data.MusicTab
@@ -2002,6 +2003,28 @@ class NativeLogicTest {
         assertTrue(lightness(darkAmb) < 0.35f)
         assertTrue(lightness(lightAmb) > 0.7f)
         assertTrue((darkAmb and 0xFF) > ((darkAmb shr 16) and 0xFF))
+    }
+
+    @Test fun chapterLogic() {
+        fun chapter(name: String?, startSec: Long) = Chapter(
+            name = name, startTicks = startSec * 10_000_000)
+        val raw = listOf(
+            chapter("正片", 120), chapter(null, 0),
+            chapter("片头", 0), chapter("高潮", 3600),
+            chapter("负数", -5))
+        val display = ChapterLogic.displayChapters(raw)
+        // 排序 + 同起点去重（保第一个）+ 负数丢弃
+        assertEquals(listOf(null, "正片", "高潮"),
+            display.map { it.name })
+        assertEquals("章节 1", ChapterLogic.chapterLabel(display[0], 0))
+        assertEquals("正片", ChapterLogic.chapterLabel(display[1], 1))
+        assertEquals(120_000L, ChapterLogic.chapterStartMs(display[1]))
+        // 当前章节判定
+        assertEquals(-1, ChapterLogic.currentIndex(
+            listOf(chapter("a", 60)), 30_000))
+        assertEquals(0, ChapterLogic.currentIndex(display, 0))
+        assertEquals(1, ChapterLogic.currentIndex(display, 600_000))
+        assertEquals(2, ChapterLogic.currentIndex(display, 7_200_000))
     }
 
     @Test fun configSyncCryptoRoundTrip() {

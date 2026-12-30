@@ -77,7 +77,38 @@ data class Chapter(
     val name: String? = null,
     val startTicks: Long = 0,
     val markerType: String? = null,
+    /** 章节缩略图 tag（服务器生成章节图时才有，没有则界面占位）。 */
+    val imageTag: String? = null,
 )
+
+/**
+ * 章节缩略图条纯逻辑（参照 Infuse 章节浏览思路）：
+ * 展示章节按起始时间排序、去重同一起点；当前章节 = 起点不晚于
+ * 当前位置的最后一个。片头/片尾标记章节也保留（名字可辨认）。
+ */
+object ChapterLogic {
+    fun displayChapters(chapters: List<Chapter>): List<Chapter> {
+        val seen = mutableSetOf<Long>()
+        return chapters
+            .filter { it.startTicks >= 0 }
+            .sortedBy { it.startTicks }
+            .filter { seen.add(it.startTicks) }
+    }
+
+    fun currentIndex(chapters: List<Chapter>, positionMs: Long): Int {
+        var index = -1
+        for ((i, chapter) in chapters.withIndex()) {
+            if (chapter.startTicks / 10_000 <= positionMs) index = i
+            else break
+        }
+        return index
+    }
+
+    fun chapterLabel(chapter: Chapter, index: Int): String =
+        chapter.name?.takeIf { it.isNotBlank() } ?: "章节 ${index + 1}"
+
+    fun chapterStartMs(chapter: Chapter): Long = chapter.startTicks / 10_000
+}
 
 /** 服务器媒体片段（Jellyfin MediaSegments / Emby 插件）：type 如 Intro/Outro。 */
 data class MediaSegment(

@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.AlertDialog
@@ -108,6 +109,7 @@ import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Chapter
+import app.lumeplayer.data.ChapterLogic
 import app.lumeplayer.data.MediaSegment
 import app.lumeplayer.data.ExternalSubtitleLogic
 import app.lumeplayer.data.PlayerSettings
@@ -198,6 +200,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     var nextPrompt by remember { mutableStateOf<MediaItem?>(null) }
     var nextCountdown by remember { mutableStateOf(10) }
     var episodeDialog by remember { mutableStateOf(false) }
+    var chapterDialog by remember { mutableStateOf(false) }
     var loadGeneration by remember { mutableStateOf(0) }
     var endedItemId by remember { mutableStateOf<String?>(null) }
 
@@ -310,7 +313,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     fun gesturesActive(): Boolean =
         !isTv && gesturesEnabled && !lockedState.value && !pipState.value &&
             nextPromptState.value == null && errorState.value == null &&
-            trackDialogState.value == null && !episodeDialogState.value
+            trackDialogState.value == null && !episodeDialogState.value && !chapterDialog
 
     fun aspectOf(src: MediaSource?): Float? {
         val stream = src?.videoStream
@@ -648,7 +651,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         if (next.id == currentItem.id) return
         val nextSource = SeriesLogic.pickEpisodeSource(next, currentSource?.name)
         reporter?.stop(engine); reporter = null
-        nextPrompt = null; episodeDialog = false; trackDialog = null
+        nextPrompt = null; episodeDialog = false; chapterDialog = false; trackDialog = null
         endedItemId = null; error = null
         manualAudioItemId = null
         transcodingItemId = null; transcodeFallbackItemId = null
@@ -1148,10 +1151,10 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     // 无操作 5 秒自动隐藏控制栏；按键/点击都会重置倒计时，
     // 对话框打开期间不隐藏（选完轨道回来控制栏还在）
     LaunchedEffect(controlsVisible, playing, controlsInteraction, trackDialog,
-                   episodeDialog, nextPrompt) {
+                   episodeDialog, chapterDialog, nextPrompt) {
         if (PlayerRemoteLogic.shouldAutoHide(
                 controlsVisible, playing,
-                trackDialog != null || episodeDialog || nextPrompt != null)) {
+                trackDialog != null || episodeDialog || chapterDialog || nextPrompt != null)) {
             delay(5000)
             controlsVisible = false
         }
@@ -1240,7 +1243,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 // 放行给按钮区做焦点移动与触发，根节点不再拦截
                 when (PlayerRemoteLogic.decide(
                     controlsVisible,
-                    trackDialog != null || episodeDialog || nextPrompt != null,
+                    trackDialog != null || episodeDialog || chapterDialog || nextPrompt != null,
                     remoteKey)) {
                     PlayerKeyAction.SeekBack -> {
                         engine.seekTo(positionMs - 10_000)
@@ -1702,6 +1705,12 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                                 }
                             }
                         }
+                        if (itemChapters.isNotEmpty()) {
+                            PlayerIconButton(Icons.Filled.Bookmarks, "章节") {
+                                chapterDialog = true
+                                controlsInteraction++
+                            }
+                        }
                         Spacer(Modifier.weight(1f))
                         PlayerIconButton(Icons.Filled.MusicNote, "音轨",
                             requester = audioButtonFocus) {
@@ -2077,6 +2086,91 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             },
             confirmButton = {
                 TextButton(onClick = { episodeDialog = false }) { Text("关闭") }
+            },
+        )
+    }
+    if (chapterDialog) {
+        // 章节缩略图条（参照 Infuse 章节浏览思路）：横滑缩略图 +
+        // 章节名/起始时间，当前章节高亮并初始聚焦，点选跳转播放；
+        // 服务器没生成章节图时显示占位块，跳转不受影响。
+        val chapters = ChapterLogic.displayChapters(itemChapters)
+        val currentChapter = ChapterLogic.currentIndex(chapters, positionMs)
+        val chapterListState = rememberLazyListState()
+        val currentChapterFocus = remember { FocusRequester() }
+        LaunchedEffect(chapterDialog, currentChapter) {
+            if (currentChapter >= 0) {
+                chapterListState.scrollToItem(currentChapter)
+                delay(50)
+                runCatching { currentChapterFocus.requestFocus() }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { chapterDialog = false },
+            title = { Text("章节") },
+            text = {
+                if (chapters.isEmpty()) {
+                    Text("这部片没有章节信息", color = TextDim)
+                } else {
+                    LazyRow(state = chapterListState,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()) {
+                        itemsIndexed(chapters) { index, chapter ->
+                            val isCurrent = index == currentChapter
+                            Column(Modifier.width(if (isTv) 200.dp else 150.dp)) {
+                                Box(Modifier.fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Surface2)
+                                    .then(if (isCurrent)
+                                        Modifier.focusRequester(
+                                            currentChapterFocus)
+                                        else Modifier)
+                                    .focusableClickable {
+                                        val target = ChapterLogic
+                                            .chapterStartMs(chapter)
+                                        engine.seekTo(target)
+                                        positionMs = target
+                                        chapterDialog = false
+                                        controlsInteraction++
+                                        gestureHint = ChapterLogic
+                                            .chapterLabel(chapter, index)
+                                    }) {
+                                    val originalIndex =
+                                        itemChapters.indexOf(chapter)
+                                    api.chapterImageUrl(currentItem.id,
+                                        originalIndex.coerceAtLeast(0),
+                                        chapter.imageTag)?.let { url ->
+                                        SafeAsyncImage(url,
+                                            ChapterLogic.chapterLabel(
+                                                chapter, index),
+                                            Modifier.matchParentSize())
+                                    }
+                                    if (isCurrent) {
+                                        PosterBadge("▶ 当前",
+                                            Modifier.align(Alignment.TopStart)
+                                                .padding(6.dp))
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(ChapterLogic.chapterLabel(chapter, index),
+                                    color = if (isCurrent) Accent else TextMain,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isCurrent)
+                                        FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                                Text(Ticks.formatMs(
+                                    ChapterLogic.chapterStartMs(chapter)),
+                                    color = TextDim, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { chapterDialog = false }) {
+                    Text("关闭")
+                }
             },
         )
     }
