@@ -1,0 +1,230 @@
+package app.lumeplayer.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.lumeplayer.data.UpdateManager
+import kotlinx.coroutines.launch
+
+private sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data class UpToDate(val version: String) : UpdateUiState
+    data class Available(val info: UpdateManager.UpdateInfo) : UpdateUiState
+    data class Downloading(val info: UpdateManager.UpdateInfo, val percent: Int) : UpdateUiState
+    data class Failed(val message: String) : UpdateUiState
+}
+
+/**
+ * 启动自动检查（24 小时节流）：发现新版弹窗提示，点「立即更新」在 App 内
+ * 下载 APK 并拉起系统安装器。只在 App 根部挂一次，不打扰播放。
+ */
+@Composable
+fun AutoUpdateHost() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var state by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+
+    LaunchedEffect(Unit) {
+        if (!UpdateManager.shouldAutoCheck(context)) return@LaunchedEffect
+        UpdateManager.markChecked(context)
+        runCatching { UpdateManager.checkForUpdate(context) }
+            .onSuccess { result ->
+                if (result is UpdateManager.CheckResult.Available) {
+                    state = UpdateUiState.Available(result.info)
+                }
+            }
+        // 自动检查失败静默处理，不打扰用户；手动检查在设置页
+    }
+
+    when (val s = state) {
+        is UpdateUiState.Available -> AlertDialog(
+            onDismissRequest = { state = UpdateUiState.Idle },
+            title = { Text("发现新版本 v${s.info.versionName}") },
+            text = {
+                Column {
+                    Text("当前版本 v${UpdateManager.currentVersionName(context)}，" +
+                        "更新包约 ${formatSize(s.info.sizeBytes)}。")
+                    if (s.info.notes.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(s.info.notes.take(500), fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    state = UpdateUiState.Downloading(s.info, 0)
+                    scope.launch {
+                        runCatching {
+                            UpdateManager.downloadApk(context, s.info) { percent ->
+                                state = UpdateUiState.Downloading(s.info, percent)
+                            }
+                        }.onSuccess { apk ->
+                            state = UpdateUiState.Idle
+                            runCatching { UpdateManager.installApk(context, apk) }
+                                .onFailure {
+                                    state = UpdateUiState.Failed(
+                                        "无法拉起安装器，请允许 LumePlayer 安装未知应用后重试")
+                                }
+                        }.onFailure {
+                            state = UpdateUiState.Failed("下载失败，请检查网络后重试")
+                        }
+                    }
+                }) { Text("立即更新") }
+            },
+            dismissButton = {
+                TextButton(onClick = { state = UpdateUiState.Idle }) { Text("以后再说") }
+            },
+        )
+        is UpdateUiState.Downloading -> AlertDialog(
+            onDismissRequest = {},
+            title = { Text("正在下载 v${s.info.versionName}") },
+            text = {
+                Column {
+                    if (s.percent >= 0) {
+                        LinearProgressIndicator(
+                            progress = { s.percent / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("已下载 ${s.percent}%")
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Text("下载中…")
+                    }
+                }
+            },
+            confirmButton = {},
+        )
+        is UpdateUiState.Failed -> AlertDialog(
+            onDismissRequest = { state = UpdateUiState.Idle },
+            title = { Text("更新失败") },
+            text = { Text(s.message) },
+            confirmButton = {
+                Button(onClick = { state = UpdateUiState.Idle }) { Text("知道了") }
+            },
+        )
+        else -> Unit
+    }
+}
+
+/** 设置页「版本与更新」卡片：显示当前版本，手动检查并在线更新。 */
+@Composable
+fun UpdateSettingsCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var state by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+    val currentVersion = remember { UpdateManager.currentVersionName(context) }
+
+    fun check() {
+        state = UpdateUiState.Checking
+        scope.launch {
+            runCatching { UpdateManager.checkForUpdate(context) }
+                .onSuccess { result ->
+                    UpdateManager.markChecked(context)
+                    state = when (result) {
+                        is UpdateManager.CheckResult.UpToDate ->
+                            UpdateUiState.UpToDate(result.currentVersion)
+                        is UpdateManager.CheckResult.Available ->
+                            UpdateUiState.Available(result.info)
+                    }
+                }
+                .onFailure { state = UpdateUiState.Failed("检查失败，请检查网络后重试") }
+        }
+    }
+
+    fun download(info: UpdateManager.UpdateInfo) {
+        state = UpdateUiState.Downloading(info, 0)
+        scope.launch {
+            runCatching {
+                UpdateManager.downloadApk(context, info) { percent ->
+                    state = UpdateUiState.Downloading(info, percent)
+                }
+            }.onSuccess { apk ->
+                state = UpdateUiState.Idle
+                runCatching { UpdateManager.installApk(context, apk) }
+                    .onFailure {
+                        state = UpdateUiState.Failed(
+                            "无法拉起安装器，请允许 LumePlayer 安装未知应用后重试")
+                    }
+            }.onFailure {
+                state = UpdateUiState.Failed("下载失败，请检查网络后重试")
+            }
+        }
+    }
+
+    FocusableCard(onClick = {}) {
+        Column(Modifier.fillMaxWidth().padding(18.dp)) {
+            Text("版本与更新", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text("当前版本 v$currentVersion", color = TextDim, fontSize = 13.sp)
+            Spacer(Modifier.height(10.dp))
+            when (val s = state) {
+                UpdateUiState.Idle -> Button(onClick = ::check) { Text("检查更新") }
+                UpdateUiState.Checking -> Text("正在检查更新…", color = TextDim, fontSize = 14.sp)
+                is UpdateUiState.UpToDate -> {
+                    Text("已是最新版本", color = TextDim, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = ::check) { Text("重新检查") }
+                }
+                is UpdateUiState.Available -> {
+                    Text("发现新版本 v${s.info.versionName}（约 ${formatSize(s.info.sizeBytes)}）",
+                        color = Accent, fontSize = 14.sp)
+                    if (s.info.notes.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(s.info.notes.take(500), color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Button(onClick = { download(s.info) }) { Text("立即更新") }
+                }
+                is UpdateUiState.Downloading -> {
+                    if (s.percent >= 0) {
+                        LinearProgressIndicator(
+                            progress = { s.percent / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("正在下载 v${s.info.versionName}：${s.percent}%",
+                            color = TextDim, fontSize = 14.sp)
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Text("正在下载 v${s.info.versionName}…",
+                            color = TextDim, fontSize = 14.sp)
+                    }
+                }
+                is UpdateUiState.Failed -> {
+                    Text(s.message, color = TextDim, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = ::check) { Text("重试") }
+                }
+            }
+        }
+    }
+}
+
+private fun formatSize(bytes: Long): String = when {
+    bytes <= 0 -> "未知大小"
+    bytes >= 1024 * 1024 -> "%.1f MB".format(bytes / 1024.0 / 1024.0)
+    else -> "%.0f KB".format(bytes / 1024.0)
+}

@@ -434,6 +434,8 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
                     color = TextDim, fontSize = 13.sp)
             }
         }
+        Spacer(Modifier.height(16.dp))
+        UpdateSettingsCard()
         Spacer(Modifier.height(24.dp))
         Button(onClick = onLogout, modifier = Modifier.height(50.dp)) {
             Text("退出登录", fontSize = 16.sp)

@@ -71,6 +71,9 @@ fun LumePlayerApp() {
 
         BackHandler(enabled = backStack.size > 1) { goBack() }
 
+        // 启动自动检查更新（24 小时节流），发现新版弹窗提示并可在线更新
+        AutoUpdateHost()
+
         if (session == null) {
             Box(Modifier.fillMaxSize().background(Bg).statusBarsPadding().navigationBarsPadding()) {
                 LoginScreen(onLoggedIn = { s -> store.save(s); session = s })
