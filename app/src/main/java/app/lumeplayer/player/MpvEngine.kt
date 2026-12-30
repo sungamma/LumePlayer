@@ -74,8 +74,8 @@ class MpvEngine(private val context: Context) : PlayerEngine {
         m.setOptionString("keep-open", "yes")
         m.init()
         m.addObserver(observer)
-        m.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG.ordinal)
-        m.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG.ordinal)
+        m.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+        m.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
         mpv = m
     }
 
