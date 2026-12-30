@@ -1,6 +1,66 @@
+import org.gradle.api.artifacts.transform.InputArtifact
+import org.gradle.api.artifacts.transform.TransformAction
+import org.gradle.api.artifacts.transform.TransformOutputs
+import org.gradle.api.artifacts.transform.TransformParameters
+import org.gradle.api.attributes.Attribute
+import org.gradle.api.file.FileSystemLocation
+import org.gradle.api.provider.Provider
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+/**
+ * 剥离 NextLib AAR 自带的精简版 FFmpeg 库（libavcodec 等五件套），
+ * 让打包只剩 libmpv 的完整版 FFmpeg。原因：NextLib 精简版 libavutil 缺
+ * av_hwframe_get_transfer_buffer 符号，mpv 的 libavfilter 加载失败 ->
+ * MPVLib 类初始化失败 -> mpv 内核起不来（v0.1.2 真机实测）。
+ * pickFirsts 选哪份不受依赖声明顺序控制（v0.1.5 实测仍选 NextLib 版），
+ * 所以用 artifact transform 在源头把 NextLib 的那份去掉，确定性解决。
+ * libmpv 完整版 FFmpeg 能满足 NextLib libmedia3ext 的全部符号需求。
+ * 其余 AAR 原样透传。
+ */
+abstract class StripNextlibFfmpeg : TransformAction<TransformParameters.None> {
+    @get:InputArtifact
+    abstract val inputArtifact: Provider<FileSystemLocation>
+
+    override fun transform(outputs: TransformOutputs) {
+        val input = inputArtifact.get().asFile
+        if (!input.name.startsWith("nextlib-media3ext")) {
+            outputs.file(inputArtifact)
+            return
+        }
+        val ffmpegLib = Regex(
+            "jni/[^/]+/lib(avcodec|avformat|avutil|swresample|swscale)\\.so")
+        val output = outputs.file(input.name)
+        ZipFile(input).use { zip ->
+            ZipOutputStream(output.outputStream().buffered()).use { zos ->
+                for (entry in zip.entries()) {
+                    if (ffmpegLib.matches(entry.name)) continue
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    if (!entry.isDirectory) {
+                        zip.getInputStream(entry).use { it.copyTo(zos) }
+                    }
+                    zos.closeEntry()
+                }
+            }
+        }
+    }
+}
+
+// 标记 AAR 是否已剥离 NextLib 精简 FFmpeg：原始 AAR 为 false，
+// RuntimeClasspath 请求 true，Gradle 自动插入上面的 transform。
+val strippedFfmpeg = Attribute.of("lumeStrippedFfmpeg", Boolean::class.javaObjectType)
+val artifactType = Attribute.of("artifactType", String::class.java)
+
+configurations.configureEach {
+    if (name.endsWith("RuntimeClasspath")) {
+        attributes.attribute(strippedFfmpeg, true)
+    }
 }
 
 // 版本号可由 CI 注入：gradle -PlumeVersionName=0.2.0 -PlumeVersionCode=200
@@ -54,8 +114,9 @@ android {
         // 必须保留 libmpv 的完整版：NextLib 是精简版，其 libavutil 缺
         // av_hwframe_get_transfer_buffer 符号，mpv 的 libavfilter 加载时
         // UnsatisfiedLinkError -> MPVLib 类初始化失败（NoClassDefFoundError），
-        // mpv 内核直接起不来（v0.1.2 真机实测）。pickFirsts 按依赖声明顺序
-        // 取先到者，所以下面 libmpv 依赖必须声明在 nextlib 之前，勿调换。
+        // mpv 内核直接起不来（v0.1.2 真机实测）。pickFirsts 选哪份不受依赖
+        // 声明顺序控制（v0.1.5 实测），靠文件顶部 StripNextlibFfmpeg
+        // transform 先把 NextLib 的精简版剥掉，这里只剩 libmpv 一份。
         // libmpv 完整版 FFmpeg 能满足 NextLib libmedia3ext 的全部符号需求。
         jniLibs.pickFirsts += setOf(
             "lib/*/libavcodec.so",
@@ -77,6 +138,13 @@ android {
 }
 
 dependencies {
+    attributesSchema { attribute(strippedFfmpeg) }
+    artifactTypes.maybeCreate("aar").attributes.attribute(strippedFfmpeg, false)
+    registerTransform(StripNextlibFfmpeg::class) {
+        from.attribute(strippedFfmpeg, false).attribute(artifactType, "aar")
+        to.attribute(strippedFfmpeg, true).attribute(artifactType, "aar")
+    }
+
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.15.0")
@@ -100,8 +168,7 @@ dependencies {
     implementation("androidx.media3:media3-datasource:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     // mpv 内核：libmpv AAR（GPL-3.0-or-later，见 LICENSES.md）
-    // 必须声明在 nextlib 之前：jniLibs.pickFirsts 按声明顺序保留先到者的
-    // FFmpeg 库，要保留 libmpv 完整版（原因见上方 packaging 注释），勿调换。
+    // 其完整版 FFmpeg 是双内核共用的那套（NextLib 精简版已被 transform 剥离）
     implementation("io.github.midasvo:libmpv:1.5.1")
 
     // DV 内核 FFmpeg 音频解码（TrueHD/DTS/AC3/EAC3 等硬件不支持时软件解码，GPL-3.0，见 LICENSES.md）
