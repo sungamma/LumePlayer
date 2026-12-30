@@ -152,6 +152,16 @@ fun LumePlayerApp() {
                     onCancel = if (addingServer) {
                         { addingServer = false }
                     } else null,
+                    // 首次登录给账号同步入口（添加服务器时不给，
+                    // 下载会覆盖本机服务器列表）
+                    onSyncImported = if (addingServer) null else {
+                        {
+                            applyAccounts(store.loadAccounts())
+                            homeRestoreKey = null
+                            libraryRestoreIds = emptyMap()
+                            switchTab(Screen.Home)
+                        }
+                    },
                 )
             }
             return@LumePlayerTheme

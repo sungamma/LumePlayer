@@ -22,8 +22,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -60,6 +67,14 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var newRecoveryKey by remember { mutableStateOf<String?>(null) }
+    // TV 焦点链：邮箱→密码/恢复密钥→登录→注册，上下键逐项走；
+    // 按钮始终可聚焦（busy 时点击由 run() 拦截），禁用按钮
+    // 不可聚焦会让遥控器跳过它、焦点丢失。
+    val emailFocus = remember { FocusRequester() }
+    val secretFocus = remember { FocusRequester() }
+    val loginFocus = remember { FocusRequester() }
+    val registerFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
 
     fun run(action: suspend () -> String, after: () -> Unit = {}) {
         if (busy) return
@@ -96,22 +111,58 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(email, { email = it },
                     label = { Text("邮箱") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth())
+                    colors = lumeTextFieldColors(),
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = {
+                        runCatching { secretFocus.requestFocus() }
+                    }),
+                    modifier = Modifier.fillMaxWidth()
+                        .focusRequester(emailFocus)
+                        .focusProperties { down = secretFocus })
                 Spacer(Modifier.height(10.dp))
                 if (useKeyLogin) {
                     OutlinedTextField(recoveryText, { recoveryText = it },
                         label = { Text("恢复密钥（可粘贴）") },
-                        modifier = Modifier.fillMaxWidth())
+                        colors = lumeTextFieldColors(),
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            keyboard?.hide()
+                            runCatching { loginFocus.requestFocus() }
+                        }),
+                        modifier = Modifier.fillMaxWidth()
+                            .focusRequester(secretFocus)
+                            .focusProperties {
+                                up = emailFocus; down = loginFocus
+                            })
                 } else {
                     OutlinedTextField(password, { password = it },
                         label = { Text("密码（至少 8 位）") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth())
+                        colors = lumeTextFieldColors(),
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            keyboard?.hide()
+                            runCatching { loginFocus.requestFocus() }
+                        }),
+                        modifier = Modifier.fillMaxWidth()
+                            .focusRequester(secretFocus)
+                            .focusProperties {
+                                up = emailFocus; down = loginFocus
+                            })
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(enabled = !busy, onClick = {
+                    Button(modifier = Modifier.tvFocusHighlight()
+                        .focusRequester(loginFocus)
+                        .focusProperties {
+                            up = secretFocus
+                            down = if (useKeyLogin) loginFocus
+                                else registerFocus
+                        }, onClick = {
                         run({
                             if (useKeyLogin) {
                                 client.keyLogin(email.trim(), recoveryText)
@@ -123,7 +174,11 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                         }) { loggedIn = true; password = "" }
                     }) { Text("登录") }
                     if (!useKeyLogin) {
-                        TextButton(enabled = !busy, onClick = {
+                        TextButton(modifier = Modifier.tvFocusHighlight()
+                            .focusRequester(registerFocus)
+                            .focusProperties {
+                                up = loginFocus; down = registerFocus
+                            }, onClick = {
                             run({
                                 newRecoveryKey =
                                     client.register(email.trim(), password)
@@ -149,7 +204,8 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     for (mode in SyncMode.entries) {
-                        Button(enabled = !busy, onClick = {
+                        Button(modifier = Modifier.tvFocusHighlight(),
+                            onClick = {
                             val sections = buildSet {
                                 if (syncServers) add(SyncSection.Servers)
                                 if (syncSettings) add(SyncSection.Settings)
@@ -164,7 +220,7 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                 Text("下载=云端覆盖本机；上传=本机覆盖云端；" +
                     "同步=两边合并（服务器按条目并集、设置键并集）。",
                     color = TextDim, fontSize = 12.sp)
-                TextButton(enabled = !busy, onClick = {
+                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                     client.logout()
                     loggedIn = false
                     status = "已退出同步账号（本机配置保留）"
@@ -208,5 +264,158 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                 }
             },
         )
+    }
+}
+
+/**
+ * 登录页「账号登录（同步配置）」表单：登录同步账号后自动下载
+ * 云端服务器列表并导入，免手动输服务器地址/账号（TV 首次登录
+ * 尤其方便）。与「服务器登录」并存：那个是直连一台 Emby/Jellyfin，
+ * 这个是登录 LumePlayer 同步账号拉回已同步的全部服务器。
+ * 账号密码与恢复密钥两种方式，TV 遥控器焦点链串好。
+ */
+@Composable
+fun SyncAccountLoginForm(onImported: () -> Unit) {
+    val context = LocalContext.current
+    val client = remember { ConfigSyncClient(context) }
+    val scope = rememberCoroutineScope()
+    var email by remember {
+        mutableStateOf(client.accountStore.email ?: "")
+    }
+    var password by remember { mutableStateOf("") }
+    var recoveryText by remember { mutableStateOf("") }
+    var useKeyLogin by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val emailFocus = remember { FocusRequester() }
+    val secretFocus = remember { FocusRequester() }
+    val submitFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    fun submit() {
+        if (busy) return
+        when {
+            email.isBlank() -> {
+                error = "请填写同步账号邮箱"
+                runCatching { emailFocus.requestFocus() }
+                return
+            }
+            !useKeyLogin && password.isBlank() -> {
+                error = "请填写同步账号密码"
+                runCatching { secretFocus.requestFocus() }
+                return
+            }
+            useKeyLogin && recoveryText.isBlank() -> {
+                error = "请填写恢复密钥"
+                runCatching { secretFocus.requestFocus() }
+                return
+            }
+        }
+        busy = true; error = null
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    if (useKeyLogin) {
+                        client.keyLogin(email.trim(), recoveryText)
+                    } else {
+                        client.login(email.trim(), password)
+                    }
+                    client.runMode(SyncMode.Download,
+                        setOf(SyncSection.Servers))
+                }
+            }
+            busy = false
+            result.onSuccess {
+                val imported = app.lumeplayer.data.SessionStore(context)
+                    .loadAccounts().first
+                if (imported.isEmpty()) {
+                    error = "账号登录成功，但云端暂无服务器配置，" +
+                        "请先在已登录的设备上到设置里上传配置"
+                } else {
+                    onImported()
+                }
+            }.onFailure {
+                error = it.message ?: "账号登录失败，请检查邮箱和密码/密钥"
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Chip("账号密码登录", selected = !useKeyLogin) {
+                useKeyLogin = false
+            }
+            Chip("恢复密钥登录", selected = useKeyLogin) {
+                useKeyLogin = true
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        OutlinedTextField(email, { email = it },
+            label = { Text("同步账号邮箱") }, singleLine = true,
+            colors = lumeTextFieldColors(),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = {
+                runCatching { secretFocus.requestFocus() }
+            }),
+            modifier = Modifier.fillMaxWidth()
+                .focusRequester(emailFocus)
+                .focusProperties { down = secretFocus })
+        Spacer(Modifier.height(14.dp))
+        if (useKeyLogin) {
+            OutlinedTextField(recoveryText, { recoveryText = it },
+                label = { Text("恢复密钥（可粘贴）") },
+                colors = lumeTextFieldColors(),
+                keyboardOptions = KeyboardOptions(
+                    imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = {
+                    keyboard?.hide()
+                    runCatching { submitFocus.requestFocus() }
+                }),
+                modifier = Modifier.fillMaxWidth()
+                    .focusRequester(secretFocus)
+                    .focusProperties {
+                        up = emailFocus; down = submitFocus
+                    })
+        } else {
+            OutlinedTextField(password, { password = it },
+                label = { Text("同步账号密码") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                colors = lumeTextFieldColors(),
+                keyboardOptions = KeyboardOptions(
+                    imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = {
+                    keyboard?.hide()
+                    runCatching { submitFocus.requestFocus() }
+                }),
+                modifier = Modifier.fillMaxWidth()
+                    .focusRequester(secretFocus)
+                    .focusProperties {
+                        up = emailFocus; down = submitFocus
+                    })
+        }
+        error?.let {
+            Spacer(Modifier.height(12.dp))
+            Text(it, color = androidx.compose.ui.graphics.Color(0xFFFF7A7A),
+                fontSize = 14.sp)
+        }
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = { submit() },
+            colors = androidx.compose.material3.ButtonDefaults
+                .buttonColors(containerColor = Accent,
+                    contentColor = androidx.compose.ui.graphics.Color.White),
+            modifier = Modifier.fillMaxWidth().height(54.dp)
+                .tvFocusHighlight()
+                .focusRequester(submitFocus)
+                .focusProperties {
+                    up = secretFocus; down = submitFocus
+                }) {
+            Text(if (busy) "登录并同步中…" else "登录并同步服务器",
+                fontSize = 16.sp)
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("登录同步账号后自动下载已同步的服务器列表，" +
+            "不用再手动输服务器地址。还没有同步账号？" +
+            "先用服务器登录，进设置「配置同步」注册并上传。",
+            color = TextDim, fontSize = 12.sp)
     }
 }

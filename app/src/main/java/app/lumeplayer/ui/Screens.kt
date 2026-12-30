@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -30,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -65,7 +67,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -145,7 +149,7 @@ private fun SettingsSection(icon: ImageVector, title: String) {
 
 /** Material 3 规范开关配色，全设置页统一。 */
 @Composable
-private fun LumeSwitch(checked: Boolean,
+fun LumeSwitch(checked: Boolean,
                        onCheckedChange: (Boolean) -> Unit,
                        enabled: Boolean = true) {
     Switch(checked = checked, onCheckedChange = onCheckedChange,
@@ -175,7 +179,11 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
                 title: String = "LumePlayer",
                 subtitle: String = "连接你的 Emby / Jellyfin 服务器",
                 submitLabel: String = "登录",
-                onCancel: (() -> Unit)? = null) {
+                onCancel: (() -> Unit)? = null,
+                // 非空时显示「账号登录（同步配置）」入口：登录同步
+                // 账号自动下载服务器列表导入后回调（直接进首页）
+                onSyncImported: (() -> Unit)? = null) {
+    var accountMode by remember { mutableStateOf(false) }
     var server by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -183,8 +191,43 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
-    val firstFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    val isTv = rememberIsTv()
+    val keyboard = LocalSoftwareKeyboardController.current
+    // TV 遥控器焦点链显式串好：服务器→用户名→密码→登录(→取消)，
+    // 上下键逐项走，不靠空间搜索猜（此前密码框下键到不了登录按钮：
+    // 按钮在字段为空时 enabled=false，禁用控件不可聚焦被直接跳过）。
+    val serverFocus = remember { FocusRequester() }
+    val userFocus = remember { FocusRequester() }
+    val passwordFocus = remember { FocusRequester() }
+    val submitFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { serverFocus.requestFocus() } }
+
+    fun submit() {
+        if (busy) return
+        // 按钮始终可聚焦，校验放点击时：缺哪项提示并把焦点送回那项
+        when {
+            server.isBlank() -> {
+                error = "请填写服务器地址"
+                runCatching { serverFocus.requestFocus() }
+                return
+            }
+            user.isBlank() -> {
+                error = "请填写用户名"
+                runCatching { userFocus.requestFocus() }
+                return
+            }
+        }
+        busy = true; error = null
+        scope.launch {
+            runCatching { EmbyApi(null).login(server, user, password) }
+                .onSuccess(onLoggedIn)
+                .onFailure {
+                    error = "登录失败，请检查服务器地址和账号密码"
+                    busy = false
+                }
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState())
@@ -192,39 +235,91 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(title, color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Text(subtitle, color = TextDim, fontSize = 14.sp)
-        Spacer(Modifier.height(36.dp))
-        Column(Modifier.fillMaxWidth().width(420.dp)) {
+        Text(if (accountMode) "登录同步账号，自动同步服务器地址"
+            else subtitle, color = TextDim, fontSize = 14.sp)
+        Spacer(Modifier.height(24.dp))
+        if (onSyncImported != null) {
+            // 两种登录分清楚：服务器登录=直连一台 Emby/Jellyfin；
+            // 账号登录=登录同步账号拉回已同步的全部服务器
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Chip("服务器登录", selected = !accountMode) {
+                    accountMode = false
+                }
+                Chip("账号登录（同步配置）", selected = accountMode) {
+                    accountMode = true
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+        // 表单限宽居中：TV 上不再横贯全屏（此前 fillMaxWidth().width(420)
+        // 里 fillMaxWidth 先占满，width 失效）。TV 略宽些适配远距离观看。
+        Column(Modifier.widthIn(max = if (isTv) 560.dp else 420.dp)
+            .fillMaxWidth()) {
+            if (accountMode && onSyncImported != null) {
+                SyncAccountLoginForm(onImported = onSyncImported)
+                return@Column
+            }
             OutlinedTextField(server, { server = it }, label = { Text("服务器地址") },
                 placeholder = { Text("http://192.168.1.10:8096") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().focusRequester(firstFocus))
+                colors = lumeTextFieldColors(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(
+                    onNext = { runCatching { userFocus.requestFocus() } }),
+                modifier = Modifier.fillMaxWidth()
+                    .focusRequester(serverFocus)
+                    .focusProperties { down = userFocus })
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(user, { user = it }, label = { Text("用户名") },
-                singleLine = true, modifier = Modifier.fillMaxWidth())
+                singleLine = true, colors = lumeTextFieldColors(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(
+                    onNext = { runCatching { passwordFocus.requestFocus() } }),
+                modifier = Modifier.fillMaxWidth()
+                    .focusRequester(userFocus)
+                    .focusProperties {
+                        up = serverFocus; down = passwordFocus
+                    })
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(password, { password = it }, label = { Text("密码") },
                 singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth())
+                colors = lumeTextFieldColors(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = {
+                    keyboard?.hide()
+                    runCatching { submitFocus.requestFocus() }
+                }),
+                modifier = Modifier.fillMaxWidth()
+                    .focusRequester(passwordFocus)
+                    .focusProperties {
+                        up = userFocus; down = submitFocus
+                    })
             error?.let {
                 Spacer(Modifier.height(12.dp))
                 Text(it, color = Color(0xFFFF7A7A), fontSize = 14.sp)
             }
             Spacer(Modifier.height(24.dp))
             Button(
-                onClick = {
-                    busy = true; error = null
-                    scope.launch {
-                        runCatching { EmbyApi(null).login(server, user, password) }
-                            .onSuccess(onLoggedIn)
-                            .onFailure { error = "登录失败，请检查服务器地址和账号密码"; busy = false }
-                    }
-                },
-                enabled = !busy && server.isNotBlank() && user.isNotBlank(),
-                modifier = Modifier.fillMaxWidth().height(50.dp),
+                onClick = { submit() },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Accent, contentColor = Color.White),
+                modifier = Modifier.fillMaxWidth().height(54.dp)
+                    .tvFocusHighlight()
+                    .focusRequester(submitFocus)
+                    .focusProperties {
+                        up = passwordFocus
+                        down = if (onCancel != null) cancelFocus
+                            else submitFocus
+                    },
             ) { Text(if (busy) "连接中…" else submitLabel, fontSize = 16.sp) }
             if (onCancel != null) {
                 Spacer(Modifier.height(10.dp))
-                TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onCancel,
+                    modifier = Modifier.fillMaxWidth()
+                        .tvFocusHighlight()
+                        .focusRequester(cancelFocus)
+                        .focusProperties {
+                            up = submitFocus; down = cancelFocus
+                        }) {
                     Text("取消", color = TextDim, fontSize = 15.sp)
                 }
             }

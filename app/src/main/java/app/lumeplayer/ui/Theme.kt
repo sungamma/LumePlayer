@@ -13,7 +13,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -324,6 +326,47 @@ fun FocusableCard(modifier: Modifier = Modifier, onClick: () -> Unit,
         content()
     }
 }
+
+/**
+ * 给自带聚焦的控件（Button/TextButton 等）加 TV 可见焦点：
+ * 聚焦时 3dp 强调色描边 + 轻微放大，远距离也看得清焦点在哪。
+ * 只叠描边不叠 focusable()，不产生第二个焦点节点。
+ */
+@Composable
+fun Modifier.tvFocusHighlight(
+    shape: RoundedCornerShape = RoundedCornerShape(28.dp),
+): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    val enhanced = LocalAnimationEnhanced.current
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.04f else 1f,
+        animationSpec = tween(if (enhanced) 160 else 0),
+        label = "tvFocusScale",
+    )
+    return this
+        .scale(scale)
+        .then(if (focused) Modifier.border(3.dp, Accent, shape)
+            else Modifier)
+        .onFocusChanged { focused = it.isFocused || it.hasFocus }
+}
+
+/**
+ * 表单输入框统一配色：文字/标签/边框全走当前色板，
+ * 亮色主题下不用默认浅色文字，对比度足够；聚焦边框强调色加粗感。
+ */
+@Composable
+fun lumeTextFieldColors(): TextFieldColors =
+    OutlinedTextFieldDefaults.colors(
+        focusedTextColor = TextMain,
+        unfocusedTextColor = TextMain,
+        focusedLabelColor = Accent,
+        unfocusedLabelColor = TextDim,
+        focusedBorderColor = Accent,
+        unfocusedBorderColor = TextDim,
+        focusedPlaceholderColor = TextDim,
+        unfocusedPlaceholderColor = TextDim,
+        cursorColor = Accent,
+    )
 
 /**
  * 纯展示卡片（无点击动作）：不可聚焦，TV 遥控器焦点不会落在
