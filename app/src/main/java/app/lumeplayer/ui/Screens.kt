@@ -34,6 +34,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -102,9 +112,43 @@ internal fun friendlyError(e: Throwable): String = when (e) {
 
 @Composable
 private fun LoadingBox() {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(color = Accent)
+    // 骨架屏占位代替转圈：版式先占住，海报回来不跳动；
+    // 微光呼吸受「动画增强」开关控制，低性能设备静态占位。
+    Box(Modifier.fillMaxSize()) {
+        PosterWallSkeleton(rememberIsTv())
     }
+}
+
+/** 设置页分组标题：图标 + 分组名，设置项按类整理不堆成一长串。 */
+@Composable
+private fun SettingsSection(icon: ImageVector, title: String) {
+    Row(Modifier.padding(top = 22.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.background(Accent.copy(alpha = 0.15f),
+                RoundedCornerShape(10.dp)).padding(7.dp)) {
+            Icon(icon, title, tint = Accent,
+                modifier = Modifier.width(20.dp).height(20.dp))
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(title, color = TextMain, fontSize = 17.sp,
+            fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Material 3 规范开关配色，全设置页统一。 */
+@Composable
+private fun LumeSwitch(checked: Boolean,
+                       onCheckedChange: (Boolean) -> Unit,
+                       enabled: Boolean = true) {
+    Switch(checked = checked, onCheckedChange = onCheckedChange,
+        enabled = enabled,
+        colors = SwitchDefaults.colors(
+            checkedTrackColor = Accent,
+            checkedThumbColor = Color.White,
+            uncheckedTrackColor = Surface2,
+            uncheckedThumbColor = TextDim,
+            uncheckedBorderColor = TextDim.copy(alpha = 0.5f),
+        ))
 }
 
 @Composable
@@ -2031,11 +2075,15 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                    onRenameServer: (String, String?) -> Unit,
                    onAggregateChange: (Boolean) -> Unit,
                    onToggleAggregateInclude: (String, Boolean) -> Unit,
-                   onLogout: () -> Unit) {
+                   onLogout: () -> Unit,
+                   onAnimationChange: (Boolean) -> Unit = {}) {
     val session = hub.current?.session
     val context = androidx.compose.ui.platform.LocalContext.current
     val playerSettings = remember { PlayerSettings(context) }
     var autoPlayNext by remember { mutableStateOf(playerSettings.autoPlayNext) }
+    var animationEnhanced by remember {
+        mutableStateOf(resolveAnimationEnhanced(context, playerSettings))
+    }
     var gesturesEnabled by remember { mutableStateOf(playerSettings.gesturesEnabled) }
     var skipEnabled by remember { mutableStateOf(playerSettings.skipIntroOutro) }
     var manualIntroSec by remember { mutableStateOf(playerSettings.manualIntroSec) }
@@ -2049,8 +2097,10 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
             playerSettings.longPressSpeed))
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Text("设置", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(20.dp))
+        Text("设置", color = TextMain, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Text("服务器、播放、字幕与外观", color = TextDim, fontSize = 13.sp,
+            modifier = Modifier.padding(top = 4.dp))
+        SettingsSection(Icons.Filled.Storage, "服务器与账号")
         // 多服务器管理：模式开关（聚合/单服务器）+ 账号列表切换/改名/删除/添加
         var renameTarget by remember { mutableStateOf<SavedServer?>(null) }
         var renameText by remember { mutableStateOf("") }
@@ -2112,7 +2162,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                                     else "聚合模式不显示这台服务器",
                                     color = TextDim, fontSize = 12.sp)
                             }
-                            Switch(
+                            LumeSwitch(
                                 checked = account.includeInAggregate,
                                 enabled = !(account.includeInAggregate &&
                                     includedCount == 1),
@@ -2201,7 +2251,32 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 },
             )
         }
-        Spacer(Modifier.height(16.dp))
+        SettingsSection(Icons.Filled.Palette, "外观与动画")
+        StaticCard {
+            Row(Modifier.fillMaxWidth().padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.background(Accent.copy(alpha = 0.15f),
+                        RoundedCornerShape(10.dp)).padding(7.dp)) {
+                    Icon(Icons.Filled.Animation, "动画增强", tint = Accent,
+                        modifier = Modifier.width(20.dp).height(20.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("动画增强", color = TextMain, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold)
+                    Text("页面过渡、海报淡入、骨架屏微光与焦点放大动画。" +
+                        "低性能设备默认关闭保流畅，可手动开启。",
+                        color = TextDim, fontSize = 13.sp)
+                }
+                Spacer(Modifier.width(16.dp))
+                LumeSwitch(checked = animationEnhanced, onCheckedChange = {
+                    animationEnhanced = it
+                    playerSettings.animationEnhancedChoice = it
+                    onAnimationChange(it)
+                })
+            }
+        }
+        SettingsSection(Icons.Filled.PlayCircle, "播放")
         StaticCard {
             Column(Modifier.fillMaxWidth().padding(18.dp)) {
                 Text("播放内核", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -2220,7 +2295,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                         color = TextDim, fontSize = 13.sp)
                 }
                 Spacer(Modifier.width(16.dp))
-                Switch(checked = autoPlayNext, onCheckedChange = {
+                LumeSwitch(checked = autoPlayNext, onCheckedChange = {
                     autoPlayNext = it
                     playerSettings.autoPlayNext = it
                 })
@@ -2237,7 +2312,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             color = TextDim, fontSize = 13.sp)
                     }
                     Spacer(Modifier.width(16.dp))
-                    Switch(checked = gesturesEnabled, onCheckedChange = {
+                    LumeSwitch(checked = gesturesEnabled, onCheckedChange = {
                         gesturesEnabled = it
                         playerSettings.gesturesEnabled = it
                     })
@@ -2272,7 +2347,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             color = TextDim, fontSize = 13.sp)
                     }
                     Spacer(Modifier.width(16.dp))
-                    Switch(checked = skipEnabled, onCheckedChange = {
+                    LumeSwitch(checked = skipEnabled, onCheckedChange = {
                         skipEnabled = it
                         playerSettings.skipIntroOutro = it
                     })
@@ -2307,7 +2382,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
+        SettingsSection(Icons.Filled.Subtitles, "字幕")
         StaticCard {
             Column(Modifier.fillMaxWidth().padding(18.dp)) {
                 Text("字幕", color = TextMain, fontSize = 16.sp,
@@ -2404,7 +2479,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
+        SettingsSection(Icons.Filled.Info, "关于与更新")
         UpdateSettingsCard()
         Spacer(Modifier.height(24.dp))
         Button(onClick = onLogout, modifier = Modifier.height(50.dp)) {
