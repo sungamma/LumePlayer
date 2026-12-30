@@ -31,6 +31,7 @@ class EmbyApi(private val session: ServerSession?) {
         private const val POOL_LIMIT = 3000
         private const val PEOPLE_POOL_LIMIT = 2000
         private const val POOL_TTL_MS = 5 * 60 * 1000L
+        private const val NEGOTIATION_TTL_MS = 60 * 1000L
         const val VERSION = "0.1.0"
         private val JSON = "application/json; charset=utf-8".toMediaType()
         val deviceId: String = UUID.randomUUID().toString().replace("-", "").take(16)
@@ -50,10 +51,8 @@ class EmbyApi(private val session: ServerSession?) {
         }
     }
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    // 与 DV 内核共用连接池（SharedHttp），起播复用已建连接
+    private val http = SharedHttp.client
 
     // 搜索本地候选池缓存（包含/模糊/拼音匹配兜底用，5 分钟内复用，
     // 避免每次防抖搜索都全库拉一遍）；拉取失败时为空，只用服务器结果
@@ -563,11 +562,31 @@ class EmbyApi(private val session: ServerSession?) {
      * 直连协商失败返回 null，调用方回退到无协商直连（不阻断播放）；
      * 转码协商失败同样返回 null，调用方显示错误而不是假装已回退。
      */
+    // PlaybackInfo 预取缓存（60 秒时效）：详情页/选集页提前协商，
+    // 点播放直接命中，省一趟往返；过期失效重取，转码协商不走缓存
+    private data class CachedNegotiation(
+        val value: PlaybackNegotiation, val atMs: Long)
+    private val negotiationCache =
+        java.util.concurrent.ConcurrentHashMap<String, CachedNegotiation>()
+
+    /** 预取播放协商（详情页打开时调用，失败静默）。 */
+    suspend fun prefetchPlayback(itemId: String, mediaSourceId: String?) {
+        runCatching { negotiatePlayback(itemId, mediaSourceId) }
+    }
+
     suspend fun negotiatePlayback(itemId: String, mediaSourceId: String?,
                                   forceTranscode: Boolean = false):
             PlaybackNegotiation? {
         val s = session ?: return null
-        return runCatching {
+        val cacheKey = "$itemId|${mediaSourceId ?: ""}"
+        if (!forceTranscode) {
+            negotiationCache[cacheKey]?.let { cached ->
+                if (System.currentTimeMillis() - cached.atMs <
+                    NEGOTIATION_TTL_MS) return cached.value
+                negotiationCache.remove(cacheKey)
+            }
+        }
+        val result = runCatching {
             val maxBitrate = if (forceTranscode) 20_000_000 else 2147483647
             val body = JSONObject()
                 .put("UserId", s.userId)
@@ -608,6 +627,11 @@ class EmbyApi(private val session: ServerSession?) {
             Parser.parsePlaybackNegotiation(
                 json, mediaSourceId, s.serverUrl)
         }.getOrNull()
+        if (!forceTranscode && result != null) {
+            negotiationCache[cacheKey] =
+                CachedNegotiation(result, System.currentTimeMillis())
+        }
+        return result
     }
 
     fun streamHeaders(): Map<String, String> {

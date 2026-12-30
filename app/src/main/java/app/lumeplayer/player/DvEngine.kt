@@ -11,7 +11,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.VideoSize
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.ExoPlayer
@@ -21,6 +21,7 @@ import com.brouken.player.dovi.DoviConvertingExtractorsFactory
 import com.brouken.player.dovi.DoviDeviceSupport
 import com.brouken.player.dovi.DoviRenderersFactory
 import com.brouken.player.dovi.DoviSampleConverter
+import app.lumeplayer.data.SharedHttp
 import app.lumeplayer.data.SubtitleStyle
 
 /**
@@ -56,12 +57,10 @@ class DvEngine(private val context: Context) : PlayerEngine {
         userChoseSubtitle = request.subtitleOff ||
             request.externalSubtitle != null
         onSubtitleCues?.invoke(emptyList())
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
+        // 与 API 层共用 OkHttp 连接池：复用已与服务器建好的连接起播
+        val dataSourceFactory = OkHttpDataSource.Factory(SharedHttp.client)
             .setUserAgent(request.headers["User-Agent"] ?: "LumePlayer")
             .setDefaultRequestProperties(request.headers)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
         val extractorsFactory = if (DoviDeviceSupport.get().isConversionUseful()) {
             DoviConvertingExtractorsFactory(
                 DefaultExtractorsFactory(),
