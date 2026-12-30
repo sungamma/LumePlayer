@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -12,7 +11,7 @@ val keystorePath = System.getenv("KEYSTORE_PATH")
 
 android {
     namespace = "app.lumeplayer"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         // 独立包名，与其他客户端共存、互不覆盖
@@ -45,7 +44,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
