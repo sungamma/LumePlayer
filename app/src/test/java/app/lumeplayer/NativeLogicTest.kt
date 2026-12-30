@@ -25,6 +25,8 @@ import app.lumeplayer.data.ServerSession
 import app.lumeplayer.data.SavedServer
 import app.lumeplayer.data.ServerAccountsLogic
 import app.lumeplayer.data.AggregateLogic
+import app.lumeplayer.data.SyncCrypto
+import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.player.CastLogic
 import app.lumeplayer.ui.AnimationLogic
 import app.lumeplayer.data.SearchResults
@@ -1636,5 +1638,37 @@ class NativeLogicTest {
         assertEquals("专辑", item.album)
         assertEquals("歌手", item.artistLabel)
         assertTrue(item.isAudio)
+    }
+
+    @Test fun configSyncCryptoRoundTrip() {
+        val mk = SyncCrypto.randomBytes(32)
+        val recovery = SyncCrypto.randomBytes(32)
+        val salt = SyncCrypto.randomBytes(16)
+        // 恢复密钥 Base32 往返（容忍小写/无连字符）
+        val text = SyncCrypto.recoveryKeyToText(recovery)
+        assertTrue(SyncCrypto.recoveryKeyFromText(text)!!.contentEquals(recovery))
+        assertTrue(SyncCrypto.recoveryKeyFromText(
+            text.replace("-", "").lowercase())!!.contentEquals(recovery))
+        assertEquals(null, SyncCrypto.recoveryKeyFromText("太短"))
+        // 双包裹都能解开同一 MK
+        val byPassword = SyncCrypto.wrapKey(
+            SyncCrypto.pbkdf2("password123", salt), mk)
+        assertTrue(SyncCrypto.unwrapKey(
+            SyncCrypto.pbkdf2("password123", salt), byPassword)
+            .contentEquals(mk))
+        val byRecovery = SyncCrypto.wrapKey(
+            SyncCrypto.hkdf(recovery, salt, "lumeplayer-recovery"), mk)
+        assertTrue(SyncCrypto.unwrapKey(
+            SyncCrypto.hkdf(recovery, salt, "lumeplayer-recovery"),
+            byRecovery).contentEquals(mk))
+        // 配置加解密往返
+        val (iv, ct) = SyncCrypto.encryptConfig(mk, "{\"服务器\":1}")
+        assertEquals("{\"服务器\":1}", SyncCrypto.decryptConfig(mk, iv, ct))
+        // 设置合并：键并集、本机优先
+        val merged = PlayerSettings.mergeJson(
+            "{\"a\":{\"t\":\"b\",\"v\":true}}",
+            "{\"a\":{\"t\":\"b\",\"v\":false},\"b\":{\"t\":\"i\",\"v\":3}}")
+        assertTrue(merged.contains("\"v\":true"))
+        assertTrue(merged.contains("\"b\""))
     }
 }

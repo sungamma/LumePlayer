@@ -1,6 +1,7 @@
 package app.lumeplayer.data
 
 import android.content.Context
+import org.json.JSONObject
 
 /**
  * 播放偏好（非敏感信息，普通 SharedPreferences 即可）：
@@ -162,22 +163,80 @@ class PlayerSettings(context: Context) {
         prefs.edit().putFloat("series_speed_$key", speed).apply()
     }
 
-    private companion object {
-        const val PREFS = "player_settings"
-        const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
-        const val KEY_GESTURES = "gestures_enabled"
-        const val KEY_ANIMATION_ENHANCED = "animation_enhanced"
-        const val KEY_ORIENTATION_MODE = "orientation_mode"
-        const val KEY_AGGREGATE_SERVERS = "aggregate_servers"
-        const val KEY_SPEED = "playback_speed"
-        const val KEY_LONG_PRESS_SPEED = "long_press_speed"
-        const val KEY_SKIP = "skip_intro_outro"
-        const val KEY_MANUAL_INTRO = "manual_intro_sec"
-        const val KEY_MANUAL_OUTRO = "manual_outro_sec"
-        const val KEY_SUB_SIZE = "subtitle_size"
-        const val KEY_SUB_COLOR = "subtitle_color"
-        const val KEY_SUB_BG = "subtitle_background"
-        const val KEY_SUB_POS = "subtitle_position"
-        const val KEY_SUB_DELAY = "subtitle_delay_ms"
+    /** 配置同步：导出全部设置为带类型 JSON（bool/int/long/float/string/set）。 */
+    fun exportJson(): String {
+        val obj = JSONObject()
+        for ((key, value) in prefs.all) {
+            val entry = JSONObject()
+            when (value) {
+                is Boolean -> entry.put("t", "b").put("v", value)
+                is Int -> entry.put("t", "i").put("v", value)
+                is Long -> entry.put("t", "l").put("v", value)
+                is Float -> entry.put("t", "f").put("v", value.toDouble())
+                is String -> entry.put("t", "s").put("v", value)
+                is Set<*> -> entry.put("t", "set")
+                    .put("v", org.json.JSONArray(value.map { it.toString() }))
+                else -> continue
+            }
+            obj.put(key, entry)
+        }
+        return obj.toString()
+    }
+
+    /** 配置同步下载：整体替换本机设置（坏条目跳过）。 */
+    fun importJson(plain: String) {
+        val obj = runCatching { JSONObject(plain) }.getOrNull() ?: return
+        val editor = prefs.edit().clear()
+        applyEntries(editor, obj)
+        editor.apply()
+    }
+
+    companion object {
+        /** 同步合并设置 JSON：键并集，同键本机优先。 */
+        fun mergeJson(local: String, remote: String): String {
+            val merged = runCatching { JSONObject(remote) }
+                .getOrElse { JSONObject() }
+            val localObj = runCatching { JSONObject(local) }
+                .getOrElse { JSONObject() }
+            for (key in localObj.keys()) merged.put(key, localObj.get(key))
+            return merged.toString()
+        }
+
+        private fun applyEntries(
+            editor: android.content.SharedPreferences.Editor, obj: JSONObject) {
+            for (key in obj.keys()) {
+                val entry = obj.optJSONObject(key) ?: continue
+                when (entry.optString("t")) {
+                    "b" -> editor.putBoolean(key, entry.optBoolean("v"))
+                    "i" -> editor.putInt(key, entry.optInt("v"))
+                    "l" -> editor.putLong(key, entry.optLong("v"))
+                    "f" -> editor.putFloat(key, entry.optDouble("v").toFloat())
+                    "s" -> editor.putString(key, entry.optString("v"))
+                    "set" -> {
+                        val arr = entry.optJSONArray("v") ?: continue
+                        editor.putStringSet(key, (0 until arr.length())
+                            .map { arr.optString(it) }.toSet())
+                    }
+                }
+            }
+        }
+
+
+        private const val PREFS = "player_settings"
+        private const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
+        private const val KEY_GESTURES = "gestures_enabled"
+        private const val KEY_ANIMATION_ENHANCED = "animation_enhanced"
+        private const val KEY_ORIENTATION_MODE = "orientation_mode"
+        private const val KEY_AGGREGATE_SERVERS = "aggregate_servers"
+        private const val KEY_SPEED = "playback_speed"
+        private const val KEY_LONG_PRESS_SPEED = "long_press_speed"
+        private const val KEY_SKIP = "skip_intro_outro"
+        private const val KEY_MANUAL_INTRO = "manual_intro_sec"
+        private const val KEY_MANUAL_OUTRO = "manual_outro_sec"
+        private const val KEY_SUB_SIZE = "subtitle_size"
+        private const val KEY_SUB_COLOR = "subtitle_color"
+        private const val KEY_SUB_BG = "subtitle_background"
+        private const val KEY_SUB_POS = "subtitle_position"
+        private const val KEY_SUB_DELAY = "subtitle_delay_ms"
     }
 }

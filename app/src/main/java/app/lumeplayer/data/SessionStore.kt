@@ -119,6 +119,12 @@ class SessionStore(context: Context) {
         return updated to currentKey
     }
 
+    /** 配置同步下载/合并后整体替换账号列表（当前键失效时回退第一个）。 */
+    fun replaceAll(accounts: List<SavedServer>, currentKey: String?) {
+        persist(accounts,
+            ServerAccountsLogic.pickCurrent(accounts, currentKey)?.key)
+    }
+
     // ---- 旧单会话接口（兼容保留） ----
 
     fun save(session: ServerSession) { addOrUpdate(session) }
