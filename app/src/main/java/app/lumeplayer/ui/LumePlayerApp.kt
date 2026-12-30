@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -74,7 +75,12 @@ sealed interface Screen {
 
 @Composable
 fun LumePlayerApp() {
-    LumePlayerTheme {
+    val themeContext = LocalContext.current
+    var themeMode by remember {
+        mutableStateOf(ThemeMode.fromStorage(
+            PlayerSettings(themeContext).themeMode))
+    }
+    LumePlayerTheme(themeMode) {
         val context = LocalContext.current
         val store = remember { SessionStore(context) }
         remember { DownloadManager.init(context) }
@@ -234,6 +240,7 @@ fun LumePlayerApp() {
                                 switchTab(Screen.Home)
                             },
                             onAnimationChange = { animationEnhanced = it },
+                            onThemeChange = { themeMode = it },
                             onConfigSynced = {
                                 // 同步下载/合并后刷新账号与聚合模式
                                 applyAccounts(store.loadAccounts())
@@ -347,11 +354,18 @@ private fun TvSideNav(current: Screen, onSelect: (Screen) -> Unit) {
 
 @Composable
 private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
+    // 底部只留 4 个高频入口（首页/媒体库/搜索/更多），音乐/下载/设置
+    // 收进「更多」面板：6 个并排太挤、误触多。TV 侧边栏竖排空间够，
+    // 保留全部入口遥控器直达。
+    var showMore by remember { mutableStateOf(false) }
+    val mainEntries = navEntries.take(3)
+    val moreEntries = navEntries.drop(3)
+    val moreSelected = moreEntries.any { it.screen == current }
     Row(
         Modifier.fillMaxWidth().background(Surface1).navigationBarsPadding()
             .padding(vertical = 6.dp)
     ) {
-        navEntries.forEach { entry ->
+        mainEntries.forEach { entry ->
             val selected = current == entry.screen
             Column(
                 Modifier.weight(1f)
@@ -363,9 +377,65 @@ private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
                     .padding(vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(entry.icon, entry.label, tint = if (selected) Accent else TextDim)
-                Text(entry.label, color = if (selected) Accent else TextDim, fontSize = 11.sp)
+                Icon(entry.icon, entry.label,
+                    tint = if (selected) Accent else TextDim)
+                Text(entry.label,
+                    color = if (selected) Accent else TextDim, fontSize = 11.sp)
             }
         }
+        Column(
+            Modifier.weight(1f)
+                .background(
+                    if (moreSelected) Accent.copy(alpha = 0.16f)
+                    else Color.Transparent,
+                    androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                .focusableClickable { showMore = true }
+                .padding(vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(Icons.Filled.MoreHoriz, "更多",
+                tint = if (moreSelected) Accent else TextDim)
+            Text("更多", color = if (moreSelected) Accent else TextDim,
+                fontSize = 11.sp)
+        }
+    }
+    if (showMore) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showMore = false },
+            title = { Text("更多") },
+            text = {
+                Column {
+                    moreEntries.forEach { entry ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(
+                                    if (current == entry.screen)
+                                        Accent.copy(alpha = 0.16f)
+                                    else Color.Transparent,
+                                    androidx.compose.foundation.shape
+                                        .RoundedCornerShape(12.dp))
+                                .focusableClickable {
+                                    showMore = false
+                                    onSelect(entry.screen)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(entry.icon, entry.label,
+                                tint = if (current == entry.screen) Accent
+                                    else TextDim)
+                            Spacer(Modifier.width(14.dp))
+                            Text(entry.label, color = TextMain,
+                                fontSize = 16.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showMore = false }) { Text("关闭") }
+            },
+        )
     }
 }
