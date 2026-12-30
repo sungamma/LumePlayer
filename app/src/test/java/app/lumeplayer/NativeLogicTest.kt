@@ -1770,6 +1770,48 @@ class NativeLogicTest {
             0, 0, false, false))
     }
 
+    @Test fun endedLogicStartGuardPreventsEpisodeSkipping() {
+        val dur = 2_700_000L
+        // 连跳场景：新集刚切过来（起播 2 秒、从头播），位置却被
+        // 上一集片尾污染到最后窗口——集尾兜底不得触发
+        assertFalse(EndedLogic.shouldTriggerTail(
+            isEpisode = true, hasStartedPlaying = true,
+            positionMs = dur - 500, durationMs = dur,
+            userPaused = false, alreadyEnded = false,
+            elapsedSinceLoadMs = 2_000, startPositionMs = 0))
+        // 保护期过后位置仍在片尾：真实片尾照常触发，不漏连播
+        assertTrue(EndedLogic.shouldTriggerTail(
+            isEpisode = true, hasStartedPlaying = true,
+            positionMs = dur - 500, durationMs = dur,
+            userPaused = false, alreadyEnded = false,
+            elapsedSinceLoadMs = EndedLogic.START_GUARD_MS,
+            startPositionMs = 0))
+        // 本集就是从片尾附近续播：保护期内也允许触发
+        assertTrue(EndedLogic.shouldTriggerTail(
+            isEpisode = true, hasStartedPlaying = true,
+            positionMs = dur - 500, durationMs = dur,
+            userPaused = false, alreadyEnded = false,
+            elapsedSinceLoadMs = 2_000, startPositionMs = dur - 20_000))
+        // 残留 EOF：起播保护期内峰值远未到片尾，结束信号拦截
+        assertTrue(EndedLogic.isGuardedEnded(
+            elapsedSinceLoadMs = 1_000, peakPosMs = 3_000,
+            durationMs = dur))
+        // 时长未知时保护期内也拦截（否则按播完处理会连跳）
+        assertTrue(EndedLogic.isGuardedEnded(
+            elapsedSinceLoadMs = 1_000, peakPosMs = 0, durationMs = 0))
+        // 峰值已真实到片尾（拖到结尾/续播片尾）：不拦截
+        assertFalse(EndedLogic.isGuardedEnded(
+            elapsedSinceLoadMs = 1_000, peakPosMs = dur - 10_000,
+            durationMs = dur))
+        // 保护期过后正常播完：不拦截
+        assertFalse(EndedLogic.isGuardedEnded(
+            elapsedSinceLoadMs = EndedLogic.START_GUARD_MS,
+            peakPosMs = dur, durationMs = dur))
+        assertFalse(EndedLogic.isGuardedEnded(
+            elapsedSinceLoadMs = 2_700_000, peakPosMs = 60_000,
+            durationMs = dur))
+    }
+
     @Test fun musicDedupeBlankIdAndLazyKeysUnique() {
         fun item(id: String, server: String = "s1") = MediaItem(
             id = id, name = id, type = "MusicArtist", serverKey = server)
@@ -1813,6 +1855,20 @@ class NativeLogicTest {
             IllegalStateException("编程错误")))
         assertFalse(SyncEndpointLogic.shouldFallback(
             java.io.IOException("其它 IO 错误")))
+        // DNS 污染解析到异常 IP 常表现为 SSL 失败：也要回退
+        assertTrue(SyncEndpointLogic.shouldFallback(
+            javax.net.ssl.SSLHandshakeException("cert mismatch")))
+        // 主域名 8 秒快速失败、备用 15 秒
+        assertEquals(8L, SyncEndpointLogic.PRIMARY_TIMEOUT_SEC)
+        assertEquals(15L, SyncEndpointLogic.FALLBACK_TIMEOUT_SEC)
+        // 两边都失败：错误信息同时写明两个域名及各自原因
+        val combined = SyncEndpointLogic.combinedError(
+            java.net.SocketTimeoutException("timeout"),
+            java.net.UnknownHostException("lumeplayer-sync.vercel.app"))
+        assertTrue(combined.contains("lumeplayer.870413.xyz"))
+        assertTrue(combined.contains("连接超时"))
+        assertTrue(combined.contains("lumeplayer-sync.vercel.app"))
+        assertTrue(combined.contains("DNS 解析失败"))
     }
 
     @Test fun configSyncCryptoRoundTrip() {
