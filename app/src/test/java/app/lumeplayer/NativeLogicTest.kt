@@ -197,6 +197,49 @@ class NativeLogicTest {
         assertTrue(TrackSelectionLogic.subtitleOffSelected(emptyList()))
     }
 
+    @Test fun cleanReleaseNotesStripsGithubNoise() {
+        val body = """
+            ## What's Changed
+            * feat: DV 内核字幕渲染 by @sungamma in #12
+            * fix: 修复 mpv 加载失败 by @sungamma in https://github.com/sungamma/LumePlayer/pull/13
+
+            ## New Contributors
+            * @someone made their first contribution in #12
+
+            **Full Changelog**: https://github.com/sungamma/LumePlayer/compare/v0.1.3...v0.1.4
+        """.trimIndent()
+        val cleaned = UpdateManager.cleanReleaseNotes(body)
+        assertEquals(
+            "* feat: DV 内核字幕渲染\n* fix: 修复 mpv 加载失败", cleaned)
+    }
+
+    @Test fun cleanReleaseNotesDropsDownloadHintOnly() {
+        // 目前 workflow 的发布说明只有下载说明，清洗后应为空，走 commit 兜底
+        assertEquals("", UpdateManager.cleanReleaseNotes(
+            "下载说明：手机和小米盒子等 64 位设备装 arm64-v8a 版"))
+        assertEquals("", UpdateManager.cleanReleaseNotes(null))
+        assertEquals("", UpdateManager.cleanReleaseNotes("  \n\n"))
+    }
+
+    @Test fun cleanReleaseNotesKeepsChineseEntries() {
+        val cleaned = UpdateManager.cleanReleaseNotes(
+            "本版更新：\n\n\n• 电视剧季/集\n• [详情页](https://example.com) 补齐\n")
+        assertEquals("本版更新：\n\n• 电视剧季/集\n• 详情页 补齐", cleaned)
+    }
+
+    @Test fun formatCommitNotesFiltersNoise() {
+        val notes = UpdateManager.formatCommitNotes(listOf(
+            "feat: DV 内核接字幕渲染\n\n详细说明第二行",
+            "chore: 版本升级至 0.1.4",
+            "Merge branch 'master'",
+            "fix: 修复 mpv 内核加载失败",
+            "feat: DV 内核接字幕渲染",
+            "",
+        ))
+        assertEquals(
+            "• feat: DV 内核接字幕渲染\n• fix: 修复 mpv 内核加载失败", notes)
+    }
+
     @Test fun seasonEpisodeFieldsParse() {
         val json = """{"Items":[
           {"Id":"ep1","Name":"第一集","Type":"Episode","SeriesId":"ser1",

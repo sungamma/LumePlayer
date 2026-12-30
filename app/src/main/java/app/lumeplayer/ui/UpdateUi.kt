@@ -1,6 +1,11 @@
 package app.lumeplayer.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,13 +66,16 @@ fun AutoUpdateHost() {
             onDismissRequest = { state = UpdateUiState.Idle },
             title = { Text("发现新版本 v${s.info.versionName}") },
             text = {
-                Column {
+                Column(
+                    Modifier.heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
                     Text("当前版本 v${UpdateManager.currentVersionName(context)}，" +
                         "更新包约 ${formatSize(s.info.sizeBytes)}。")
-                    if (s.info.notes.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(s.info.notes.take(500), fontSize = 13.sp)
-                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("更新日志", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(s.info.notes.ifBlank { "暂无更新日志" }, fontSize = 13.sp)
                 }
             },
             confirmButton = {
@@ -135,6 +143,8 @@ fun UpdateSettingsCard() {
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
     val currentVersion = remember { UpdateManager.currentVersionName(context) }
+    var changelog by remember { mutableStateOf<String?>(null) }
+    var changelogLoading by remember { mutableStateOf(false) }
 
     fun check() {
         state = UpdateUiState.Checking
@@ -173,11 +183,41 @@ fun UpdateSettingsCard() {
         }
     }
 
+    if (changelog != null) {
+        AlertDialog(
+            onDismissRequest = { changelog = null },
+            title = { Text("v$currentVersion 更新日志") },
+            text = {
+                Text(changelog!!.ifBlank { "暂无更新日志（可能还没发布说明，或网络拉取失败）" },
+                    fontSize = 13.sp,
+                    modifier = Modifier.heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()))
+            },
+            confirmButton = {
+                Button(onClick = { changelog = null }) { Text("知道了") }
+            },
+        )
+    }
+
     FocusableCard(onClick = {}) {
         Column(Modifier.fillMaxWidth().padding(18.dp)) {
             Text("版本与更新", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             Text("当前版本 v$currentVersion", color = TextDim, fontSize = 13.sp)
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = {
+                        changelogLoading = true
+                        scope.launch {
+                            changelog =
+                                UpdateManager.fetchCurrentReleaseNotes(context)
+                            changelogLoading = false
+                        }
+                    },
+                    enabled = !changelogLoading,
+                ) { Text(if (changelogLoading) "加载中…" else "查看更新日志") }
+            }
             Spacer(Modifier.height(10.dp))
             when (val s = state) {
                 UpdateUiState.Idle -> Button(onClick = ::check) { Text("检查更新") }
@@ -192,7 +232,9 @@ fun UpdateSettingsCard() {
                         color = Accent, fontSize = 14.sp)
                     if (s.info.notes.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
-                        Text(s.info.notes.take(500), color = TextDim, fontSize = 13.sp)
+                        Text(s.info.notes, color = TextDim, fontSize = 13.sp,
+                            modifier = Modifier.heightIn(max = 240.dp)
+                                .verticalScroll(rememberScrollState()))
                     }
                     Spacer(Modifier.height(10.dp))
                     Button(onClick = { download(s.info) }) { Text("立即更新") }

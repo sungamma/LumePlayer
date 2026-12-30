@@ -34,6 +34,10 @@ object UpdateManager {
 
     private const val LATEST_RELEASE_URL =
         "https://api.github.com/repos/sungamma/LumePlayer/releases/latest"
+    private const val RELEASES_URL =
+        "https://api.github.com/repos/sungamma/LumePlayer/releases"
+    private const val COMPARE_URL =
+        "https://api.github.com/repos/sungamma/LumePlayer/compare"
     private const val PREFS = "update_check"
     private const val KEY_LAST_CHECK = "last_check_ms"
     private const val AUTO_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000
@@ -90,16 +94,133 @@ object UpdateManager {
         val picked = pickApkAsset(names, Build.SUPPORTED_ABIS.toList())
             ?: throw IllegalStateException("新版没有可用的 APK")
         val asset = byName.getValue(picked)
+        // 更新日志：先清洗 Release 说明；说明里没有功能条目时（目前发布说明
+        // 只有下载说明），用两版本之间的 commit 列表（中文）兜底，
+        // 保证弹窗里能看到这一版更新了什么。
+        var notes = cleanReleaseNotes(json.optString("body"))
+        if (notes.isBlank()) {
+            notes = runCatching { fetchCommitNotes(context, current, latest) }
+                .getOrDefault("")
+        }
         CheckResult.Available(
             UpdateInfo(
                 versionName = latest,
-                notes = json.optString("body").trim(),
+                notes = notes,
                 apkName = picked,
                 downloadUrl = asset.optString("browser_download_url"),
                 sizeBytes = asset.optLong("size", 0L),
             )
         )
     }
+
+    /**
+     * 当前版本更新日志（设置页「查看更新日志」）：拉当前版本 tag 的 Release
+     * 说明清洗后返回；说明无功能条目时用与上一版之间的 commit 列表兜底。
+     * 拉不到返回空字符串，界面优雅提示，不抛异常。
+     */
+    suspend fun fetchCurrentReleaseNotes(context: Context): String =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val current = currentVersionName(context)
+                val body = httpGet(context, "$RELEASES_URL?per_page=20")
+                val releases = org.json.JSONArray(body)
+                var notes = ""
+                var previous: String? = null
+                for (i in 0 until releases.length()) {
+                    val r = releases.optJSONObject(i) ?: continue
+                    val tag = r.optString("tag_name").removePrefix("v").trim()
+                    if (tag == current) {
+                        notes = cleanReleaseNotes(r.optString("body"))
+                        // 列表按发布时间倒序，下一条就是上一版
+                        previous = releases.optJSONObject(i + 1)
+                            ?.optString("tag_name")?.removePrefix("v")?.trim()
+                        break
+                    }
+                }
+                if (notes.isBlank() && !previous.isNullOrBlank()) {
+                    notes = runCatching {
+                        fetchCommitNotes(context, previous, current)
+                    }.getOrDefault("")
+                }
+                notes
+            }.getOrDefault("")
+        }
+
+    /** 两版本之间的 commit 首行列表（中文条目），过滤版本升级等噪音。 */
+    private fun fetchCommitNotes(
+        context: Context, fromVersion: String, toVersion: String,
+    ): String {
+        val body = httpGet(context, "$COMPARE_URL/v$fromVersion...v$toVersion")
+        val commits = JSONObject(body).optJSONArray("commits") ?: return ""
+        val messages = mutableListOf<String>()
+        for (i in 0 until commits.length()) {
+            val msg = commits.optJSONObject(i)
+                ?.optJSONObject("commit")?.optString("message") ?: continue
+            messages += msg
+        }
+        return formatCommitNotes(messages)
+    }
+
+    private fun httpGet(context: Context, url: String): String {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "LumePlayer/${currentVersionName(context)}")
+            .header("Accept", "application/vnd.github+json")
+            .build()
+        return http.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("GitHub 返回 ${resp.code}")
+            resp.body?.string() ?: throw IllegalStateException("响应为空")
+        }
+    }
+
+    /**
+     * 清洗 Release 说明（纯函数，可单测）：去掉 GitHub 自动生成模板噪音
+     * （What's Changed 标题、Full Changelog 链接行、by @xxx in #PR 后缀、
+     * New Contributors 段、下载说明行），只留功能条目；折叠多余空行。
+     */
+    fun cleanReleaseNotes(body: String?): String {
+        if (body.isNullOrBlank()) return ""
+        val out = mutableListOf<String>()
+        var inContributors = false
+        for (raw in body.lines()) {
+            var line = raw.trimEnd()
+            val trimmed = line.trim()
+            when {
+                trimmed.equals("## What's Changed", true) ||
+                    trimmed.equals("What's Changed", true) -> continue
+                trimmed.startsWith("## New Contributors", true) -> {
+                    inContributors = true; continue
+                }
+                trimmed.startsWith("## ") -> inContributors = false
+                inContributors -> continue
+                trimmed.startsWith("**Full Changelog**", true) ||
+                    trimmed.startsWith("Full Changelog", true) -> continue
+                trimmed.startsWith("下载说明") -> continue
+            }
+            // 去掉条目尾巴： by @user in #12 / by @user in https://...
+            line = line.replace(
+                Regex("""\s+by\s+@\S+\s+in\s+(#\d+|https?://\S+)\s*$"""), "")
+            // Markdown 链接只留文字
+            line = line.replace(Regex("""\[([^\]]+)]\([^)]*\)"""), "$1")
+            if (line.isBlank()) {
+                if (out.isNotEmpty() && out.last().isNotBlank()) out += ""
+            } else out += line.trim()
+        }
+        return out.joinToString("\n").trim()
+    }
+
+    /**
+     * commit 信息列表 -> 更新日志条目（纯函数，可单测）：只取首行，
+     * 过滤版本升级/合并等噪音，条目加 • 前缀。
+     */
+    fun formatCommitNotes(messages: List<String>): String =
+        messages.asSequence()
+            .map { it.lineSequence().firstOrNull()?.trim().orEmpty() }
+            .filter { it.isNotBlank() }
+            .filterNot { it.startsWith("chore: 版本升级") }
+            .filterNot { it.startsWith("Merge ") }
+            .distinct()
+            .joinToString("\n") { "• $it" }
 
     /** 下载 APK 到 cacheDir/updates/，onProgress 回调 0..100（未知总大小时 -1）。 */
     suspend fun downloadApk(
