@@ -131,19 +131,19 @@ class EmbyApi(private val session: ServerSession?) {
     suspend fun resumeItems(limit: Int = 20): List<MediaItem> {
         val s = requireSession()
         val raw = requestRaw("GET",
-            "/Users/${s.userId}/Items/Resume?Limit=$limit&Recursive=true&Fields=Overview,MediaSources&MediaTypes=Video&EnableImageTypes=Primary,Backdrop,Thumb")
+            "/Users/${s.userId}/Items/Resume?Limit=$limit&Recursive=true&Fields=Overview&MediaTypes=Video&EnableImageTypes=Primary,Backdrop,Thumb")
         return tagItems(Parser.parseItems(raw))
     }
 
     /**
      * NextUp「接下来」：每部在追的剧下一集待看的集。
-     * 带 MediaSources 以便首页点集直接播放选版本；Emby/Jellyfin 同接口。
+     * 不带 MediaSources 瘦身（起播提速）：首页点集进详情选集播放。
      */
     suspend fun nextUp(limit: Int = 20): List<MediaItem> {
         val s = requireSession()
         val raw = requestRaw("GET",
             "/Shows/NextUp?UserId=${s.userId}&Limit=$limit" +
-            "&Fields=Overview,MediaSources&EnableUserData=true&EnableImageTypes=Primary,Backdrop,Thumb")
+            "&Fields=Overview&EnableUserData=true&EnableImageTypes=Primary,Backdrop,Thumb")
         return tagItems(Parser.parseItems(raw))
     }
 
@@ -441,7 +441,7 @@ class EmbyApi(private val session: ServerSession?) {
         return if (json.has("Played")) json.optBoolean("Played") else played
     }
 
-    fun imageUrl(item: MediaItem, type: String = "Primary", maxWidth: Int = 600): String? {
+    fun imageUrl(item: MediaItem, type: String = "Primary", maxWidth: Int = 400): String? {
         val s = session ?: return null
         val tag = when (type) {
             "Backdrop" -> item.backdropImageTag
@@ -456,7 +456,7 @@ class EmbyApi(private val session: ServerSession?) {
      * 横版图地址（继续观看/接下来/轮播用）：单集用剧照 Thumb，
      * 电影/剧集用 Backdrop，没背景图时回退竖海报 Primary 裁切。
      */
-    fun wideImageUrl(item: MediaItem, maxWidth: Int = 900): String? = when {
+    fun wideImageUrl(item: MediaItem, maxWidth: Int = 720): String? = when {
         item.type == "Episode" -> imageUrl(item, "Thumb", maxWidth)
         item.backdropImageTag != null -> imageUrl(item, "Backdrop", maxWidth)
         else -> imageUrl(item, "Primary", maxWidth)
@@ -467,7 +467,7 @@ class EmbyApi(private val session: ServerSession?) {
      * 其次 Primary；两个 tag 都没有返回 null，界面显示文字占位，
      * 不发注定 404 的请求。鉴权方式与海报一致（不带 token、带 tag）。
      */
-    fun libraryImageUrl(library: LibraryView, maxWidth: Int = 640): String? {
+    fun libraryImageUrl(library: LibraryView, maxWidth: Int = 480): String? {
         val s = session ?: return null
         val (type, tag) = when {
             library.backdropImageTag != null -> "Backdrop" to library.backdropImageTag

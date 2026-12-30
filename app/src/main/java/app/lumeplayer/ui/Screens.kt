@@ -875,7 +875,7 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 Box(Modifier.fillMaxWidth().aspectRatio(if (isTv) 21f / 9f else 16f / 9f)
                     .background(Surface2)) {
-                    api.imageUrl(current, "Backdrop", 1280)?.let {
+                    api.imageUrl(current, "Backdrop", if (isTv) 1280 else 960)?.let {
                         SafeAsyncImage(it, current.name, Modifier.matchParentSize())
                     }
                     TextButton(onClick = onBack, modifier = Modifier.padding(8.dp)) {
@@ -1266,7 +1266,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 Box(Modifier.fillMaxWidth().aspectRatio(if (isTv) 21f / 9f else 16f / 9f)
                     .background(Surface2)) {
-                    api.imageUrl(seriesState, "Backdrop", 1280)?.let {
+                    api.imageUrl(seriesState, "Backdrop", if (isTv) 1280 else 960)?.let {
                         SafeAsyncImage(it, seriesState.name, Modifier.matchParentSize())
                     }
                     TextButton(onClick = onBack, modifier = Modifier.padding(8.dp)) {
@@ -1404,7 +1404,7 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean, onClick: () -
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(if (isTv) 190.dp else 140.dp).aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(8.dp)).background(Surface2)) {
-                api.imageUrl(ep, "Primary", 480)?.let {
+                api.imageUrl(ep, "Primary", 360)?.let {
                     SafeAsyncImage(it, ep.name, Modifier.matchParentSize())
                 }
                 if (ep.progressFraction > 0f && !ep.played) {
