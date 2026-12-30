@@ -21,6 +21,7 @@ class PlaybackReporter(
     private val mediaSourceId: String?,
     private val scope: CoroutineScope,
     serverPlaySessionId: String? = null,
+    private val playMethod: String = "DirectPlay",
 ) {
     // 优先用 PlaybackInfo 协商到的服务器会话 ID（与原版一致），没有才自生成
     val playSessionId: String = serverPlaySessionId?.takeIf { it.isNotBlank() }
@@ -30,7 +31,8 @@ class PlaybackReporter(
 
     fun start(engine: PlayerEngine) {
         scope.launch(Dispatchers.IO) {
-            runCatching { api.reportPlaying(itemId, mediaSourceId, 0, playSessionId) }
+            runCatching { api.reportPlaying(itemId, mediaSourceId, 0, playSessionId,
+                    playMethod = playMethod) }
         }
         job = scope.launch(Dispatchers.IO) {
             while (isActive) {
@@ -47,13 +49,15 @@ class PlaybackReporter(
                 // 不抛异常、不影响播放；连续失败也只记日志等下个周期。
                 val ok = runCatching {
                     api.reportProgress(itemId, mediaSourceId,
-                        Ticks.msToTicks(lastPositionMs), playSessionId, !state.second)
+                        Ticks.msToTicks(lastPositionMs), playSessionId, !state.second,
+                        playMethod)
                 }.isSuccess
                 if (!ok) {
                     delay(2_000)
                     runCatching {
                         api.reportProgress(itemId, mediaSourceId,
-                            Ticks.msToTicks(lastPositionMs), playSessionId, !state.second)
+                            Ticks.msToTicks(lastPositionMs), playSessionId, !state.second,
+                        playMethod)
                     }.onFailure {
                         PlaybackLog.log("reportProgress failed after retry: ${it.javaClass.simpleName}")
                     }
@@ -72,14 +76,26 @@ class PlaybackReporter(
      * 连播切集时用：播完瞬间引擎位置可能已归零，调用方把结束时的
      * 位置/时长传进来，保证上一集正确标已看、新集再单独上报开始。
      */
-    fun stopAt(positionMs: Long, durationMs: Long) {
+    fun stopAt(positionMs: Long, durationMs: Long) =
+        stopInternal(positionMs, durationMs, markPlayedIfNearEnd = true)
+
+    /**
+     * 直连失败切转码时结束旧会话：只上报停止位置，不按接近片尾标已看，
+     * 避免片尾附近出错回退时还没看完就被标已看。
+     */
+    fun stopForTranscodeFallback(positionMs: Long) =
+        stopInternal(positionMs, 0, markPlayedIfNearEnd = false)
+
+    private fun stopInternal(positionMs: Long, durationMs: Long,
+                             markPlayedIfNearEnd: Boolean) {
         job?.cancel(); job = null
         val pos = positionMs.takeIf { it > 0 } ?: lastPositionMs
         scope.launch(Dispatchers.IO) {
             runCatching {
-                api.reportStopped(itemId, mediaSourceId, Ticks.msToTicks(pos), playSessionId)
+                api.reportStopped(itemId, mediaSourceId, Ticks.msToTicks(pos),
+                    playSessionId, playMethod)
             }
-            if (durationMs > 0 &&
+            if (markPlayedIfNearEnd && durationMs > 0 &&
                 (pos >= durationMs * 0.9 || durationMs - pos < 30_000)) {
                 runCatching { api.markPlayed(itemId) }
             }

@@ -543,48 +543,68 @@ class EmbyApi(private val session: ServerSession?) {
                 .getOrDefault(String(bytes, Charsets.UTF_8))
     }
 
-    data class PlaybackNegotiation(val playSessionId: String, val mediaSourceId: String?)
+    data class PlaybackNegotiation(
+        val playSessionId: String,
+        val mediaSourceId: String?,
+        /** 服务器返回的转码地址（已补全为绝对地址）；直连协商时为 null。 */
+        val transcodingUrl: String? = null,
+        val supportsDirectPlay: Boolean = true,
+        val supportsTranscoding: Boolean = false,
+    )
 
     /**
      * 播放协商：
      * 播放前先 POST PlaybackInfo 拿服务器分配的 PlaySessionId，再带它请求直连流
      * 并用同一 ID 上报进度；跳过协商时服务器可能不认会话、进度/续播对不上。
-     * 失败返回 null，调用方回退到无协商直连（不阻断播放）。
+     * 直连失败回退时 forceTranscode=true：明确禁用直连/直通、启用 HLS 转码，
+     * 读取 MediaSources[].TranscodingUrl（Emby/Jellyfin 同字段）。
+     * 直连协商失败返回 null，调用方回退到无协商直连（不阻断播放）；
+     * 转码协商失败同样返回 null，调用方显示错误而不是假装已回退。
      */
-    suspend fun negotiatePlayback(itemId: String, mediaSourceId: String?): PlaybackNegotiation? {
+    suspend fun negotiatePlayback(itemId: String, mediaSourceId: String?,
+                                  forceTranscode: Boolean = false):
+            PlaybackNegotiation? {
         val s = session ?: return null
         return runCatching {
-            val options = JSONObject()
+            val maxBitrate = if (forceTranscode) 20_000_000 else 2147483647
+            val body = JSONObject()
                 .put("UserId", s.userId)
                 .put("SubtitleStreamIndex", -1)
-                .put("MaxStreamingBitrate", 2147483647)
-            if (mediaSourceId != null) options.put("MediaSourceId", mediaSourceId)
-            val body = JSONObject(options.toString()).put("DeviceProfile", JSONObject()
+                .put("MaxStreamingBitrate", maxBitrate)
+                .put("EnableDirectPlay", !forceTranscode)
+                .put("EnableDirectStream", !forceTranscode)
+                .put("EnableTranscoding", forceTranscode)
+                .put("AllowVideoStreamCopy", !forceTranscode)
+                .put("AllowAudioStreamCopy", !forceTranscode)
+                .put("AutoOpenLiveStream", true)
+            if (mediaSourceId != null) body.put("MediaSourceId", mediaSourceId)
+            val profile = JSONObject()
                 .put("Name", "LumePlayer")
-                .put("MaxStaticBitrate", 2147483647)
-                .put("DirectPlayProfiles", JSONArray().put(
-                    JSONObject().put("Type", "Video")))
-                .put("TranscodingProfiles", JSONArray())
-                .put("SubtitleProfiles", JSONArray()))
+                .put("MaxStreamingBitrate", maxBitrate)
+                .put("MaxStaticBitrate", maxBitrate)
+                .put("DirectPlayProfiles", if (forceTranscode) JSONArray()
+                    else JSONArray().put(JSONObject().put("Type", "Video")))
+                .put("TranscodingProfiles", if (!forceTranscode) JSONArray()
+                    else JSONArray().put(JSONObject()
+                        .put("Container", "ts")
+                        .put("Type", "Video")
+                        .put("Protocol", "hls")
+                        .put("VideoCodec", "h264")
+                        .put("AudioCodec", "aac")
+                        .put("Context", "Streaming")
+                        .put("MaxAudioChannels", "6")
+                        .put("MinSegments", 1)
+                        .put("BreakOnNonKeyFrames", true)))
+                .put("SubtitleProfiles", JSONArray().put(JSONObject()
+                    .put("Format", "vtt").put("Method", "External")))
+                .put("CodecProfiles", JSONArray())
+                .put("ContainerProfiles", JSONArray())
+            body.put("DeviceProfile", profile)
             val params = "?UserId=${s.userId}&SubtitleStreamIndex=-1" +
                 (if (mediaSourceId != null) "&MediaSourceId=$mediaSourceId" else "")
             val json = request("POST", "/Items/$itemId/PlaybackInfo$params", body)
-            val sessionId = json.optString("PlaySessionId")
-            if (sessionId.isBlank()) return@runCatching null
-            val sources = json.optJSONArray("MediaSources")
-            var selectedId = mediaSourceId
-            if (sources != null) {
-                for (i in 0 until sources.length()) {
-                    val src = sources.optJSONObject(i) ?: continue
-                    if (mediaSourceId == null || src.optString("Id") == mediaSourceId) {
-                        if (src.optBoolean("SupportsDirectPlay", true)) {
-                            selectedId = src.optString("Id").ifBlank { mediaSourceId }
-                        }
-                        break
-                    }
-                }
-            }
-            PlaybackNegotiation(sessionId, selectedId)
+            Parser.parsePlaybackNegotiation(
+                json, mediaSourceId, s.serverUrl)
         }.getOrNull()
     }
 
@@ -600,20 +620,27 @@ class EmbyApi(private val session: ServerSession?) {
 
     // ---- 播放进度上报 ----
     suspend fun reportPlaying(itemId: String, mediaSourceId: String?, positionTicks: Long,
-                              playSessionId: String, isPaused: Boolean = false) {
-        request("POST", "/Sessions/Playing", playbackBody(itemId, mediaSourceId, positionTicks, playSessionId, isPaused))
+                              playSessionId: String, isPaused: Boolean = false,
+                              playMethod: String = "DirectPlay") {
+        request("POST", "/Sessions/Playing", playbackBody(
+            itemId, mediaSourceId, positionTicks, playSessionId, isPaused,
+            playMethod))
     }
 
     suspend fun reportProgress(itemId: String, mediaSourceId: String?, positionTicks: Long,
-                               playSessionId: String, isPaused: Boolean) {
+                               playSessionId: String, isPaused: Boolean,
+                               playMethod: String = "DirectPlay") {
         request("POST", "/Sessions/Playing/Progress",
-            playbackBody(itemId, mediaSourceId, positionTicks, playSessionId, isPaused))
+            playbackBody(itemId, mediaSourceId, positionTicks, playSessionId,
+                isPaused, playMethod))
     }
 
     suspend fun reportStopped(itemId: String, mediaSourceId: String?, positionTicks: Long,
-                              playSessionId: String) {
+                              playSessionId: String,
+                              playMethod: String = "DirectPlay") {
         request("POST", "/Sessions/Playing/Stopped",
-            playbackBody(itemId, mediaSourceId, positionTicks, playSessionId, false))
+            playbackBody(itemId, mediaSourceId, positionTicks, playSessionId,
+                false, playMethod))
     }
 
     suspend fun markPlayed(itemId: String) {
@@ -621,14 +648,15 @@ class EmbyApi(private val session: ServerSession?) {
     }
 
     private fun playbackBody(itemId: String, mediaSourceId: String?, positionTicks: Long,
-                             playSessionId: String, isPaused: Boolean): JSONObject =
+                             playSessionId: String, isPaused: Boolean,
+                             playMethod: String): JSONObject =
         JSONObject()
             .put("ItemId", itemId)
             .put("MediaSourceId", mediaSourceId ?: itemId)
             .put("PositionTicks", positionTicks)
             .put("PlaySessionId", playSessionId)
             .put("IsPaused", isPaused)
-            .put("PlayMethod", "DirectPlay")
+            .put("PlayMethod", playMethod)
             .put("CanSeek", true)
 
     private fun requireSession(): ServerSession =
@@ -686,6 +714,60 @@ class EmbyApi(private val session: ServerSession?) {
             val array = obj?.optJSONArray("Years") ?: return emptyList()
             return (0 until array.length()).map { array.optInt(it) }
                 .filter { it > 0 }.distinct().sortedDescending()
+        }
+
+        /**
+         * PlaybackInfo 协商响应解析（纯逻辑，可单测）：按请求的
+         * MediaSourceId 选源（找不到用第一个），TranscodingUrl
+         * 相对地址补服务器前缀（保留反向代理路径），绝对地址原样。
+         * 缺 PlaySessionId 时返回 null。
+         */
+        fun parsePlaybackNegotiation(raw: Any?, requestedSourceId: String?,
+                                     serverUrl: String):
+                PlaybackNegotiation? {
+            val obj = when (raw) {
+                is JSONObject -> raw
+                is String -> runCatching {
+                    org.json.JSONTokener(raw).nextValue() as? JSONObject
+                }.getOrNull()
+                else -> null
+            } ?: return null
+            val sessionId = obj.optString("PlaySessionId")
+            if (sessionId.isBlank()) return null
+            val sources = obj.optJSONArray("MediaSources")
+            var selected: JSONObject? = null
+            if (sources != null) {
+                for (i in 0 until sources.length()) {
+                    val src = sources.optJSONObject(i) ?: continue
+                    if (selected == null) selected = src
+                    if (requestedSourceId != null &&
+                        src.optString("Id") == requestedSourceId) {
+                        selected = src
+                        break
+                    }
+                }
+            }
+            val transcodingPath = selected?.optString("TranscodingUrl")
+                ?.ifBlank { null }
+            val transcodingUrl = when {
+                transcodingPath == null -> null
+                transcodingPath.startsWith("http://") ||
+                    transcodingPath.startsWith("https://") -> transcodingPath
+                transcodingPath.startsWith("/") ->
+                    serverUrl.trimEnd('/') + transcodingPath
+                else -> serverUrl.trimEnd('/') + "/" + transcodingPath
+            }
+            return PlaybackNegotiation(
+                playSessionId = sessionId,
+                mediaSourceId = selected?.optString("Id")
+                    ?.ifBlank { null } ?: requestedSourceId,
+                transcodingUrl = transcodingUrl,
+                supportsDirectPlay =
+                    selected?.optBoolean("SupportsDirectPlay", true) ?: true,
+                supportsTranscoding =
+                    selected?.optBoolean("SupportsTranscoding", false)
+                        ?: (transcodingUrl != null),
+            )
         }
 
         fun parseLibraries(raw: Any?): List<LibraryView> {
