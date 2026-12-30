@@ -178,6 +178,12 @@ fun LumePlayerApp() {
                             onRenameServer = { key, name ->
                                 applyAccounts(store.rename(key, name))
                             },
+                            onToggleAggregateInclude = { key, include ->
+                                applyAccounts(store.setIncludeInAggregate(
+                                    key, include))
+                                homeRestoreKey = null
+                                libraryRestoreIds = emptyMap()
+                            },
                             onAggregateChange = { value ->
                                 aggregate = value
                                 playerSettings.aggregateServers = value

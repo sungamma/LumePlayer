@@ -308,7 +308,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                 Text("首页", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(start = 12.dp, top = 10.dp))
                 if (hub.isAggregating) {
-                    Text("聚合 ${hub.accounts.size} 个服务器的内容",
+                    Text("聚合 ${hub.visibleAccounts.size} 个服务器的内容",
                         color = TextDim, fontSize = 13.sp,
                         modifier = Modifier.padding(start = 12.dp, top = 2.dp))
                 }
@@ -594,7 +594,7 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
         else -> Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text("媒体库", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
             if (hub.isAggregating) {
-                Text("聚合 ${hub.accounts.size} 个服务器的媒体库",
+                Text("聚合 ${hub.visibleAccounts.size} 个服务器的媒体库",
                     color = TextDim, fontSize = 13.sp)
             }
             Spacer(Modifier.height(16.dp))
@@ -1976,6 +1976,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                    onRemoveServer: (String) -> Unit,
                    onRenameServer: (String, String?) -> Unit,
                    onAggregateChange: (Boolean) -> Unit,
+                   onToggleAggregateInclude: (String, Boolean) -> Unit,
                    onLogout: () -> Unit) {
     val session = hub.current?.session
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -2005,12 +2006,13 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 Text("服务器", color = TextMain, fontSize = 16.sp,
                     fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(6.dp))
-                Text("聚合模式把全部服务器的首页、媒体库和搜索汇总展示，条目带来源标识；" +
+                Text("聚合模式把勾选「参与聚合」的服务器（可只选其中两三个）的首页、" +
+                    "媒体库和搜索汇总展示，条目带来源标识，未勾选的不出现；" +
                     "单服务器模式只看当前切换到的服务器。两种模式随时可换。",
                     color = TextDim, fontSize = 13.sp)
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Chip("聚合全部服务器", selected = hub.aggregate) {
+                    Chip("聚合所选服务器", selected = hub.aggregate) {
                         onAggregateChange(true)
                     }
                     Chip("单服务器", selected = !hub.aggregate) {
@@ -2038,6 +2040,32 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                                 Text(account.subtitle, color = TextDim,
                                     fontSize = 12.sp)
                             }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        // 参与聚合勾选：聚合模式只汇总勾选的；至少保留一个
+                        val includedCount = hub.accounts
+                            .count { it.includeInAggregate }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("参与聚合", color = TextMain,
+                                    fontSize = 14.sp)
+                                Text(
+                                    if (account.includeInAggregate &&
+                                        includedCount == 1)
+                                        "至少保留一个参与聚合"
+                                    else if (account.includeInAggregate)
+                                        "聚合模式会汇总这台服务器"
+                                    else "聚合模式不显示这台服务器",
+                                    color = TextDim, fontSize = 12.sp)
+                            }
+                            Switch(
+                                checked = account.includeInAggregate,
+                                enabled = !(account.includeInAggregate &&
+                                    includedCount == 1),
+                                onCheckedChange = { include ->
+                                    onToggleAggregateInclude(
+                                        account.key, include)
+                                })
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement =
