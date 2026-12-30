@@ -13,6 +13,7 @@ import androidx.media3.common.text.CueGroup
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -40,6 +41,7 @@ class DvEngine(private val context: Context) : PlayerEngine {
     private var userChoseSubtitle = false
 
     private var player: ExoPlayer? = null
+    private var bandwidthMeter: DefaultBandwidthMeter? = null
     private var surfaceView: SurfaceView? = null
 
     override fun attach(surfaceView: SurfaceView) {
@@ -69,15 +71,23 @@ class DvEngine(private val context: Context) : PlayerEngine {
             DefaultExtractorsFactory()
         }
         // 4K 杜比码率极高：默认缓冲（50 秒）内存占用过大易被系统杀掉，
-        // 收紧缓冲窗口并给目标缓冲字节数封顶。
+        // 收紧缓冲窗口并给目标缓冲字节数封顶。局域网起播更激进，
+        // 远程保守（见 PlaybackTuningLogic）。
+        val buffer = PlaybackTuningLogic.dvBuffer(
+            PlaybackTuningLogic.isLanUrl(request.url))
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 30_000, 2_500, 5_000)
+            .setBufferDurationsMs(buffer.minBufferMs, buffer.maxBufferMs,
+                buffer.bufferForPlaybackMs,
+                buffer.bufferForPlaybackAfterRebufferMs)
             .setTargetBufferBytes(64 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
+        val meter = DefaultBandwidthMeter.Builder(context).build()
+        bandwidthMeter = meter
         val exo = ExoPlayer.Builder(context, DoviRenderersFactory(context, false))
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
             .setLoadControl(loadControl)
+            .setBandwidthMeter(meter)
             .build()
         if (request.subtitleOff || request.externalSubtitle != null) {
             exo.trackSelectionParameters = exo.trackSelectionParameters
@@ -128,6 +138,9 @@ class DvEngine(private val context: Context) : PlayerEngine {
     override fun positionMs(): Long = player?.currentPosition?.coerceAtLeast(0) ?: 0
     override fun durationMs(): Long = player?.duration?.takeIf { it != C.TIME_UNSET } ?: 0
     override fun isPlaying(): Boolean = player?.isPlaying == true
+    // 带宽估算 bit/s 换算字节/秒（缓冲提示显示下载速度）
+    override fun downloadSpeedBps(): Long =
+        (bandwidthMeter?.bitrateEstimate ?: 0L) / 8
 
     override fun audioTracks(): List<TrackOption> = tracksOfType(C.TRACK_TYPE_AUDIO)
     override fun subtitleTracks(): List<TrackOption> = tracksOfType(C.TRACK_TYPE_TEXT)

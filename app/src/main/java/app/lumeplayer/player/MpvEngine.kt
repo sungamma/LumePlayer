@@ -1,5 +1,6 @@
 package app.lumeplayer.player
 
+import android.app.ActivityManager
 import android.content.Context
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -120,6 +121,23 @@ class MpvEngine(private val context: Context) : PlayerEngine {
             m.setOptionString("keep-open", "yes")
             m.setOptionString("network-timeout", "30")
             m.setOptionString("cache", "yes")
+            // 起播提速：预读按设备内存分档；cache-pause-initial=no
+            // 不等缓存攒满就起播，边下边播
+            val memInfo = ActivityManager.MemoryInfo()
+            (context.getSystemService(Context.ACTIVITY_SERVICE)
+                as? ActivityManager)?.getMemoryInfo(memInfo)
+            val cache = PlaybackTuningLogic.mpvCache(memInfo.totalMem)
+            m.setOptionString("demuxer-max-bytes",
+                cache.demuxerMaxBytes.toString())
+            m.setOptionString("demuxer-max-back-bytes",
+                cache.demuxerMaxBackBytes.toString())
+            m.setOptionString("demuxer-readahead-secs",
+                cache.readaheadSecs.toString())
+            m.setOptionString("stream-buffer-size",
+                cache.streamBufferSize.toString())
+            m.setOptionString("cache-pause-initial", "no")
+            PlaybackLog.log("mpv cache tier mem=${memInfo.totalMem} " +
+                "max=${cache.demuxerMaxBytes}")
             m.init()
             m.addObserver(observer)
             m.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
@@ -185,6 +203,9 @@ class MpvEngine(private val context: Context) : PlayerEngine {
     override fun durationMs(): Long =
         ((mpv?.getPropertyDouble("duration") ?: 0.0) * 1000).toLong().coerceAtLeast(0)
     override fun isPlaying(): Boolean = !(mpv?.getPropertyBoolean("pause") ?: true)
+    override fun downloadSpeedBps(): Long =
+        mpv?.getPropertyDouble("cache-speed")?.toLong()
+            ?.coerceAtLeast(0) ?: 0
 
     override fun audioTracks(): List<TrackOption> = tracksOfType("audio")
     override fun subtitleTracks(): List<TrackOption> = tracksOfType("sub")
