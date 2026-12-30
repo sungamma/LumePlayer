@@ -25,6 +25,14 @@ object EndedLogic {
     /** 集尾轮询触发窗口：进入最后这么多毫秒视为播到片尾。 */
     const val TAIL_WINDOW_MS = 1_500L
 
+    /**
+     * 起播保护期：新一集加载后这段时间内不允许触发连播（除非
+     * 真实播到片尾，见 isGuardedEnded）。真机连跳根因（v0.4.9）：
+     * 切集后协商期间轮询读到引擎里上一集的片尾位置，污染新集
+     * 位置/峰值，新集刚开始就误判播完，十几秒连跳多集。
+     */
+    const val START_GUARD_MS = 10_000L
+
     sealed interface Decision {
         /** 正常播完：用 pos/dur 上报停止并走连播/退出。 */
         data class Finished(val posMs: Long, val durMs: Long) : Decision
@@ -60,11 +68,34 @@ object EndedLogic {
     fun shouldTriggerTail(isEpisode: Boolean, hasStartedPlaying: Boolean,
                           positionMs: Long, durationMs: Long,
                           userPaused: Boolean,
-                          alreadyEnded: Boolean): Boolean {
+                          alreadyEnded: Boolean,
+                          elapsedSinceLoadMs: Long = Long.MAX_VALUE,
+                          startPositionMs: Long = 0): Boolean {
         if (!isEpisode || !hasStartedPlaying || alreadyEnded) return false
         if (userPaused) return false
         if (durationMs <= 0 || positionMs <= 0) return false
+        // 起播保护期：刚切集时位置若在片尾，多半是上一集残留位置
+        // 污染（连跳根因）；只有本集就是从片尾附近续播才允许触发，
+        // 保护期过后轮询会再次判定，真实片尾不会漏。
+        if (elapsedSinceLoadMs < START_GUARD_MS &&
+            startPositionMs < durationMs - ENDED_TOLERANCE_MS) return false
         return positionMs >= durationMs - TAIL_WINDOW_MS
+    }
+
+    /**
+     * 结束回调是否应被保护期拦截（残留 EOF / 误判播完）：
+     * 起播后保护期内、且本集峰值还没真实到达片尾附近时拦截——
+     * 新集刚开始不可能正常播完。峰值已进片尾容差（续播在片尾、
+     * 手动拖到结尾）或保护期已过则不拦截，真实 EOF 照常连播。
+     * 时长未知时峰值无从判断接近片尾，保护期内一律拦截，
+     * 避免 decide() 对未知时长按播完处理造成连跳。
+     */
+    fun isGuardedEnded(elapsedSinceLoadMs: Long, peakPosMs: Long,
+                       durationMs: Long): Boolean {
+        if (elapsedSinceLoadMs >= START_GUARD_MS) return false
+        if (durationMs > 0 &&
+            peakPosMs >= durationMs - ENDED_TOLERANCE_MS) return false
+        return true
     }
 
     /** 峰值位置更新：只增不减，引擎归零/回退不冲掉峰值。 */

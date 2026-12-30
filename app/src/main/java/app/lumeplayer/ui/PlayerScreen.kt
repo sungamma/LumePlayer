@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.provider.Settings
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.SurfaceView
 import android.view.WindowManager
 import android.app.Activity
@@ -215,6 +216,16 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     var peakPositionMs by remember { mutableLongStateOf(0) }
     var lastKnownDurationMs by remember { mutableLongStateOf(0) }
     var userPaused by remember { mutableStateOf(false) }
+    // 防连播连跳（v0.4.9 真机：12→13→14 集十几秒连跳）：切集后
+    // 协商期间引擎里还是上一集停在片尾的画面，轮询读它的位置会把
+    // 新集位置/峰值污染成片尾。engineLoadedItemId 标记引擎真正
+    // 加载的是哪一集，未加载新集时轮询不读位置、结束回调忽略；
+    // episodeLoadStartedAtMs/episodeStartPositionMs 供起播保护期判定。
+    var engineLoadedItemId by remember { mutableStateOf<String?>(null) }
+    var episodeLoadStartedAtMs by remember { mutableLongStateOf(0) }
+    var episodeStartPositionMs by remember { mutableLongStateOf(0) }
+    // 轮询节拍：保护期过后即使位置冻结在片尾，也能重新判定集尾
+    var pollTick by remember { mutableLongStateOf(0) }
     var controlsVisible by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     // 倍速记住上次档位，下次打开沿用
@@ -428,12 +439,18 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                       startPositionMs: Long, isRetry: Boolean = false,
                       forceTranscode: Boolean = false) {
         if (!isRetry) {
-            // 新一集：峰值/时长记忆清零，结束判定不串集
+            // 新一集：峰值/时长/位置立刻清零，结束判定不串集；
+            // 引擎尚未加载新集前轮询不读旧集片尾位置（防连跳）
             peakPositionMs = startPositionMs
             lastKnownDurationMs =
                 target.runTimeTicks?.let { Ticks.ticksToMs(it) } ?: 0
+            positionMs = startPositionMs
+            durationMs = lastKnownDurationMs
             userPaused = false
             hasStartedPlaying = false
+            engineLoadedItemId = null
+            episodeLoadStartedAtMs = SystemClock.elapsedRealtime()
+            episodeStartPositionMs = startPositionMs
         }
         loadGeneration++
         val generation = loadGeneration
@@ -515,6 +532,10 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             speed = PlayerGestureLogic.normalizeSpeed(
                 playerSettings.seriesPlaybackSpeed(target.seriesId)
                     ?: playerSettings.playbackSpeed)
+            if (generation != loadGeneration) return@launch
+            // 引擎真正加载本集后，轮询位置与结束回调才可信；
+            // 此前引擎里是上一集片尾，读了会误判新集播完连跳
+            engineLoadedItemId = target.id
             eng.load(PlayRequest(
                 url = url,
                 headers = if (localPath != null) emptyMap()
@@ -660,6 +681,23 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
 
     fun handleEnded(rawPos: Long, rawDur: Long) {
         if (endedItemId == currentItem.id) return
+        // 防连跳：引擎还没加载当前集时来的结束信号是上一集残留
+        // EOF；起播保护期内峰值未到片尾的结束信号同理忽略，
+        // 不当播完也不弹提前结束（见 EndedLogic.isGuardedEnded）
+        if (engineLoadedItemId != currentItem.id) {
+            PlaybackLog.log("ended ignored stale-engine " +
+                "loaded=$engineLoadedItemId current=${currentItem.id}")
+            return
+        }
+        val elapsedSinceLoad =
+            SystemClock.elapsedRealtime() - episodeLoadStartedAtMs
+        if (EndedLogic.isGuardedEnded(elapsedSinceLoad, peakPositionMs,
+                maxOf(durationMs, lastKnownDurationMs))) {
+            PlaybackLog.log("ended ignored start-guard " +
+                "elapsed=$elapsedSinceLoad peak=$peakPositionMs " +
+                "dur=${maxOf(durationMs, lastKnownDurationMs)}")
+            return
+        }
         // 引擎结束回调时位置可能已归零（mpv EOF）或时长不可用，
         // 且轮询可能已把 positionMs 冲成 0：用本集峰值位置与最后
         // 已知时长兜底，避免误判「提前结束」把连播拦下（见 EndedLogic）。
@@ -785,14 +823,17 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     // 1 秒）因此永远漏触发；只排除用户手动暂停在片尾的情况。
     // handleEnded 有 endedItemId 防重入。
     LaunchedEffect(positionMs, durationMs, playing, userPaused,
-        hasStartedPlaying, currentItem.id) {
+        hasStartedPlaying, currentItem.id, pollTick) {
         if (EndedLogic.shouldTriggerTail(
                 isEpisode = currentItem.type == "Episode",
                 hasStartedPlaying = hasStartedPlaying,
                 positionMs = positionMs,
                 durationMs = maxOf(durationMs, lastKnownDurationMs),
                 userPaused = userPaused,
-                alreadyEnded = endedItemId == currentItem.id)) {
+                alreadyEnded = endedItemId == currentItem.id,
+                elapsedSinceLoadMs = SystemClock.elapsedRealtime() -
+                    episodeLoadStartedAtMs,
+                startPositionMs = episodeStartPositionMs)) {
             PlaybackLog.log("tail trigger pos=$positionMs " +
                 "dur=$durationMs playing=$playing")
             handleEnded(positionMs,
@@ -1061,18 +1102,24 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             scope.launch { ensureEpisodes(currentItem.seriesId) }
         }
         while (true) {
-            val pos = engine.positionMs()
-            val dur = engine.durationMs()
-            positionMs = pos
-            durationMs = dur
-            // 峰值/最后已知时长只增不减：播完后引擎归零不冲掉，
-            // 结束判定靠它兜底（见 EndedLogic）
-            if (endedItemId != currentItem.id) {
-                peakPositionMs = EndedLogic.updatedPeak(peakPositionMs, pos)
-                if (dur > 0) lastKnownDurationMs =
-                    maxOf(lastKnownDurationMs, dur)
-                if (playing && pos > 0) hasStartedPlaying = true
+            // 引擎未加载当前集（切集协商中）时不读位置：引擎里是
+            // 上一集片尾，读了会污染新集位置/峰值误判播完连跳
+            if (engineLoadedItemId == currentItem.id) {
+                val pos = engine.positionMs()
+                val dur = engine.durationMs()
+                positionMs = pos
+                durationMs = dur
+                // 峰值/最后已知时长只增不减：播完后引擎归零不冲掉，
+                // 结束判定靠它兜底（见 EndedLogic）
+                if (endedItemId != currentItem.id) {
+                    peakPositionMs =
+                        EndedLogic.updatedPeak(peakPositionMs, pos)
+                    if (dur > 0) lastKnownDurationMs =
+                        maxOf(lastKnownDurationMs, dur)
+                    if (playing && pos > 0) hasStartedPlaying = true
+                }
             }
+            pollTick++
             delay(500)
         }
     }
