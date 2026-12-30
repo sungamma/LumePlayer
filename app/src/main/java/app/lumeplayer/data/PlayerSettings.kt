@@ -16,6 +16,17 @@ class PlayerSettings(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_PLAY_NEXT, true)
         set(value) { prefs.edit().putBoolean(KEY_AUTO_PLAY_NEXT, value).apply() }
 
+    /**
+     * 多服务器模式（P1-8）：true=聚合（首页/搜索/媒体库跨服务器汇总），
+     * false=单服务器（只看当前切换到的服务器）。默认聚合；
+     * 只有一个服务器时两种模式表现一致。
+     */
+    var aggregateServers: Boolean
+        get() = prefs.getBoolean(KEY_AGGREGATE_SERVERS, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AGGREGATE_SERVERS, value).apply()
+        }
+
     var gesturesEnabled: Boolean
         get() = prefs.getBoolean(KEY_GESTURES, true)
         set(value) { prefs.edit().putBoolean(KEY_GESTURES, value).apply() }
@@ -131,6 +142,7 @@ class PlayerSettings(context: Context) {
         const val PREFS = "player_settings"
         const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
         const val KEY_GESTURES = "gestures_enabled"
+        const val KEY_AGGREGATE_SERVERS = "aggregate_servers"
         const val KEY_SPEED = "playback_speed"
         const val KEY_LONG_PRESS_SPEED = "long_press_speed"
         const val KEY_SKIP = "skip_intro_outro"

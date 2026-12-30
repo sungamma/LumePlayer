@@ -124,14 +124,15 @@ class EmbyApi(private val session: ServerSession?) {
     suspend fun libraries(): List<LibraryView> {
         val s = requireSession()
         val raw = requestRaw("GET", "/Users/${s.userId}/Views?IncludeHidden=false")
-        return Parser.parseLibraries(raw)
+        return Parser.parseLibraries(raw).map {
+            it.copy(serverKey = accountKey) }
     }
 
     suspend fun resumeItems(limit: Int = 20): List<MediaItem> {
         val s = requireSession()
         val raw = requestRaw("GET",
             "/Users/${s.userId}/Items/Resume?Limit=$limit&Recursive=true&Fields=Overview,MediaSources&MediaTypes=Video&EnableImageTypes=Primary,Backdrop,Thumb")
-        return Parser.parseItems(raw)
+        return tagItems(Parser.parseItems(raw))
     }
 
     /**
@@ -143,7 +144,7 @@ class EmbyApi(private val session: ServerSession?) {
         val raw = requestRaw("GET",
             "/Shows/NextUp?UserId=${s.userId}&Limit=$limit" +
             "&Fields=Overview,MediaSources&EnableUserData=true&EnableImageTypes=Primary,Backdrop,Thumb")
-        return Parser.parseItems(raw)
+        return tagItems(Parser.parseItems(raw))
     }
 
     suspend fun latestItems(parentId: String?, limit: Int = 20): List<MediaItem> {
@@ -153,7 +154,7 @@ class EmbyApi(private val session: ServerSession?) {
         val raw = requestRaw("GET",
             "/Users/${s.userId}/Items/Latest?Limit=$limit$parent" +
             "&Fields=Overview&EnableUserData=true&EnableImageTypes=Primary,Backdrop,Thumb")
-        return Parser.parseItems(raw)
+        return tagItems(Parser.parseItems(raw))
     }
 
     /** 首页收藏行：已收藏的电影/剧集/视频（单集收藏不单独成行）。 */
@@ -164,7 +165,7 @@ class EmbyApi(private val session: ServerSession?) {
             "&IncludeItemTypes=Movie,Series,Video&SortBy=SortName&SortOrder=Ascending" +
             "&Limit=$limit&Fields=Overview&EnableUserData=true" +
             "&EnableImageTypes=Primary,Backdrop,Thumb")
-        return Parser.parseItems(raw)
+        return tagItems(Parser.parseItems(raw))
     }
 
     /**
@@ -178,7 +179,7 @@ class EmbyApi(private val session: ServerSession?) {
             "&IncludeItemTypes=Movie,Series,Video&SortBy=Random" +
             "&Limit=$limit&Fields=Overview&EnableUserData=true" +
             "&EnableImageTypes=Primary,Backdrop,Thumb")
-        return Parser.parseItems(raw)
+        return tagItems(Parser.parseItems(raw))
     }
 
     /**
@@ -209,7 +210,7 @@ class EmbyApi(private val session: ServerSession?) {
         val s = requireSession()
         val raw = requestRaw("GET",
             "/Users/${s.userId}/Items?" + query.toQueryString(parentId, startIndex, limit))
-        return Parser.parseItemsPage(raw, startIndex)
+        return tagPage(Parser.parseItemsPage(raw, startIndex))
     }
 
     /**
@@ -231,7 +232,7 @@ class EmbyApi(private val session: ServerSession?) {
         val json = request("GET",
             "/Users/${s.userId}/Items/$itemId" +
             "?Fields=Overview,MediaSources,People,Genres,Chapters&EnableUserData=true")
-        return parseItem(json)
+        return tagItems(listOf(parseItem(json))).first()
     }
 
     /**
@@ -251,7 +252,7 @@ class EmbyApi(private val session: ServerSession?) {
         val s = requireSession()
         val raw = requestRaw("GET",
             "/Shows/$seriesId/Seasons?UserId=${s.userId}&Fields=Overview")
-        return Parser.parseItems(raw)
+        return tagItems(Parser.parseItems(raw))
             .sortedBy { it.indexNumber ?: Int.MAX_VALUE }
     }
 
@@ -265,7 +266,7 @@ class EmbyApi(private val session: ServerSession?) {
         val raw = requestRaw("GET",
             "/Shows/$seriesId/Episodes?UserId=${s.userId}$season" +
             "&Fields=Overview,MediaSources,Chapters&EnableUserData=true&ImageTypeLimit=1")
-        return SeriesLogic.sortedEpisodes(Parser.parseItems(raw))
+        return SeriesLogic.sortedEpisodes(tagItems(Parser.parseItems(raw)))
     }
 
     /**
@@ -282,7 +283,7 @@ class EmbyApi(private val session: ServerSession?) {
             "&StartIndex=${startIndex.coerceAtLeast(0)}&Limit=${limit.coerceAtLeast(1)}" +
             "&EnableTotalRecordCount=true&EnableUserData=true" +
             "&ImageTypeLimit=1&Fields=Overview")
-        return Parser.parseItemsPage(raw, startIndex)
+        return tagPage(Parser.parseItemsPage(raw, startIndex))
     }
 
     /** 搜索第一页条目（兼容旧调用）。 */
@@ -323,7 +324,7 @@ class EmbyApi(private val session: ServerSession?) {
             "&IncludeItemTypes=Movie,Series,Video&SortBy=SortName" +
             "&SortOrder=Ascending&Limit=$POOL_LIMIT" +
             "&EnableUserData=true&ImageTypeLimit=1")
-        val pool = Parser.parseItems(raw)
+        val pool = tagItems(Parser.parseItems(raw))
         if (pool.isNotEmpty()) {
             itemPool = pool
             itemPoolAt = now
@@ -341,7 +342,7 @@ class EmbyApi(private val session: ServerSession?) {
         val raw = requestRaw("GET",
             "/Persons?UserId=${s.userId}&Limit=$PEOPLE_POOL_LIMIT" +
             "&EnableImageTypes=Primary&ImageTypeLimit=1")
-        val pool = Parser.parsePersons(raw)
+        val pool = tagPeople(Parser.parsePersons(raw))
         if (pool.isNotEmpty()) {
             peoplePool = pool
             peoplePoolAt = now
@@ -360,7 +361,7 @@ class EmbyApi(private val session: ServerSession?) {
         val raw = requestRaw("GET",
             "/Persons?SearchTerm=$q&UserId=${s.userId}" +
             "&Limit=${limit.coerceAtLeast(1)}&EnableImageTypes=Primary&ImageTypeLimit=1")
-        val serverPeople = Parser.parsePersons(raw)
+        val serverPeople = tagPeople(Parser.parsePersons(raw))
         // 人物名同样有前缀匹配问题（搜「京」找不到「吴京」），本地池兜底
         val pool = runCatching { searchPeoplePool() }.getOrDefault(emptyList())
         return SearchMatchLogic.mergePeople(serverPeople, pool, term)
@@ -397,7 +398,7 @@ class EmbyApi(private val session: ServerSession?) {
             "&StartIndex=${startIndex.coerceAtLeast(0)}&Limit=${limit.coerceAtLeast(1)}" +
             "&EnableTotalRecordCount=true&EnableUserData=true" +
             "&ImageTypeLimit=1&Fields=Overview")
-        return Parser.parseItemsPage(raw, startIndex)
+        return tagPage(Parser.parseItemsPage(raw, startIndex))
     }
 
     /** 人物详情（简介/头像）：拿不到返回 null，作品页只少简介不报错。 */
@@ -406,7 +407,8 @@ class EmbyApi(private val session: ServerSession?) {
         return runCatching {
             val json = request("GET",
                 "/Users/${s.userId}/Items/$personId?Fields=Overview")
-            parseItem(json).takeIf { it.id.isNotBlank() }
+            tagItems(listOf(parseItem(json))).first()
+                .takeIf { it.id.isNotBlank() }
         }.getOrNull()
     }
 
@@ -419,7 +421,7 @@ class EmbyApi(private val session: ServerSession?) {
         val raw = requestRaw("GET",
             "/Items/$itemId/Similar?UserId=${s.userId}&Limit=$limit" +
             "&Fields=Overview&EnableUserData=true&ImageTypeLimit=1")
-        return DetailLogic.filterSimilar(Parser.parseItems(raw), itemId, limit)
+        return DetailLogic.filterSimilar(tagItems(Parser.parseItems(raw)), itemId, limit)
     }
 
     /** 收藏切换：POST 收藏 / DELETE 取消，返回服务器确认后的收藏状态。 */
@@ -661,6 +663,24 @@ class EmbyApi(private val session: ServerSession?) {
 
     private fun requireSession(): ServerSession =
         session ?: throw ApiException(0, "尚未登录")
+
+    /** 本连接的账号键（P1-8 聚合打标）：返回的条目/人物/媒体库都带上，
+     *  界面据此显示来源、点播时找对应服务器的登录态上报进度。 */
+    val accountKey: String
+        get() = session?.let { ServerAccountsLogic.keyFor(it) } ?: ""
+
+    private fun tagItems(items: List<MediaItem>): List<MediaItem> =
+        if (accountKey.isEmpty()) items
+        else items.map { it.copy(serverKey = accountKey,
+            people = it.people.map { person ->
+                person.copy(serverKey = accountKey) }) }
+
+    private fun tagPage(page: ItemsPage): ItemsPage =
+        page.copy(items = tagItems(page.items))
+
+    private fun tagPeople(people: List<Person>): List<Person> =
+        if (accountKey.isEmpty()) people
+        else people.map { it.copy(serverKey = accountKey) }
 
     class ApiException(val code: Int, message: String) : Exception(message)
 

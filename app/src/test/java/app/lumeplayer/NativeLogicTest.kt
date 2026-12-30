@@ -19,6 +19,11 @@ import app.lumeplayer.data.SearchLogic
 import app.lumeplayer.data.SearchMatchLogic
 import app.lumeplayer.data.ServerKind
 import app.lumeplayer.data.ServerSession
+import app.lumeplayer.data.SavedServer
+import app.lumeplayer.data.ServerAccountsLogic
+import app.lumeplayer.data.AggregateLogic
+import app.lumeplayer.data.SearchResults
+import app.lumeplayer.data.SearchGroup
 import app.lumeplayer.data.LibrarySort
 import app.lumeplayer.data.Chapter
 import app.lumeplayer.data.MediaSegment
@@ -1273,5 +1278,100 @@ class NativeLogicTest {
         assertFalse(second.supportsDirectPlay)
         assertEquals(null, EmbyApi.Parser.parsePlaybackNegotiation(
             """{"MediaSources":[]}""", null, "http://x"))
+    }
+
+    private fun account(url: String, userId: String, user: String,
+                        kind: ServerKind = ServerKind.EMBY,
+                        name: String? = null) = SavedServer(
+        ServerSession(url, userId, user, "tok-$userId", name, kind))
+
+    @Test fun serverAccountsUpsertRemoveRename() {
+        val a = account("http://192.168.1.10:8096/", "u1", "wei", name = "家里")
+        var accounts = ServerAccountsLogic.upsert(emptyList(), a.session)
+        // 同服同账号重复登录：更新 token 不新增，备注保留
+        accounts = ServerAccountsLogic.rename(accounts, a.key, "客厅")
+        val relogin = a.session.copy(accessToken = "tok-new")
+        accounts = ServerAccountsLogic.upsert(accounts, relogin)
+        assertEquals(1, accounts.size)
+        assertEquals("tok-new", accounts[0].session.accessToken)
+        assertEquals("客厅", accounts[0].displayName)
+        assertEquals("客厅", accounts[0].title)
+        // 同服另一账号 + 另一台 Jellyfin 并存
+        val b = account("http://192.168.1.10:8096", "u2", "家人")
+        val c = account("https://jelly.example.com", "u9", "wei",
+            ServerKind.JELLYFIN)
+        accounts = ServerAccountsLogic.upsert(accounts, b.session)
+        accounts = ServerAccountsLogic.upsert(accounts, c.session)
+        assertEquals(3, accounts.size)
+        assertEquals("jelly.example.com", accounts[2].title)
+        assertTrue(accounts[2].subtitle.contains("Jellyfin"))
+        // 删除与当前回退
+        val remaining = ServerAccountsLogic.remove(accounts, a.key)
+        assertEquals(2, remaining.size)
+        assertEquals(b.key,
+            ServerAccountsLogic.pickCurrent(remaining, a.key)?.key)
+        assertEquals(c.key,
+            ServerAccountsLogic.pickCurrent(remaining, c.key)?.key)
+    }
+
+    @Test fun serverAccountsEncodeDecodeAndLegacyMigration() {
+        val a = account("http://a:8096", "u1", "wei", name = "A服")
+        val b = account("http://b:8096", "u2", "家人", ServerKind.JELLYFIN)
+        val decoded = ServerAccountsLogic.decode(
+            ServerAccountsLogic.encode(listOf(a, b)))
+        assertEquals(2, decoded.size)
+        assertEquals(a.key, decoded[0].key)
+        assertEquals("A服", decoded[0].session.serverName)
+        assertEquals(ServerKind.JELLYFIN, decoded[1].session.kind)
+        assertTrue(ServerAccountsLogic.decode("not json").isEmpty())
+        assertTrue(ServerAccountsLogic.decode(null).isEmpty())
+        // 旧单会话迁移：列表为空时旧会话成为唯一账号并设为当前
+        val (migrated, key) = ServerAccountsLogic.migrateLegacy(
+            emptyList(), null, a.session)
+        assertEquals(1, migrated.size)
+        assertEquals(a.key, key)
+        // 已有列表时不重复加入旧会话
+        val (kept, keptKey) = ServerAccountsLogic.migrateLegacy(
+            listOf(b), b.key, a.session)
+        assertEquals(1, kept.size)
+        assertEquals(b.key, keptKey)
+    }
+
+    @Test fun aggregateMergeInterleavesAndKeepsSameIdAcrossServers() {
+        fun item(id: String, server: String) =
+            MediaItem(id, "片$id-$server", "Movie", serverKey = server)
+        val merged = AggregateLogic.mergeItems(listOf(
+            listOf(item("1", "A"), item("2", "A"), item("3", "A")),
+            listOf(item("1", "B"), item("4", "B")),
+        ))
+        // 交错合并；同 id 不同服务器都保留
+        assertEquals(listOf("1-A", "1-B", "2-A", "4-B", "3-A"),
+            merged.map { it.id + "-" + it.serverKey })
+        // 同服务器重复去重
+        assertEquals(1, AggregateLogic.mergeItems(listOf(
+            listOf(item("1", "A"), item("1", "A")))).size)
+        assertEquals(2, AggregateLogic.mergeItems(listOf(
+            listOf(item("1", "A"), item("2", "A")),
+            listOf(item("1", "B"))), limit = 2).size)
+        // 搜索聚合：分组顺序不变，人物合并
+        val results = AggregateLogic.mergeSearchResults(listOf(
+            SearchResults(listOf(SearchGroup("Movie", "电影",
+                listOf(item("1", "A")))),
+                listOf(Person("p1", "演员甲", serverKey = "A"))),
+            SearchResults(listOf(
+                SearchGroup("Series", "电视剧", listOf(
+                    MediaItem("2", "剧", "Series", serverKey = "B"))),
+                SearchGroup("Movie", "电影", listOf(item("3", "B")))),
+                listOf(Person("p1", "演员甲", serverKey = "B"))),
+        ))
+        assertEquals(listOf("Movie", "Series"),
+            results.groups.map { it.key })
+        assertEquals(2, results.groups[0].items.size)
+        assertEquals(2, results.people.size)
+        // 来源标识：单服务器不显示，多服务器显示备注/服务器名
+        val a = account("http://a:8096", "u1", "wei", name = "A服")
+        val b = account("http://b:8096", "u2", "wei")
+        assertEquals(null, AggregateLogic.sourceLabel(a.key, listOf(a)))
+        assertEquals("A服", AggregateLogic.sourceLabel(a.key, listOf(a, b)))
     }
 }

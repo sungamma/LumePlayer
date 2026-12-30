@@ -28,6 +28,8 @@ data class MediaItem(
     val officialRating: String? = null,
     /** 章节标记（Fields=Chapters 时服务器返回；跳过片头片尾用）。 */
     val chapters: List<Chapter> = emptyList(),
+    /** 来源服务器账号键（P1-8 聚合）：点播/详情按此找对应登录态；空=当前服务器。 */
+    val serverKey: String = "",
 ) {
     val isPlayable: Boolean get() = type in setOf("Movie", "Episode", "Video", "Audio")
     val isSeries: Boolean get() = type == "Series"
@@ -108,6 +110,8 @@ data class Person(
     val role: String? = null,
     val type: String? = null,
     val primaryImageTag: String? = null,
+    /** 来源服务器账号键（P1-8 聚合），同 MediaItem.serverKey。 */
+    val serverKey: String = "",
 ) {
     /** 角色优先显示；导演/编剧等无角色名时显示职务中文名。 */
     val roleLabel: String?
@@ -131,6 +135,9 @@ data class LibraryView(
     val collectionType: String? = null,
     val primaryImageTag: String? = null,
     val backdropImageTag: String? = null,
+    /** 来源服务器账号键与显示名（P1-8 聚合分组/标识用）。 */
+    val serverKey: String = "",
+    val serverLabel: String? = null,
 ) {
     /** 有服务器封面图才拼图片地址；没图不发注定 404 的请求。 */
     val hasCover: Boolean get() = primaryImageTag != null || backdropImageTag != null
@@ -325,8 +332,8 @@ object LibraryPaging {
 
     /** 合并新一页：按 id 去重（服务器数据变动时分页可能重叠），保序。 */
     fun mergePage(existing: List<MediaItem>, page: List<MediaItem>): List<MediaItem> {
-        val seen = existing.mapTo(mutableSetOf()) { it.id }
-        return existing + page.filter { seen.add(it.id) }
+        val seen = existing.mapTo(mutableSetOf()) { it.serverKey + "|" + it.id }
+        return existing + page.filter { seen.add(it.serverKey + "|" + it.id) }
     }
 }
 
@@ -499,7 +506,7 @@ object HomeLogic {
                limit: Int = Int.MAX_VALUE): List<MediaItem> {
         val seen = excludeIds.toMutableSet()
         return items.filter { it.id.isNotBlank() && it.type in visibleTypes }
-            .filter { seen.add(it.id) }
+            .filter { seen.add(it.serverKey + "|" + it.id) }
             .take(limit.coerceAtLeast(0))
     }
 
@@ -565,7 +572,7 @@ object HomeLogic {
         add("nextup", "接下来", nextUp)
         add("favorites", "我的收藏", favorites)
         val randomCleaned = dedupe(random,
-            excludeIds = (featured + favorites).mapTo(mutableSetOf()) { it.id })
+            excludeIds = (featured + favorites).mapTo(mutableSetOf()) { it.serverKey + "|" + it.id })
         if (randomCleaned.isNotEmpty()) {
             sections += HomeSection("random", "随机推荐", randomCleaned)
         }
@@ -641,7 +648,9 @@ object SearchLogic {
      */
     fun group(items: List<MediaItem>, people: List<Person>): SearchResults {
         val seenItems = mutableSetOf<String>()
-        val deduped = items.filter { it.id.isNotBlank() && seenItems.add(it.id) }
+        val deduped = items.filter {
+            it.id.isNotBlank() && seenItems.add(it.serverKey + "|" + it.id)
+        }
         val groups = groupOrder.mapNotNull { (type, title) ->
             val bucket = deduped.filter { it.type == type }
             if (bucket.isEmpty()) null else SearchGroup(type, title, bucket)
@@ -649,7 +658,7 @@ object SearchLogic {
         val seenPeople = mutableSetOf<String>()
         val cleanedPeople = people
             .filter { it.id.isNotBlank() && it.name.isNotBlank() }
-            .filter { seenPeople.add(it.id) }
+            .filter { seenPeople.add(it.serverKey + "|" + it.id) }
             .take(PEOPLE_LIMIT)
         return SearchResults(groups, cleanedPeople)
     }
