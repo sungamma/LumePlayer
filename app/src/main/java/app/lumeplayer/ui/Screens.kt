@@ -1078,8 +1078,7 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
                 items(items, key = { it.serverKey + "|" + it.id }) { item ->
                     PosterCard(item, hub.apiFor(item).imageUrl(item), isTv,
                         fillWidth = true,
-                        sourceLabel = if (hub.isAggregating)
-                            hub.sourceLabel(item),
+                        sourceLabel = hub.sourceLabel(item),
                         requester = if (item == items.firstOrNull())
                             firstFocus else null,
                     ) { onItem(item) }
