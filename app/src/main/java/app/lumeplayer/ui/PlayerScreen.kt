@@ -174,6 +174,11 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         mutableFloatStateOf(
             PlayerGestureLogic.normalizeSpeed(playerSettings.playbackSpeed))
     }
+    // 播放方向模式（自动/横屏/竖屏）：手动覆盖自动判定并记住选择
+    var orientationMode by remember {
+        mutableStateOf(OrientationMode.fromStorage(
+            playerSettings.orientationMode))
+    }
     // 锁屏：锁定后隐藏控制栏与手势，点按只显示解锁按钮，防误触
     var locked by remember { mutableStateOf(false) }
     var unlockVisible by remember { mutableStateOf(false) }
@@ -658,12 +663,13 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         }
     }
 
-    // 方向跟随视频：竖屏视频竖屏播、横屏/方形横屏播（传感器版可翻转
+    // 方向：自动模式跟随视频（竖屏视频竖屏播、横屏/方形横屏播，
+    // 传感器版可翻转 180 度）；手动横屏/竖屏锁定不再跟随。
     // 180 度）；TV 不干预。宽高比变化（引擎校正/尺寸变化）时跟随调整，
     // 目标方向没变就不重复设置，避免无谓的配置变更。
-    LaunchedEffect(videoAspect, isTv) {
+    LaunchedEffect(videoAspect, isTv, orientationMode) {
         val target = when (PlayerOrientationLogic.decide(
-            isTv, videoAspect.takeIf { it > 0f })) {
+            orientationMode, isTv, videoAspect.takeIf { it > 0f })) {
             PlayerOrientation.Portrait ->
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             PlayerOrientation.Landscape ->
@@ -1249,6 +1255,21 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                         controlsInteraction++
                     }
                     if (!isTv) {
+                        PlayerControlButton(
+                            "🔄 方向·${orientationMode.label}") {
+                            orientationMode = orientationMode.next()
+                            playerSettings.orientationMode =
+                                orientationMode.name
+                            gestureHint = when (orientationMode) {
+                                OrientationMode.Auto ->
+                                    "方向：自动（按视频比例）"
+                                OrientationMode.Landscape ->
+                                    "方向：锁定横屏"
+                                OrientationMode.Portrait ->
+                                    "方向：锁定竖屏"
+                            }
+                            controlsInteraction++
+                        }
                         PlayerControlButton("🔒 锁定") {
                             locked = true
                             unlockVisible = false
