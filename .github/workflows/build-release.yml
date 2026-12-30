@@ -169,8 +169,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${{ steps.version.outputs.version }}"
+          # 中文更新日志：优先读仓库里的 docs/release-notes/v<版本号>.md
+          # （发版前先写好该文件再升版本）；文件缺失时回退默认下载说明，
+          # 不让 Release 正文为空。Release 已存在时也同步更新正文。
+          NOTES_FILE="docs/release-notes/$TAG.md"
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk --clobber
+            if [ -f "$NOTES_FILE" ]; then
+              gh release edit "$TAG" --notes-file "$NOTES_FILE"
+            fi
+          elif [ -f "$NOTES_FILE" ]; then
+            gh release create "$TAG" dist/*.apk \
+              --target "$GITHUB_SHA" \
+              --title "LumePlayer $TAG" \
+              --notes-file "$NOTES_FILE"
           else
             gh release create "$TAG" dist/*.apk \
               --target "$GITHUB_SHA" \
