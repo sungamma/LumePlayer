@@ -192,21 +192,31 @@ class ConfigSyncClient(private val context: Context) {
 
     private fun request(method: String, path: String, body: JSONObject?,
                         auth: Boolean = true): Pair<Int, JSONObject> {
-        // 主域名优先；网络层失败（DNS 未生效/连接/超时）自动重试
-        // 备用地址。HTTP 错误码（401/409 等）是服务器已应答，
-        // 不回退——换域名结果一样，还会掩盖真实错误。
-        return try {
-            requestOnce(BASE, method, path, body, auth)
+        // 主域名优先（8 秒快速失败）；网络层失败（DNS 污染/连接/
+        // 超时/SSL）自动重试备用地址。HTTP 错误码（401/409 等）是
+        // 服务器已应答，不回退。两边都失败时把两个域名的失败原因
+        // 都写进错误信息（真机只看到备用域名超时，无从判断主域名
+        // 是没试还是也失败了）。
+        val primaryError = try {
+            return requestOnce(BASE, method, path, body, auth,
+                timeoutSec = SyncEndpointLogic.PRIMARY_TIMEOUT_SEC)
         } catch (e: Exception) {
-            if (SyncEndpointLogic.shouldFallback(e)) {
-                requestOnce(FALLBACK_BASE, method, path, body, auth)
-            } else throw e
+            if (!SyncEndpointLogic.shouldFallback(e)) throw e
+            e
+        }
+        return try {
+            requestOnce(FALLBACK_BASE, method, path, body, auth,
+                timeoutSec = SyncEndpointLogic.FALLBACK_TIMEOUT_SEC)
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                SyncEndpointLogic.combinedError(primaryError, e))
         }
     }
 
     private fun requestOnce(base: String, method: String, path: String,
                             body: JSONObject?,
-                            auth: Boolean): Pair<Int, JSONObject> {
+                            auth: Boolean,
+                            timeoutSec: Long): Pair<Int, JSONObject> {
         val builder = Request.Builder().url(base + path)
         if (auth) store.token?.let { builder.header("Authorization", "Bearer $it") }
         val json = "application/json".toMediaType()
@@ -216,7 +226,13 @@ class ConfigSyncClient(private val context: Context) {
             else -> builder.method(method,
                 (body?.toString() ?: "{}").toRequestBody(json))
         }
-        SharedHttp.client.newCall(builder.build()).execute().use { resp ->
+        // 单次请求总超时封顶：主域名 8 秒快速回退，不干等 15 秒
+        val client = SharedHttp.client.newBuilder()
+            .connectTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        client.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             val parsed = runCatching { JSONObject(text) }
                 .getOrElse { JSONObject() }
@@ -439,16 +455,53 @@ object SyncEndpointLogic {
     /** 请求顺序：主域名在前，备用在后。 */
     val bases: List<String> = listOf(PRIMARY_BASE, FALLBACK_BASE)
 
+    /** 主域名单次请求超时（秒）：快速失败回退备用，不干等。 */
+    const val PRIMARY_TIMEOUT_SEC = 8L
+
+    /** 备用域名单次请求超时（秒）。 */
+    const val FALLBACK_TIMEOUT_SEC = 15L
+
     fun shouldFallback(error: Throwable): Boolean {
         var current: Throwable? = error
         while (current != null) {
             if (current is java.net.UnknownHostException ||
                 current is java.net.ConnectException ||
-                current is java.net.SocketTimeoutException) {
+                current is java.net.SocketTimeoutException ||
+                // DNS 被污染解析到异常 IP 时常表现为 SSL 握手/
+                // 证书失败，同样是网络层问题，要回退备用域名
+                current is javax.net.ssl.SSLException) {
                 return true
             }
             current = current.cause
         }
         return false
     }
+
+    /** 网络失败原因翻成人话（中文），供错误信息展示。 */
+    fun describe(error: Throwable): String {
+        var current: Throwable? = error
+        while (current != null) {
+            when (current) {
+                is java.net.UnknownHostException ->
+                    return "DNS 解析失败（域名查不到地址）"
+                is java.net.SocketTimeoutException ->
+                    return "连接超时"
+                is java.net.ConnectException ->
+                    return "连不上服务器"
+                is javax.net.ssl.SSLException ->
+                    return "加密连接失败（疑似 DNS 解析到异常地址）"
+            }
+            current = current.cause
+        }
+        return error.message?.takeIf { it.isNotBlank() } ?: "网络错误"
+    }
+
+    /** 两个域名都失败时的完整错误信息，主备原因都写明。 */
+    fun combinedError(primaryError: Throwable,
+                      fallbackError: Throwable): String =
+        "同步服务连不上：主域名 lumeplayer.870413.xyz" +
+            "（${describe(primaryError)}）；" +
+            "备用域名 lumeplayer-sync.vercel.app" +
+            "（${describe(fallbackError)}）。" +
+            "请检查电视网络，或把电视 DNS 改为 223.5.5.5 后重试"
 }
