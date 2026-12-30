@@ -35,6 +35,14 @@ class PlayerSettings(context: Context) {
             prefs.edit().putString(KEY_ORIENTATION_MODE, value).apply()
         }
 
+    /** 主题模式：Dynamic=跟随系统动态取色（深色），Brand=固定品牌蓝
+     *  （深色），Light=浅色。TV/低版本无动态色时回退品牌蓝。 */
+    var themeMode: String
+        get() = prefs.getString(KEY_THEME_MODE, "Dynamic") ?: "Dynamic"
+        set(value) {
+            prefs.edit().putString(KEY_THEME_MODE, value).apply()
+        }
+
     var gesturesEnabled: Boolean
         get() = prefs.getBoolean(KEY_GESTURES, true)
         set(value) { prefs.edit().putBoolean(KEY_GESTURES, value).apply() }
@@ -226,6 +234,7 @@ class PlayerSettings(context: Context) {
         private const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
         private const val KEY_GESTURES = "gestures_enabled"
         private const val KEY_ANIMATION_ENHANCED = "animation_enhanced"
+        private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_ORIENTATION_MODE = "orientation_mode"
         private const val KEY_AGGREGATE_SERVERS = "aggregate_servers"
         private const val KEY_SPEED = "playback_speed"

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -42,6 +43,12 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.TextButton
@@ -970,24 +977,26 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                     }
                     Spacer(Modifier.height(12.dp))
                     DetailToggleRow(api, current, onItemChanged = { item = it }) {
-                        ActionChip("投屏", selected = false) { onCast(current, source) }
+                        DetailIconButton(Icons.Filled.Cast, "投屏", selected = false) { onCast(current, source) }
                         val downloadEntry = DownloadManager.entryFor(
                             current.serverKey, current.id, source?.id)
-                        ActionChip(
+                        DetailIconButton(Icons.Filled.Download,
                             when (downloadEntry?.status) {
                                 DownloadStatus.Done -> "已下载"
-                                DownloadStatus.Downloading ->
-                                    "下载中 ${(downloadEntry.progress * 100).toInt()}%"
                                 DownloadStatus.Paused -> "继续下载"
                                 DownloadStatus.Failed -> "重试下载"
                                 else -> "下载"
                             },
                             selected = downloadEntry?.status ==
-                                DownloadStatus.Done) {
+                                DownloadStatus.Done,
+                            badge = if (downloadEntry?.status ==
+                                DownloadStatus.Downloading)
+                                "${(downloadEntry.progress * 100).toInt()}%"
+                                else null) {
                             DownloadManager.init(detailContext)
                             DownloadManager.enqueue(api, current, source)
                         }
-                        ActionChip("在线字幕", selected = false) {
+DetailIconButton(Icons.Filled.Subtitles, "在线字幕", selected = false) {
                             onlineSubtitleDialog = true
                         }
                     }
@@ -1016,11 +1025,6 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                             subtitleSavedHint =
                                 "字幕已下载，播放时自动加载：${result.simpleName}"
                         }
-                    }
-                    if (isDv) {
-                        Spacer(Modifier.height(10.dp))
-                        Text("杜比视界片源：将用 DV 内核播放（P7 自动转 P8.1）。投屏时能否点亮取决于接收电视。",
-                            color = TextDim, fontSize = 13.sp)
                     }
                     if (current.mediaSources.isNotEmpty()) {
                         Spacer(Modifier.height(20.dp))
@@ -1051,22 +1055,38 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
     }
 }
 
-/** 详情页大号操作 Chip（收藏/已看/投屏）：TV 可聚焦，选中态高亮。 */
+/**
+ * 详情页图标操作按钮：纯图标圆形按钮（收藏/已看/投屏/下载/字幕），
+ * 选中态高亮，label 只作无障碍说明不显示文字；下载进度用小徽标。
+ * TV 可聚焦。
+ */
 @Composable
-private fun ActionChip(text: String, selected: Boolean, enabled: Boolean = true,
-                       onClick: () -> Unit) {
-    Box(
-        Modifier.clip(RoundedCornerShape(24.dp))
-            .background(if (selected) Accent else Surface2)
-            .focusableClickable { if (enabled) onClick() }
-            .padding(horizontal = 18.dp, vertical = 12.dp)
-    ) {
-        Text(text, fontSize = 15.sp,
-            color = when {
-                !enabled -> TextDim
-                selected -> Color.White
-                else -> TextMain
-            })
+private fun DetailIconButton(icon: ImageVector, label: String,
+                             selected: Boolean, enabled: Boolean = true,
+                             badge: String? = null,
+                             onClick: () -> Unit) {
+    Box(contentAlignment = Alignment.TopEnd) {
+        Box(
+            Modifier.size(52.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(if (selected) Accent else Surface2)
+                .focusableClickable { if (enabled) onClick() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, label,
+                tint = when {
+                    !enabled -> TextDim
+                    selected -> Color.White
+                    else -> TextMain
+                },
+                modifier = Modifier.size(26.dp))
+        }
+        if (badge != null) {
+            Text(badge, color = Color.White, fontSize = 10.sp,
+                modifier = Modifier.background(Accent,
+                    RoundedCornerShape(8.dp))
+                    .padding(horizontal = 5.dp, vertical = 1.dp))
+        }
     }
 }
 
@@ -1081,6 +1101,7 @@ private fun DetailToggleRow(api: EmbyApi, item: MediaItem,
                             trailing: @Composable () -> Unit = {}) {
     var busy by remember(item.id) { mutableStateOf(false) }
     var actionError by remember(item.id) { mutableStateOf<String?>(null) }
+    var feedback by remember(item.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     fun toggleFavorite() {
@@ -1088,6 +1109,7 @@ private fun DetailToggleRow(api: EmbyApi, item: MediaItem,
         val before = item
         val target = !item.isFavorite
         busy = true; actionError = null
+        feedback = if (target) "已收藏" else "已取消收藏"
         onItemChanged(DetailLogic.applyFavorite(item, target))
         scope.launch {
             runCatching { api.setFavorite(item.id, target) }
@@ -1109,6 +1131,7 @@ private fun DetailToggleRow(api: EmbyApi, item: MediaItem,
         val before = item
         val target = !item.played
         busy = true; actionError = null
+        feedback = if (target) "已标记已看" else "已取消已看"
         onItemChanged(DetailLogic.applyPlayed(item, target))
         scope.launch {
             runCatching { api.setPlayed(item.id, target) }
@@ -1128,11 +1151,23 @@ private fun DetailToggleRow(api: EmbyApi, item: MediaItem,
 
     Column {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ActionChip(DetailLogic.favoriteLabel(item.isFavorite),
-                selected = item.isFavorite, enabled = !busy) { toggleFavorite() }
-            ActionChip(DetailLogic.playedLabel(item.played),
+            DetailIconButton(
+                if (item.isFavorite) Icons.Filled.Favorite
+                else Icons.Filled.FavoriteBorder,
+                DetailLogic.favoriteLabel(item.isFavorite),
+                selected = item.isFavorite, enabled = !busy) {
+                toggleFavorite()
+            }
+            DetailIconButton(
+                if (item.played) Icons.Filled.CheckCircle
+                else Icons.Filled.RadioButtonUnchecked,
+                DetailLogic.playedLabel(item.played),
                 selected = item.played, enabled = !busy) { togglePlayed() }
             trailing()
+        }
+        feedback?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, color = Accent, fontSize = 13.sp)
         }
         actionError?.let {
             Spacer(Modifier.height(8.dp))
@@ -1379,7 +1414,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                         // 整剧标已看/取消后重拉集列表，集的已看标记同步刷新
                         onPlayedChanged = { reload++ }) {
                         if (continueEp != null) {
-                            ActionChip("投屏", selected = false) {
+DetailIconButton(Icons.Filled.Cast, "投屏", selected = false) {
                                 playEpisode(continueEp, cast = true)
                             }
                         }
@@ -2077,6 +2112,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                    onToggleAggregateInclude: (String, Boolean) -> Unit,
                    onLogout: () -> Unit,
                    onAnimationChange: (Boolean) -> Unit = {},
+                   onThemeChange: (ThemeMode) -> Unit = {},
                    onConfigSynced: () -> Unit = {}) {
     val session = hub.current?.session
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -2255,6 +2291,35 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
             )
         }
         SettingsSection(Icons.Filled.Palette, "外观与动画")
+        StaticCard {
+            var themeMode by remember {
+                mutableStateOf(ThemeMode.fromStorage(
+                    playerSettings.themeMode))
+            }
+            Row(Modifier.fillMaxWidth().padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.background(Accent.copy(alpha = 0.15f),
+                        RoundedCornerShape(10.dp)).padding(7.dp)) {
+                    Icon(Icons.Filled.Palette, "主题", tint = Accent,
+                        modifier = Modifier.width(20.dp).height(20.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("主题", color = TextMain, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold)
+                    Text("动态取色跟随系统壁纸色（Android 12+，TV 回退" +
+                        "品牌蓝）；也可固定品牌蓝或浅色。点右侧切换，立即生效。",
+                        color = TextDim, fontSize = 13.sp)
+                }
+                Spacer(Modifier.width(16.dp))
+                Chip(themeMode.label, selected = true) {
+                    themeMode = themeMode.next()
+                    playerSettings.themeMode = themeMode.name
+                    onThemeChange(themeMode)
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
         StaticCard {
             Row(Modifier.fillMaxWidth().padding(18.dp),
                 verticalAlignment = Alignment.CenterVertically) {
