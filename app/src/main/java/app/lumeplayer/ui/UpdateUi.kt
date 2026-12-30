@@ -199,7 +199,8 @@ fun UpdateSettingsCard() {
         )
     }
 
-    FocusableCard(onClick = {}) {
+    // 纯展示卡片不可聚焦；卡片内的检查更新/查看日志按钮仍可聚焦
+    StaticCard {
         Column(Modifier.fillMaxWidth().padding(18.dp)) {
             Text("版本与更新", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))

@@ -508,17 +508,24 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem, isTv: Boolean,
     }
 
     pendingEpisode?.let { (ep, cast) ->
+        // 版本条目遥控器可聚焦，打开时焦点先落第一条
+        val firstVersionFocus = remember(ep.id) { FocusRequester() }
         AlertDialog(
             onDismissRequest = { pendingEpisode = null },
             title = { Text("选择版本 · ${episodeLabel(ep)}") },
             text = {
+                LaunchedEffect(ep.id) {
+                    runCatching { firstVersionFocus.requestFocus() }
+                }
                 Column {
                     ep.mediaSources.forEachIndexed { index, source ->
-                        TextButton(onClick = {
+                        DialogChoiceRow(
+                            source.name ?: "版本 ${index + 1}",
+                            selected = false,
+                            requester = if (index == 0) firstVersionFocus else null,
+                        ) {
                             pendingEpisode = null
                             if (cast) onCast(ep, source) else onPlay(ep, source)
-                        }) {
-                            Text(source.name ?: "版本 ${index + 1}", color = TextMain)
                         }
                     }
                 }
@@ -625,7 +632,8 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
         Text("设置", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(20.dp))
-        FocusableCard(onClick = {}) {
+        // 纯展示卡片不可聚焦，遥控器焦点只落在有动作的按钮上
+        StaticCard {
             Column(Modifier.fillMaxWidth().padding(18.dp)) {
                 Text("服务器", color = TextDim, fontSize = 13.sp)
                 Text(session.serverUrl, color = TextMain, fontSize = 16.sp)
@@ -638,7 +646,7 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
             }
         }
         Spacer(Modifier.height(16.dp))
-        FocusableCard(onClick = {}) {
+        StaticCard {
             Column(Modifier.fillMaxWidth().padding(18.dp)) {
                 Text("播放内核", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text("普通片子用 mpv 内核；杜比视界片子自动切换 DV 内核（P7 转 P8.1），App 内播放不跳转。",
