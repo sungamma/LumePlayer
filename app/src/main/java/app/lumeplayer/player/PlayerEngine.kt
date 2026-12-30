@@ -5,6 +5,7 @@ import android.view.SurfaceView
 import androidx.media3.common.text.Cue
 import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.MediaSource
+import app.lumeplayer.data.SubtitleStyle
 
 enum class EngineKind { MPV, DV }
 
@@ -16,11 +17,25 @@ data class TrackOption(
     val selected: Boolean = false,
 )
 
+/** 外挂字幕来源：服务器下载地址或本地文件路径，format 如 srt/ass/vtt。 */
+data class ExternalSubtitle(
+    val location: String,
+    val label: String,
+    val language: String? = null,
+    val format: String? = null,
+)
+
 data class PlayRequest(
     val url: String,
     val headers: Map<String, String>,
     val title: String,
     val startPositionMs: Long = 0,
+    /** 整季记忆命中的服务器外挂字幕，加载时自动挂上（mpv 原生加载）。 */
+    val externalSubtitle: ExternalSubtitle? = null,
+    val subtitleStyle: SubtitleStyle = SubtitleStyle(),
+    val subtitleDelayMs: Long = 0,
+    /** 整季记忆为关闭字幕时，加载后不自动选字幕轨。 */
+    val subtitleOff: Boolean = false,
 )
 
 /**
@@ -56,6 +71,12 @@ interface PlayerEngine {
     fun subtitleTracks(): List<TrackOption>
     fun selectAudioTrack(id: String)
     fun selectSubtitleTrack(id: String?) // null = 关闭字幕
+    /** 加载外挂字幕并选中（mpv sub-add；DV 由界面下载解析叠加，此处关内嵌轨）。 */
+    fun loadExternalSubtitle(subtitle: ExternalSubtitle)
+    /** 字幕样式即时生效（mpv 属性；DV 由界面 SubtitleView 应用）。 */
+    fun setSubtitleStyle(style: SubtitleStyle)
+    /** 字幕延迟（毫秒，正=晚出；mpv sub-delay，DV 界面叠加层偏移）。 */
+    fun setSubtitleDelayMs(delayMs: Long)
     fun release()
 }
 

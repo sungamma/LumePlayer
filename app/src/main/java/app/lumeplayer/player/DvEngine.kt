@@ -20,6 +20,7 @@ import com.brouken.player.dovi.DoviConvertingExtractorsFactory
 import com.brouken.player.dovi.DoviDeviceSupport
 import com.brouken.player.dovi.DoviRenderersFactory
 import com.brouken.player.dovi.DoviSampleConverter
+import app.lumeplayer.data.SubtitleStyle
 
 /**
  * DV 内核：Media3/ExoPlayer + DV Player 的杜比视界 P7→8.1 实时转换
@@ -49,7 +50,9 @@ class DvEngine(private val context: Context) : PlayerEngine {
     override fun load(request: PlayRequest) {
         releasePlayer()
         autoSubtitleTried = false
-        userChoseSubtitle = false
+        // 整季记忆关闭字幕 / 外挂字幕走界面叠加层：不自动选内嵌轨
+        userChoseSubtitle = request.subtitleOff ||
+            request.externalSubtitle != null
         onSubtitleCues?.invoke(emptyList())
         val dataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(request.headers["User-Agent"] ?: "LumePlayer")
@@ -76,6 +79,10 @@ class DvEngine(private val context: Context) : PlayerEngine {
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
             .setLoadControl(loadControl)
             .build()
+        if (request.subtitleOff || request.externalSubtitle != null) {
+            exo.trackSelectionParameters = exo.trackSelectionParameters
+                .buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+        }
         exo.setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
         exo.setWakeMode(C.WAKE_MODE_NETWORK)
         exo.addListener(object : Player.Listener {
@@ -196,6 +203,22 @@ class DvEngine(private val context: Context) : PlayerEngine {
     }
 
     private fun releasePlayer() { player?.release(); player = null }
+    override fun loadExternalSubtitle(subtitle: ExternalSubtitle) {
+        // DV 外挂字幕由界面下载解析后叠加渲染（样式/延迟双向可调），
+        // 这里只关掉内嵌文本轨，避免两层字幕重叠
+        userChoseSubtitle = true
+        player?.let { exo ->
+            exo.trackSelectionParameters = exo.trackSelectionParameters
+                .buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+        }
+        onSubtitleCues?.invoke(emptyList())
+        PlaybackLog.log("dv external subtitle overlay ${subtitle.label}")
+    }
+
+    // DV 样式/延迟由界面 SubtitleView 与外挂叠加层应用，引擎无需动作
+    override fun setSubtitleStyle(style: SubtitleStyle) = Unit
+    override fun setSubtitleDelayMs(delayMs: Long) = Unit
+
     override fun release() {
         releasePlayer(); surfaceView = null
         onSubtitleCues?.invoke(emptyList())

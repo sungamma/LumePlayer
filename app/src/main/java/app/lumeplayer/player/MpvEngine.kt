@@ -6,6 +6,8 @@ import android.view.SurfaceView
 import androidx.media3.common.text.Cue
 import dev.jdtech.mpv.MPVLib
 import org.json.JSONArray
+import app.lumeplayer.data.SubtitleStyle
+import app.lumeplayer.data.SubtitleStyleLogic
 
 /**
  * mpv 内核：libmpv（io.github.midasvo:libmpv，GPL-3.0-or-later）。
@@ -160,6 +162,15 @@ class MpvEngine(private val context: Context) : PlayerEngine {
             m.setPropertyString("start", "none")
         }
         m.command(arrayOf("loadfile", request.url, "replace"))
+        applySubtitleStyle(request.subtitleStyle)
+        m.setPropertyDouble("sub-delay", request.subtitleDelayMs / 1000.0)
+        if (request.subtitleOff) m.setPropertyString("sid", "no")
+        request.externalSubtitle?.let { sub ->
+            // sub-add select：挂上并立即选中；URL 带 api_key，本地文件传路径
+            m.command(arrayOf("sub-add", sub.location, "select",
+                sub.label, sub.language ?: ""))
+            PlaybackLog.log("mpv sub-add ${sub.label}")
+        }
         m.setPropertyBoolean("pause", false)
     }
 
@@ -203,6 +214,34 @@ class MpvEngine(private val context: Context) : PlayerEngine {
     override fun selectAudioTrack(id: String) { mpv?.setPropertyString("aid", id) }
     override fun selectSubtitleTrack(id: String?) {
         mpv?.setPropertyString("sid", id ?: "no")
+    }
+
+    override fun loadExternalSubtitle(subtitle: ExternalSubtitle) {
+        mpv?.command(arrayOf("sub-add", subtitle.location, "select",
+            subtitle.label, subtitle.language ?: ""))
+        PlaybackLog.log("mpv sub-add ${subtitle.label}")
+    }
+
+    override fun setSubtitleStyle(style: SubtitleStyle) =
+        applySubtitleStyle(style)
+
+    private fun applySubtitleStyle(style: SubtitleStyle) {
+        val m = mpv ?: return
+        val s = SubtitleStyleLogic.normalize(style)
+        m.setPropertyString("sub-font-size",
+            SubtitleStyleLogic.mpvFontSize(s.sizeIndex).toString())
+        m.setPropertyString("sub-color", SubtitleStyleLogic.mpvColor(
+            SubtitleStyleLogic.colorValues[s.colorIndex]))
+        m.setPropertyString("sub-back-color",
+            SubtitleStyleLogic.mpvBackgroundColor(s.backgroundIndex))
+        m.setPropertyString("sub-border-color", "#FF000000")
+        m.setPropertyString("sub-pos",
+            SubtitleStyleLogic.mpvSubPositions[s.positionIndex].toString())
+    }
+
+    override fun setSubtitleDelayMs(delayMs: Long) {
+        mpv?.setPropertyDouble("sub-delay",
+            SubtitleStyleLogic.clampDelayMs(delayMs) / 1000.0)
     }
 
     override fun release() {
