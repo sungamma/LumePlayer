@@ -70,6 +70,18 @@ object PlayerGestureLogic {
         return SPEEDS[(index + 1) % SPEEDS.size]
     }
 
+    /** 控制栏倍速 - 按钮：上一档，首档停在 0.5 不绕回。 */
+    fun prevSpeed(current: Float): Float {
+        val index = SPEEDS.indexOf(normalizeSpeed(current))
+        return SPEEDS[(index - 1).coerceAtLeast(0)]
+    }
+
+    /** 控制栏倍速 + 按钮：下一档，末档停在 3 不绕回。 */
+    fun speedUp(current: Float): Float {
+        val index = SPEEDS.indexOf(normalizeSpeed(current))
+        return SPEEDS[(index + 1).coerceAtMost(SPEEDS.lastIndex)]
+    }
+
     fun nextLongPressSpeed(current: Float): Float {
         val index = LONG_PRESS_SPEEDS.indexOf(normalizeLongPressSpeed(current))
         return LONG_PRESS_SPEEDS[(index + 1) % LONG_PRESS_SPEEDS.size]

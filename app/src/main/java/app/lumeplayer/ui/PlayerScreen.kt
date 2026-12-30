@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -42,6 +43,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -1337,90 +1356,31 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             }
         }
         if (controlsVisible && error == null && !locked && !isInPip) {
-            Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.65f)).padding(16.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PlayerControlButton("‹ 返回") { onBack() }
+            // 控制层重排（参考主流播放器布局思路，自行实现）：
+            // 顶部一排（返回/标题/内核/方向/画中画/锁定）、中央大按钮
+            // （快退/播放暂停/快进）、右侧竖排倍速、底部进度条+
+            // 音轨/字幕/选集。按钮统一圆形尺寸与半透明底，播放/暂停
+            // 同尺寸不再阴影高低不一；竖屏全部可见不用横向滑动。
+            // TV 焦点：播放按钮为默认落点，方向键在各区按钮间移动。
+            Box(Modifier.fillMaxSize()) {
+                // 顶部
+                Row(Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack,
+                        "返回") { onBack() }
                     Spacer(Modifier.width(10.dp))
-                    Text(currentItem.displayTitle, color = Color.White, fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Text(if (engineKind == EngineKind.DV) "DV 内核" else "mpv 内核",
-                        color = Accent, fontSize = 13.sp)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(Ticks.formatMs(positionMs), color = Color.White, fontSize = 13.sp)
-                    Slider(
-                        value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
-                        onValueChange = { fraction ->
-                            if (durationMs > 0) engine.seekTo((fraction * durationMs).toLong())
-                        },
-                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
-                    )
-                    Text(Ticks.formatMs(durationMs), color = Color.White, fontSize = 13.sp)
-                }
-                // 竖屏时按钮一行放不下，允许横向滑动（横屏/TV 不溢出、无影响）
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    PlayerControlButton(
-                        if (playing) "⏸ 暂停" else "▶ 播放",
-                        requester = playButtonFocus, primary = true) {
-                        if (playing) engine.pause() else engine.play()
-                        controlsInteraction++
-                    }
-                    PlayerControlButton("-10s") {
-                        engine.seekTo(positionMs - 10_000); controlsInteraction++
-                    }
-                    PlayerControlButton("+10s") {
-                        engine.seekTo(positionMs + 10_000); controlsInteraction++
-                    }
-                    PlayerControlButton("音轨", requester = audioButtonFocus) {
-                        lastTrackDialogKind = "audio"; trackDialog = "audio"
-                    }
-                    PlayerControlButton("字幕", requester = subtitleButtonFocus) {
-                        lastTrackDialogKind = "subtitle"; trackDialog = "subtitle"
-                    }
-                    if (currentItem.type == "Episode") {
-                        PlayerControlButton("选集", requester = episodeButtonFocus) {
-                            episodeDialogOpened = true; episodeDialog = true
-                            controlsInteraction++
-                            if (episodes.isEmpty()) scope.launch {
-                                ensureEpisodes(currentItem.seriesId)
-                            }
-                        }
-                    }
-                    if (currentItem.type == "Episode") {
-                        PlayerControlButton("记片头") {
-                            val sec = (positionMs / 1000).toInt()
-                            playerSettings.setSeasonIntroSec(currentItem.seriesId,
-                                currentItem.parentIndexNumber, sec)
-                            seasonIntroSec = sec
-                            gestureHint = "已记住本季片头 ${sec} 秒"
-                            controlsInteraction++
-                        }
-                        PlayerControlButton("记片尾") {
-                            val sec = ((durationMs - positionMs) / 1000)
-                                .toInt().coerceAtLeast(0)
-                            playerSettings.setSeasonOutroSec(currentItem.seriesId,
-                                currentItem.parentIndexNumber, sec)
-                            seasonOutroSec = sec
-                            gestureHint = "已记住本季片尾 ${sec} 秒"
-                            controlsInteraction++
-                        }
-                    }
-                    PlayerControlButton(PlayerGestureLogic.formatSpeed(speed)) {
-                        speed = PlayerGestureLogic.nextSpeed(speed)
-                        playerSettings.playbackSpeed = speed
-                        playerSettings.setSeriesPlaybackSpeed(
-                            currentItem.seriesId, speed)
-                        engine.setSpeed(speed)
-                        controlsInteraction++
+                    Column(Modifier.weight(1f)) {
+                        Text(currentItem.displayTitle, color = Color.White,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (engineKind == EngineKind.DV) "DV 内核"
+                            else "mpv 内核", color = Accent, fontSize = 11.sp)
                     }
                     if (!isTv) {
-                        PlayerControlButton(
-                            "🔄 方向·${orientationMode.label}") {
+                        PlayerIconButton(Icons.Filled.ScreenRotation,
+                            "方向·${orientationMode.label}") {
                             orientationMode = orientationMode.next()
                             playerSettings.orientationMode =
                                 orientationMode.name
@@ -1434,14 +1394,152 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                             }
                             controlsInteraction++
                         }
-                        PlayerControlButton("🖼 画中画") {
+                        Spacer(Modifier.width(8.dp))
+                        PlayerIconButton(
+                            Icons.Filled.PictureInPictureAlt, "画中画") {
                             enterPip()
                             controlsInteraction++
                         }
-                        PlayerControlButton("🔒 锁定") {
+                        Spacer(Modifier.width(8.dp))
+                        PlayerIconButton(Icons.Filled.Lock, "锁定") {
                             locked = true
                             unlockVisible = false
                             controlsVisible = false
+                        }
+                    }
+                }
+                // 中央：快退 / 播放暂停 / 快进（统一大圆按钮）
+                Row(Modifier.align(Alignment.Center),
+                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    PlayerIconButton(Icons.Filled.Replay10, "后退10秒",
+                        size = 64) {
+                        engine.seekTo(positionMs - 10_000)
+                        controlsInteraction++
+                    }
+                    PlayerIconButton(
+                        if (playing) Icons.Filled.Pause
+                        else Icons.Filled.PlayArrow,
+                        if (playing) "暂停" else "播放",
+                        size = 76, primary = true,
+                        requester = playButtonFocus) {
+                        if (playing) engine.pause() else engine.play()
+                        controlsInteraction++
+                    }
+                    PlayerIconButton(Icons.Filled.Forward10, "快进10秒",
+                        size = 64) {
+                        engine.seekTo(positionMs + 10_000)
+                        controlsInteraction++
+                    }
+                }
+                // 右侧竖排倍速：- / 当前倍速 / +（点倍速循环档位）
+                Column(Modifier.align(Alignment.CenterEnd)
+                    .padding(end = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PlayerIconButton(Icons.Filled.Remove, "倍速降低") {
+                        speed = PlayerGestureLogic.prevSpeed(speed)
+                        playerSettings.playbackSpeed = speed
+                        playerSettings.setSeriesPlaybackSpeed(
+                            currentItem.seriesId, speed)
+                        engine.setSpeed(speed)
+                        controlsInteraction++
+                    }
+                    Box(Modifier.size(48.dp)
+                        .background(Color.Black.copy(alpha = 0.45f),
+                            androidx.compose.foundation.shape.CircleShape)
+                        .focusableClickable {
+                            speed = PlayerGestureLogic.nextSpeed(speed)
+                            playerSettings.playbackSpeed = speed
+                            playerSettings.setSeriesPlaybackSpeed(
+                                currentItem.seriesId, speed)
+                            engine.setSpeed(speed)
+                            controlsInteraction++
+                        },
+                        contentAlignment = Alignment.Center) {
+                        Text(PlayerGestureLogic.formatSpeed(speed),
+                            color = Color.White, fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                    PlayerIconButton(Icons.Filled.Add, "倍速提高") {
+                        speed = PlayerGestureLogic.speedUp(speed)
+                        playerSettings.playbackSpeed = speed
+                        playerSettings.setSeriesPlaybackSpeed(
+                            currentItem.seriesId, speed)
+                        engine.setSpeed(speed)
+                        controlsInteraction++
+                    }
+                }
+                // 左侧竖排：剧集记片头/片尾（电影不显示）
+                if (currentItem.type == "Episode") {
+                    Column(Modifier.align(Alignment.CenterStart)
+                        .padding(start = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PlayerIconButton(Icons.Filled.SkipNext, "记片头") {
+                            val sec = (positionMs / 1000).toInt()
+                            playerSettings.setSeasonIntroSec(
+                                currentItem.seriesId,
+                                currentItem.parentIndexNumber, sec)
+                            seasonIntroSec = sec
+                            gestureHint = "已记住本季片头 ${sec} 秒"
+                            controlsInteraction++
+                        }
+                        PlayerIconButton(Icons.Filled.SkipPrevious,
+                            "记片尾") {
+                            val sec = ((durationMs - positionMs) / 1000)
+                                .toInt().coerceAtLeast(0)
+                            playerSettings.setSeasonOutroSec(
+                                currentItem.seriesId,
+                                currentItem.parentIndexNumber, sec)
+                            seasonOutroSec = sec
+                            gestureHint = "已记住本季片尾 ${sec} 秒"
+                            controlsInteraction++
+                        }
+                    }
+                }
+                // 底部：进度条 + 时间 + 音轨/字幕/选集（图标一排）
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(Ticks.formatMs(positionMs),
+                            color = Color.White, fontSize = 13.sp)
+                        Slider(
+                            value = if (durationMs > 0)
+                                positionMs.toFloat() / durationMs else 0f,
+                            onValueChange = { fraction ->
+                                if (durationMs > 0) engine.seekTo(
+                                    (fraction * durationMs).toLong())
+                            },
+                            modifier = Modifier.weight(1f)
+                                .padding(horizontal = 12.dp),
+                        )
+                        Text(Ticks.formatMs(durationMs),
+                            color = Color.White, fontSize = 13.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (currentItem.type == "Episode") {
+                            PlayerIconButton(Icons.AutoMirrored.Filled.List, "选集",
+                                requester = episodeButtonFocus) {
+                                episodeDialogOpened = true
+                                episodeDialog = true
+                                controlsInteraction++
+                                if (episodes.isEmpty()) scope.launch {
+                                    ensureEpisodes(currentItem.seriesId)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        PlayerIconButton(Icons.Filled.MusicNote, "音轨",
+                            requester = audioButtonFocus) {
+                            lastTrackDialogKind = "audio"
+                            trackDialog = "audio"
+                        }
+                        PlayerIconButton(Icons.Filled.Subtitles, "字幕",
+                            requester = subtitleButtonFocus) {
+                            lastTrackDialogKind = "subtitle"
+                            trackDialog = "subtitle"
                         }
                     }
                 }
@@ -1809,6 +1907,32 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 TextButton(onClick = { episodeDialog = false }) { Text("关闭") }
             },
         )
+    }
+}
+
+/**
+ * 播放控制层统一圆形图标按钮：固定尺寸 + 同一半透明底，
+ * 播放/暂停切换不改变尺寸与阴影；TV 焦点描边由 focusableClickable
+ * 提供，确认键触发。
+ */
+@Composable
+private fun PlayerIconButton(icon: ImageVector, label: String,
+                             size: Int = 48, primary: Boolean = false,
+                             requester: FocusRequester? = null,
+                             onClick: () -> Unit) {
+    Box(
+        Modifier.size(size.dp)
+            .then(if (requester != null) Modifier.focusRequester(requester)
+                  else Modifier)
+            .background(
+                if (primary) Accent.copy(alpha = 0.85f)
+                else Color.Black.copy(alpha = 0.45f),
+                androidx.compose.foundation.shape.CircleShape)
+            .focusableClickable(onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, tint = Color.White,
+            modifier = Modifier.size((size * 52 / 100).dp))
     }
 }
 
