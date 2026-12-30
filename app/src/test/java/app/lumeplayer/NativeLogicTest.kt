@@ -32,6 +32,10 @@ import app.lumeplayer.data.SearchGroup
 import app.lumeplayer.data.LibrarySort
 import app.lumeplayer.data.Chapter
 import app.lumeplayer.data.MediaSegment
+import app.lumeplayer.data.MusicLogic
+import app.lumeplayer.data.MusicTab
+import app.lumeplayer.data.RepeatMode
+import app.lumeplayer.data.LyricLine
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.Ticks
@@ -1570,5 +1574,67 @@ class NativeLogicTest {
         assertEquals(true, AnimationLogic.resolve(true, 2048, 4))
         assertEquals(false, AnimationLogic.resolve(false, 12288, 8))
         assertEquals(false, AnimationLogic.resolve(null, 2048, 4))
+    }
+
+    @Test fun musicQueueLogic() {
+        // 顺序播放/列表循环/关循环到队尾
+        assertEquals(1, MusicLogic.nextIndex(3, 0, false, RepeatMode.Off) { 0 })
+        assertEquals(null, MusicLogic.nextIndex(3, 2, false, RepeatMode.Off) { 0 })
+        assertEquals(0, MusicLogic.nextIndex(3, 2, false, RepeatMode.All) { 0 })
+        // 单曲循环回自己
+        assertEquals(1, MusicLogic.nextIndex(3, 1, false, RepeatMode.One) { 0 })
+        // 随机不抽到当前曲
+        assertEquals(2, MusicLogic.nextIndex(3, 1, true, RepeatMode.All) { 1 })
+        assertEquals(0, MusicLogic.nextIndex(3, 1, true, RepeatMode.All) { 0 })
+        // 上一首队首绕回/停住
+        assertEquals(2, MusicLogic.prevIndex(3, 0, RepeatMode.All))
+        assertEquals(0, MusicLogic.prevIndex(3, 0, RepeatMode.Off))
+        assertEquals(0, MusicLogic.prevIndex(3, 1, RepeatMode.Off))
+        // 循环模式轮换
+        assertEquals(RepeatMode.All, RepeatMode.Off.next())
+        assertEquals(RepeatMode.One, RepeatMode.All.next())
+        assertEquals(RepeatMode.Off, RepeatMode.One.next())
+    }
+
+    @Test fun musicTrackSortAndLabels() {
+        fun track(id: String, disc: Int?, no: Int?) = MediaItem(
+            id = id, name = id, type = "Audio",
+            parentIndexNumber = disc, indexNumber = no,
+            artists = listOf("歌手"), album = "专辑")
+        val sorted = MusicLogic.sortTracks(listOf(
+            track("b", 1, 2), track("a", 1, 1), track("c", 2, 1),
+            track("d", null, null)))
+        assertEquals(listOf("a", "b", "c", "d"), sorted.map { it.id })
+        assertEquals("歌手 · 专辑", MusicLogic.trackSubtitle(sorted[0]))
+        assertEquals("3:05", MusicLogic.formatDuration(185L * 10_000_000))
+        assertEquals("1:02:03", MusicLogic.formatDuration(3723L * 10_000_000))
+        assertEquals("--:--", MusicLogic.formatDuration(null))
+        assertTrue(MusicLogic.isMusicLibrary("music"))
+        assertFalse(MusicLogic.isMusicLibrary("movies"))
+        assertEquals("MusicAlbum", MusicTab.Albums.itemType)
+    }
+
+    @Test fun musicLyricsParseAndCurrentLine() {
+        val lines = EmbyApi.Parser.parseLyrics(
+            """{"Lyrics":[{"Text":"第一句","Start":0},
+            {"Text":"第二句","Start":50000000},
+            {"Text":"  ","Start":60000000},
+            {"Text":"第三句","Start":100000000}]}""")
+        assertEquals(3, lines.size)
+        assertEquals(0, MusicLogic.currentLyricIndex(lines, 0))
+        assertEquals(1, MusicLogic.currentLyricIndex(lines, 60_000_000))
+        assertEquals(2, MusicLogic.currentLyricIndex(lines, 999_000_000))
+        // 无时间轴纯文本不高亮
+        assertEquals(-1, MusicLogic.currentLyricIndex(
+            listOf(LyricLine(0, "a"), LyricLine(0, "b")), 100))
+        // 音乐条目字段解析
+        val item = EmbyApi.Parser.parseItems(
+            """{"Items":[{"Id":"1","Name":"歌","Type":"Audio",
+            "Album":"专辑","AlbumId":"a1","Artists":["歌手"],
+            "AlbumArtist":"专辑歌手","IndexNumber":3,
+            "ParentIndexNumber":1,"ChildCount":0}]}""").first()
+        assertEquals("专辑", item.album)
+        assertEquals("歌手", item.artistLabel)
+        assertTrue(item.isAudio)
     }
 }
