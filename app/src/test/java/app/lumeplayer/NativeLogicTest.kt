@@ -20,7 +20,10 @@ import app.lumeplayer.data.SearchMatchLogic
 import app.lumeplayer.data.ServerKind
 import app.lumeplayer.data.ServerSession
 import app.lumeplayer.data.LibrarySort
+import app.lumeplayer.data.Chapter
+import app.lumeplayer.data.MediaSegment
 import app.lumeplayer.data.SeriesLogic
+import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.Ticks
 import app.lumeplayer.data.UpdateManager
 import app.lumeplayer.player.EngineKind
@@ -1019,5 +1022,91 @@ class NativeLogicTest {
         assertEquals(2f, PlayerGestureLogic.nextLongPressSpeed(1.5f))
         assertEquals(1.5f, PlayerGestureLogic.nextLongPressSpeed(3f))
         assertEquals(2f, PlayerGestureLogic.normalizeLongPressSpeed(1.9f))
+    }
+
+    // ---- P1-5 跳过片头片尾 ----
+    private fun ticks(sec: Long) = sec * 10_000_000L
+
+    @Test fun skipFromServerSegmentsFirst() {
+        val segs = SkipLogic.resolve(
+            segments = listOf(
+                MediaSegment("Intro", ticks(10), ticks(100)),
+                MediaSegment("Outro", ticks(1300), ticks(1420)),
+                MediaSegment("Recap", ticks(0), ticks(10)),
+            ),
+            chapters = listOf(Chapter("片头", 0, "IntroStart"),
+                Chapter("正片", ticks(60), "IntroEnd")),
+            durationMs = 1_420_000, isEpisode = true,
+            seasonIntroSec = 90, globalIntroSec = 60)
+        assertEquals(2, segs.size)
+        assertEquals("intro", segs[0].kind)
+        assertEquals(10_000L, segs[0].startMs)
+        assertEquals(100_000L, segs[0].endMs)
+        assertEquals("outro", segs[1].kind)
+        assertEquals(1_420_000L, segs[1].endMs)
+        assertEquals("跳过片头", SkipLogic.activeAt(segs, 50_000)?.label)
+        assertEquals(null, SkipLogic.activeAt(segs, 99_500))
+        assertEquals("跳过片尾", SkipLogic.activeAt(segs, 1_350_000)?.label)
+    }
+
+    @Test fun skipFromChapterMarkers() {
+        val segs = SkipLogic.resolve(emptyList(), listOf(
+            Chapter(null, ticks(5), "IntroStart"),
+            Chapter(null, ticks(95), "IntroEnd"),
+            Chapter(null, ticks(1400), "CreditsStart"),
+        ), durationMs = 1_500_000, isEpisode = true)
+        assertEquals(2, segs.size)
+        assertEquals(5_000L, segs[0].startMs)
+        assertEquals(95_000L, segs[0].endMs)
+        assertEquals(1_400_000L, segs[1].startMs)
+        assertEquals(1_500_000L, segs[1].endMs)
+    }
+
+    @Test fun skipFromChapterNames() {
+        val segs = SkipLogic.resolve(emptyList(), listOf(
+            Chapter("OP", 0), Chapter("A部分", ticks(90)),
+            Chapter("B部分", ticks(700)), Chapter("ED", ticks(1380)),
+        ), durationMs = 1_470_000, isEpisode = true)
+        assertEquals(2, segs.size)
+        assertEquals(90_000L, segs[0].endMs)
+        assertEquals(1_380_000L, segs[1].startMs)
+        // 名字误伤防护：后半段的「片头」不认、普通章节不认
+        assertEquals("intro", SkipLogic.classifyChapterName("片头曲"))
+        assertEquals("outro", SkipLogic.classifyChapterName("End Credits"))
+        assertEquals(null, SkipLogic.classifyChapterName("第一章"))
+        // Opening 在标题里仍判 intro，靠前半段位置防护兜底
+        assertEquals("intro", SkipLogic.classifyChapterName("Opening Night"))
+    }
+
+    @Test fun skipManualSeasonBeatsGlobal() {
+        val segs = SkipLogic.resolve(emptyList(), emptyList(),
+            durationMs = 1_500_000, isEpisode = true,
+            seasonIntroSec = 85, seasonOutroSec = 0,
+            globalIntroSec = 60, globalOutroSec = 45)
+        assertEquals(2, segs.size)
+        assertEquals(85_000L, segs[0].endMs)
+        assertEquals(1_455_000L, segs[1].startMs)
+        // 电影不套手动秒数；全关时无时段
+        assertTrue(SkipLogic.resolve(emptyList(), emptyList(), 1_500_000,
+            isEpisode = false, globalIntroSec = 60).isEmpty())
+        assertTrue(SkipLogic.resolve(emptyList(), emptyList(), 1_500_000,
+            isEpisode = true).isEmpty())
+        assertEquals(30, SkipLogic.nextSeconds(0))
+        assertEquals(0, SkipLogic.nextSeconds(120))
+        assertEquals("关", SkipLogic.formatSeconds(0))
+    }
+
+    @Test fun parseMediaSegmentsAndChapters() {
+        val segs = EmbyApi.Parser.parseMediaSegments(
+            """{"Items":[{"Type":"Intro","StartTicks":100000000,"EndTicks":900000000},
+                        {"Type":"Outro","StartTicks":5,"EndTicks":5}]}""")
+        assertEquals(1, segs.size)
+        assertEquals("Intro", segs[0].type)
+        val items = EmbyApi.Parser.parseItems(
+            """{"Items":[{"Id":"e1","Name":"第1集","Type":"Episode",
+              "Chapters":[{"Name":"片头","StartPositionTicks":0,"MarkerType":"IntroStart"},
+                          {"Name":"正片","StartPositionTicks":900000000,"MarkerType":"IntroEnd"}]}]}""")
+        assertEquals(2, items[0].chapters.size)
+        assertEquals("IntroEnd", items[0].chapters[1].markerType)
     }
 }

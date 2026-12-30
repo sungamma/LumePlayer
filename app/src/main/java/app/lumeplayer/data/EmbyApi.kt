@@ -230,8 +230,20 @@ class EmbyApi(private val session: ServerSession?) {
         val s = requireSession()
         val json = request("GET",
             "/Users/${s.userId}/Items/$itemId" +
-            "?Fields=Overview,MediaSources,People,Genres&EnableUserData=true")
+            "?Fields=Overview,MediaSources,People,Genres,Chapters&EnableUserData=true")
         return parseItem(json)
+    }
+
+    /**
+     * 服务器媒体片段（片头/片尾标记）：Jellyfin 官方
+     * GET /MediaSegments/{itemId}；Emby 需装对应插件才有此接口，
+     * 没有时返回空，跳过判定自动回退章节标记/手动秒数，不报错。
+     */
+    suspend fun mediaSegments(itemId: String): List<MediaSegment> {
+        val raw = runCatching {
+            requestRaw("GET", "/MediaSegments/$itemId")
+        }.getOrNull() ?: return emptyList()
+        return Parser.parseMediaSegments(raw)
     }
 
     /** 电视剧的季列表（按季号排序，特别篇季号 0 在最前）。 */
@@ -252,7 +264,7 @@ class EmbyApi(private val session: ServerSession?) {
         val season = if (seasonId != null) "&SeasonId=$seasonId" else ""
         val raw = requestRaw("GET",
             "/Shows/$seriesId/Episodes?UserId=${s.userId}$season" +
-            "&Fields=Overview,MediaSources&EnableUserData=true&ImageTypeLimit=1")
+            "&Fields=Overview,MediaSources,Chapters&EnableUserData=true&ImageTypeLimit=1")
         return SeriesLogic.sortedEpisodes(Parser.parseItems(raw))
     }
 
@@ -701,6 +713,25 @@ class EmbyApi(private val session: ServerSession?) {
             }
         }
 
+        /** 媒体片段响应：{Items:[{Type,StartTicks,EndTicks}]}，也接受顶层数组。 */
+        fun parseMediaSegments(raw: Any?): List<MediaSegment> {
+            val array = when (raw) {
+                is JSONArray -> raw
+                is JSONObject -> raw.optJSONArray("Items")
+                is String -> runCatching {
+                    parseMediaSegments(org.json.JSONTokener(raw).nextValue())
+                }.getOrDefault(emptyList()).let { return it }
+                else -> null
+            } ?: return emptyList()
+            return (0 until array.length()).mapNotNull { i ->
+                val obj = array.optJSONObject(i) ?: return@mapNotNull null
+                val type = obj.optString("Type").ifBlank { return@mapNotNull null }
+                val start = obj.optLong("StartTicks")
+                val end = obj.optLong("EndTicks")
+                if (end <= start) null else MediaSegment(type, start, end)
+            }
+        }
+
         /**
          * 联想响应：{SearchHints:[{ItemId,Name,Type,ProductionYear}]}，
          * 也接受顶层数组；无名的跳过。
@@ -762,8 +793,18 @@ class EmbyApi(private val session: ServerSession?) {
             people = j.optJSONArray("People").toList().map(::parsePerson)
                 .filter { it.name.isNotBlank() },
             officialRating = j.optString("OfficialRating").ifBlank { null },
+            chapters = parseChapters(j.optJSONArray("Chapters")),
         )
     }
+
+    private fun parseChapters(array: JSONArray?): List<Chapter> =
+        array.toList().map { obj ->
+            Chapter(
+                name = obj.optString("Name").ifBlank { null },
+                startTicks = obj.optLong("StartPositionTicks"),
+                markerType = obj.optString("MarkerType").ifBlank { null },
+            )
+        }.sortedBy { it.startTicks }
 
     private fun parseGenres(array: JSONArray?): List<String> =
         if (array == null) emptyList()

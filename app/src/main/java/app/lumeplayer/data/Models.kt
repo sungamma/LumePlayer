@@ -26,6 +26,8 @@ data class MediaItem(
     val genres: List<String> = emptyList(),
     val people: List<Person> = emptyList(),
     val officialRating: String? = null,
+    /** 章节标记（Fields=Chapters 时服务器返回；跳过片头片尾用）。 */
+    val chapters: List<Chapter> = emptyList(),
 ) {
     val isPlayable: Boolean get() = type in setOf("Movie", "Episode", "Video", "Audio")
     val isSeries: Boolean get() = type == "Series"
@@ -47,6 +49,20 @@ data class MediaItem(
             listOf(seriesName, ep.ifBlank { null }, name).filterNotNull().joinToString(" · ")
         } else name
 }
+
+/** 章节：startTicks 为起始位置；markerType 如 Chapter/IntroStart/IntroEnd/CreditsStart。 */
+data class Chapter(
+    val name: String? = null,
+    val startTicks: Long = 0,
+    val markerType: String? = null,
+)
+
+/** 服务器媒体片段（Jellyfin MediaSegments / Emby 插件）：type 如 Intro/Outro。 */
+data class MediaSegment(
+    val type: String,
+    val startTicks: Long,
+    val endTicks: Long,
+)
 
 data class MediaSource(
     val id: String,
