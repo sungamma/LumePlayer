@@ -89,8 +89,6 @@ app/src/main/java/com/brouken/player/dovi/
 感谢 [Jellume](https://github.com/eater-altria/Jellume) 项目带来的启发。
 LumePlayer 在电视剧季/集组织、搜索、字幕、跳过片头片尾等功能与
 交互思路上借鉴了 Jellume 的做法，在此表示感谢。
-本项目未包含 Jellume 的代码，为独立的原生实现（Kotlin/Compose），
-仅借鉴功能与交互思路。
 
 ## 开源协议
 
