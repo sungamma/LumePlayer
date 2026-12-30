@@ -465,3 +465,59 @@ fun ExpandableOverview(text: String) {
         }
     }
 }
+
+/**
+ * 详情页取色氛围：用 Coil 解码 64px 小图采样主导色（不重复下载
+ * 大图、走同一缓存），按当前主题明暗调整后返回渐变色；
+ * 关闭开关/无图/取色失败返回 null，界面保持默认底色。
+ * 低性能盒子开销只有一次小图采样，不逐帧计算。
+ */
+@androidx.compose.runtime.Composable
+fun rememberAmbienceColor(imageUrl: String?): Color? {
+    val context = LocalContext.current
+    val enabled = androidx.compose.runtime.remember {
+        app.lumeplayer.data.PlayerSettings(context).detailAmbience
+    }
+    var color by androidx.compose.runtime.remember(imageUrl, enabled) {
+        mutableStateOf<Color?>(null)
+    }
+    // 暗色主题氛围压暗、亮色提亮：以背景明度判断当前主题
+    val dark = (Bg.red + Bg.green + Bg.blue) / 3f < 0.5f
+    androidx.compose.runtime.LaunchedEffect(imageUrl, enabled, dark) {
+        if (!enabled || imageUrl == null) { color = null; return@LaunchedEffect }
+        val argb = kotlinx.coroutines.withContext(
+            kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val loader = coil.ImageLoader(context)
+                val request = ImageRequest.Builder(context)
+                    .data(imageUrl).size(64, 36)
+                    .allowHardware(false).build()
+                val drawable = loader.execute(request).drawable
+                val bitmap = (drawable as?
+                    android.graphics.drawable.BitmapDrawable)?.bitmap
+                    ?: return@runCatching null
+                val scaled = if (bitmap.width > 64 || bitmap.height > 36)
+                    android.graphics.Bitmap.createScaledBitmap(
+                        bitmap, 64, 36, true) else bitmap
+                val pixels = IntArray(scaled.width * scaled.height)
+                scaled.getPixels(pixels, 0, scaled.width,
+                    0, 0, scaled.width, scaled.height)
+                app.lumeplayer.data.DominantColorLogic.fromPixels(pixels)
+            }.getOrNull()
+        }
+        color = argb?.let {
+            Color(app.lumeplayer.data.DominantColorLogic
+                .ambienceArgb(it, dark))
+        }
+    }
+    return color
+}
+
+/** 详情页氛围渐变背景：顶部氛围色向下渐隐到页面底色。 */
+@androidx.compose.runtime.Composable
+fun Modifier.ambienceBackground(color: Color?): Modifier =
+    if (color == null) this.background(Bg)
+    else this.background(
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = listOf(color, Bg),
+            startY = 0f, endY = 900f))

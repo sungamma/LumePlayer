@@ -721,6 +721,106 @@ object HistoryLogic {
     }
 }
 
+/**
+ * 详情页背景图取色氛围纯逻辑（参照 Infuse/Plex 详情氛围思路）：
+ * 对小尺寸缩略图像素按色相分桶、饱和度加权，取主导色相的平均色；
+ * 近黑/近白/灰像素不参与（不然氛围色总是灰的）。纯整数/浮点运算，
+ * 不依赖 Android Bitmap，可单测。低性能盒子只解码 64px 小图采样。
+ */
+object DominantColorLogic {
+    /** pixels 为 ARGB 数组；无足够彩色像素返回 null（界面用默认底色）。 */
+    fun fromPixels(pixels: IntArray): Int? {
+        if (pixels.isEmpty()) return null
+        val buckets = 12
+        val weight = DoubleArray(buckets)
+        val sumR = DoubleArray(buckets)
+        val sumG = DoubleArray(buckets)
+        val sumB = DoubleArray(buckets)
+        var colorful = 0
+        for (pixel in pixels) {
+            val r = (pixel shr 16) and 0xFF
+            val g = (pixel shr 8) and 0xFF
+            val b = pixel and 0xFF
+            val max = maxOf(r, g, b); val min = minOf(r, g, b)
+            val lightness = (max + min) / 510f
+            if (lightness < 0.08f || lightness > 0.94f) continue
+            val delta = (max - min) / 255f
+            val saturation = if (delta == 0f) 0f
+                else delta / (1f - kotlin.math.abs(2f * lightness - 1f))
+            if (saturation < 0.18f) continue
+            colorful++
+            val hue = hueOf(r, g, b, max, min)
+            val bucket = ((hue / 360f) * buckets).toInt()
+                .coerceIn(0, buckets - 1)
+            val w = saturation.toDouble()
+            weight[bucket] += w
+            sumR[bucket] += r * w; sumG[bucket] += g * w
+            sumB[bucket] += b * w
+        }
+        if (colorful < pixels.size / 50) return null
+        var best = -1; var bestWeight = 0.0
+        for (i in 0 until buckets) {
+            if (weight[i] > bestWeight) { bestWeight = weight[i]; best = i }
+        }
+        if (best < 0 || bestWeight <= 0) return null
+        val r = (sumR[best] / bestWeight).toInt().coerceIn(0, 255)
+        val g = (sumG[best] / bestWeight).toInt().coerceIn(0, 255)
+        val b = (sumB[best] / bestWeight).toInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    private fun hueOf(r: Int, g: Int, b: Int, max: Int, min: Int): Float {
+        if (max == min) return 0f
+        val d = (max - min).toFloat()
+        val h = when (max) {
+            r -> ((g - b) / d + if (g < b) 6f else 0f) * 60f
+            g -> ((b - r) / d + 2f) * 60f
+            else -> ((r - g) / d + 4f) * 60f
+        }
+        return h
+    }
+
+    /**
+     * 氛围色调整：保留色相，把明度压到适合做背景渐变的范围
+     * （暗色主题压暗、亮色主题提亮），饱和度适中不刺眼。
+     */
+    fun ambienceArgb(argb: Int, dark: Boolean): Int {
+        val r = ((argb shr 16) and 0xFF) / 255f
+        val g = ((argb shr 8) and 0xFF) / 255f
+        val b = (argb and 0xFF) / 255f
+        val max = maxOf(r, g, b); val min = minOf(r, g, b)
+        val hue = hueOf((r * 255).toInt(), (g * 255).toInt(),
+            (b * 255).toInt(), (max * 255).toInt(), (min * 255).toInt())
+        val lightness = (max + min) / 2f
+        val saturation = if (max == min) 0f else {
+            val d = max - min
+            if (lightness > 0.5f) d / (2f - max - min) else d / (max + min)
+        }
+        val targetL = if (dark) lightness.coerceIn(0.16f, 0.30f)
+            else lightness.coerceIn(0.78f, 0.88f)
+        val targetS = saturation.coerceIn(0.30f, 0.65f)
+        return hslToArgb(hue, targetS, targetL)
+    }
+
+    private fun hslToArgb(h: Float, s: Float, l: Float): Int {
+        val c = (1f - kotlin.math.abs(2f * l - 1f)) * s
+        val x = c * (1f - kotlin.math.abs((h / 60f) % 2f - 1f))
+        val m = l - c / 2f
+        val (r, g, b) = when {
+            h < 60f -> Triple(c, x, 0f)
+            h < 120f -> Triple(x, c, 0f)
+            h < 180f -> Triple(0f, c, x)
+            h < 240f -> Triple(0f, x, c)
+            h < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        return (0xFF shl 24) or
+            (((r + m) * 255).toInt().coerceIn(0, 255) shl 16) or
+            (((g + m) * 255).toInt().coerceIn(0, 255) shl 8) or
+            ((b + m) * 255).toInt().coerceIn(0, 255)
+    }
+}
+
 object HomeLogic {
     /** 按库最新最多显示几行（库很多时首页不无限拉长，全部库仍可在媒体库页进）。 */
     const val MAX_LIBRARY_ROWS = 6

@@ -1349,7 +1349,10 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
         else -> {
             val source = current.mediaSources.getOrNull(selectedSource)
             val isDv = DolbyVision.isDolbyVision(source)
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            val ambience = rememberAmbienceColor(
+                api.imageUrl(current, "Backdrop", 320))
+            Column(Modifier.fillMaxSize().ambienceBackground(ambience)
+                .verticalScroll(rememberScrollState())) {
                 Box(Modifier.fillMaxWidth()
                         .then(if (isTv) Modifier.height(300.dp)
                             else Modifier.aspectRatio(16f / 9f))
@@ -1794,7 +1797,10 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                 it.seasonId == selectedSeasonId ||
                     (it.seasonId == null && "s${it.parentIndexNumber}" == selectedSeasonId)
             }
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            val ambience = rememberAmbienceColor(
+                api.imageUrl(seriesState, "Backdrop", 320))
+            Column(Modifier.fillMaxSize().ambienceBackground(ambience)
+                .verticalScroll(rememberScrollState())) {
                 Box(Modifier.fillMaxWidth()
                         .then(if (isTv) Modifier.height(300.dp)
                             else Modifier.aspectRatio(16f / 9f))
@@ -3126,6 +3132,26 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 LumeSwitch(checked = posterCompact, onCheckedChange = {
                     posterCompact = it
                     playerSettings.posterCompact = it
+                })
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        StaticCard {
+            var detailAmbience by remember {
+                mutableStateOf(playerSettings.detailAmbience)
+            }
+            Row(Modifier.fillMaxWidth().padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("详情页取色氛围", color = TextMain, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold)
+                    Text("详情页顶部渐变带上背景图的主色调；" +
+                        "低性能设备可关。", color = TextDim, fontSize = 13.sp)
+                }
+                Spacer(Modifier.width(16.dp))
+                LumeSwitch(checked = detailAmbience, onCheckedChange = {
+                    detailAmbience = it
+                    playerSettings.detailAmbience = it
                 })
             }
         }

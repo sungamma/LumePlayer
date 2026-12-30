@@ -18,6 +18,7 @@ import app.lumeplayer.data.HomeLogic
 import app.lumeplayer.data.HomeSection
 import app.lumeplayer.data.HomeSectionConfigLogic
 import app.lumeplayer.data.HistoryLogic
+import app.lumeplayer.data.DominantColorLogic
 import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.SearchHint
 import app.lumeplayer.data.SearchHistoryLogic
@@ -1966,6 +1967,41 @@ class NativeLogicTest {
         assertEquals("本周",
             HistoryLogic.dateLabel("2026-12-25T00:00:00Z", "2026-12-31"))
         assertEquals("更早", HistoryLogic.dateLabel(null, "2026-12-31"))
+    }
+
+    @Test fun dominantColorLogic() {
+        fun argb(r: Int, g: Int, b: Int) =
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        // 大面积蓝色 + 少量红色 + 灰黑白噪点：主导色应偏蓝
+        val pixels = IntArray(1000) { i ->
+            when {
+                i < 600 -> argb(30, 80, 200)
+                i < 700 -> argb(220, 40, 40)
+                i < 800 -> argb(128, 128, 128)
+                i < 900 -> argb(5, 5, 5)
+                else -> argb(250, 250, 250)
+            }
+        }
+        val dominant = DominantColorLogic.fromPixels(pixels)!!
+        val r = (dominant shr 16) and 0xFF
+        val b = dominant and 0xFF
+        assertTrue("主导色应偏蓝 r=$r b=$b", b > r + 50)
+        // 全灰/空图取不到色
+        assertEquals(null, DominantColorLogic.fromPixels(
+            IntArray(100) { argb(120, 120, 120) }))
+        assertEquals(null, DominantColorLogic.fromPixels(IntArray(0)))
+        // 氛围调整：暗色压暗、亮色提亮，色相保留（蓝仍占优）
+        val darkAmb = DominantColorLogic.ambienceArgb(dominant, dark = true)
+        val lightAmb = DominantColorLogic.ambienceArgb(dominant, dark = false)
+        fun lightness(c: Int): Float {
+            val rr = ((c shr 16) and 0xFF) / 255f
+            val gg = ((c shr 8) and 0xFF) / 255f
+            val bb = (c and 0xFF) / 255f
+            return (maxOf(rr, gg, bb) + minOf(rr, gg, bb)) / 2f
+        }
+        assertTrue(lightness(darkAmb) < 0.35f)
+        assertTrue(lightness(lightAmb) > 0.7f)
+        assertTrue((darkAmb and 0xFF) > ((darkAmb shr 16) and 0xFF))
     }
 
     @Test fun configSyncCryptoRoundTrip() {

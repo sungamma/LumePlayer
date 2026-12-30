@@ -85,6 +85,13 @@ class PlayerSettings(context: Context) {
             prefs.edit().putString(KEY_HOME_SECTIONS, value).apply()
         }
 
+    /** 详情页背景图取色氛围（默认开）：详情顶部渐变带海报主色调。 */
+    var detailAmbience: Boolean
+        get() = prefs.getBoolean(KEY_DETAIL_AMBIENCE, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_DETAIL_AMBIENCE, value).apply()
+        }
+
     var gesturesEnabled: Boolean
         get() = prefs.getBoolean(KEY_GESTURES, true)
         set(value) { prefs.edit().putBoolean(KEY_GESTURES, value).apply() }
@@ -288,6 +295,7 @@ class PlayerSettings(context: Context) {
         private const val KEY_HIDE_SPOILERS = "hide_spoilers"
         private const val KEY_POSTER_COMPACT = "poster_compact"
         private const val KEY_HOME_SECTIONS = "home_section_config"
+        private const val KEY_DETAIL_AMBIENCE = "detail_ambience"
         private const val KEY_MANUAL_INTRO = "manual_intro_sec"
         private const val KEY_MANUAL_OUTRO = "manual_outro_sec"
         private const val KEY_SUB_SIZE = "subtitle_size"
