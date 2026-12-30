@@ -819,4 +819,20 @@ class NativeLogicTest {
         assertEquals(null, people[0].roleLabel)
         assertTrue(EmbyApi.Parser.parsePersons(null).isEmpty())
     }
+
+    @Test fun libraryCoverTagsAndTypeLabel() {
+        val libs = EmbyApi.Parser.parseLibraries(
+            """{"Items":[{"Id":"lib1","Name":"电影","CollectionType":"movies","ImageTags":{"Primary":"ptag"},"BackdropImageTags":["btag"]},{"Id":"lib2","Name":"电视剧","CollectionType":"tvshows"}]}""")
+        assertEquals(2, libs.size)
+        assertEquals("ptag", libs[0].primaryImageTag)
+        assertEquals("btag", libs[0].backdropImageTag)
+        assertTrue(libs[0].hasCover)
+        // 服务器没设封面的库：tag 为空，界面走文字占位
+        assertEquals(null, libs[1].primaryImageTag)
+        assertFalse(libs[1].hasCover)
+        assertEquals("电影", HomeLogic.libraryTypeLabel("movies"))
+        assertEquals("电视剧", HomeLogic.libraryTypeLabel("tvshows"))
+        assertEquals(null, HomeLogic.libraryTypeLabel("mixed"))
+        assertEquals(null, HomeLogic.libraryTypeLabel(null))
+    }
 }

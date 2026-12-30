@@ -266,19 +266,15 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.padding(horizontal = 12.dp)) {
                         items(libraries) { lib ->
-                            FocusableCard(onClick = { onLibrary(lib) }) {
-                                Column(Modifier.width(if (isTv) 190.dp else 160.dp).padding(16.dp)) {
-                                    Text(lib.name, color = TextMain, fontSize = 17.sp,
-                                        fontWeight = FontWeight.Bold)
-                                    val sub = listOfNotNull(
-                                        lib.collectionType,
-                                        HomeLogic.unplayedLabel(unplayedCounts[lib.id]),
-                                    ).joinToString(" · ")
-                                    if (sub.isNotBlank()) {
-                                        Text(sub, color = TextDim, fontSize = 12.sp)
-                                    }
-                                }
-                            }
+                            LibraryCard(
+                                name = lib.name,
+                                subLabel = listOfNotNull(
+                                    HomeLogic.libraryTypeLabel(lib.collectionType),
+                                    HomeLogic.unplayedLabel(unplayedCounts[lib.id]),
+                                ).joinToString(" · ").ifBlank { null },
+                                imageUrl = api.libraryImageUrl(lib),
+                                isTv = isTv,
+                            ) { onLibrary(lib) }
                         }
                     }
                 }
@@ -461,11 +457,24 @@ private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
 @Composable
 fun LibrariesScreen(api: EmbyApi, isTv: Boolean, onLibrary: (LibraryView) -> Unit) {
     var libraries by remember { mutableStateOf<List<LibraryView>?>(null) }
+    var unplayedCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     LaunchedEffect(reload) {
         runCatching { libraries = api.libraries() }
             .onFailure { error = friendlyError(it) }
+        // 未看数与首页一致：单库失败只少一个数字，不阻断列表
+        val libs = libraries.orEmpty()
+        if (libs.isNotEmpty()) {
+            unplayedCounts = coroutineScope {
+                libs.map { lib ->
+                    async {
+                        lib.id to runCatching { api.libraryUnplayedCount(lib.id) }
+                            .getOrNull()
+                    }
+                }.map { it.await() }
+            }.mapNotNull { (id, count) -> count?.let { id to it } }.toMap()
+        }
     }
     when {
         error != null -> ErrorBox(error!!) { reload++ }
@@ -477,13 +486,16 @@ fun LibrariesScreen(api: EmbyApi, isTv: Boolean, onLibrary: (LibraryView) -> Uni
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(libraries!!) { lib ->
-                    FocusableCard(onClick = { onLibrary(lib) }) {
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                            Text(lib.name, color = TextMain, fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold)
-                            Text(lib.collectionType ?: "", color = TextDim, fontSize = 12.sp)
-                        }
-                    }
+                    LibraryCard(
+                        name = lib.name,
+                        subLabel = listOfNotNull(
+                            HomeLogic.libraryTypeLabel(lib.collectionType),
+                            HomeLogic.unplayedLabel(unplayedCounts[lib.id]),
+                        ).joinToString(" · ").ifBlank { null },
+                        imageUrl = api.libraryImageUrl(lib),
+                        isTv = isTv,
+                        fillWidth = true,
+                    ) { onLibrary(lib) }
                 }
             }
         }

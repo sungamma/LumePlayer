@@ -107,7 +107,18 @@ data class Person(
         }
 }
 
-data class LibraryView(val id: String, val name: String, val collectionType: String? = null)
+/** 媒体库入口：封面图 tag 来自 Views 接口的 ImageTags/BackdropImageTags，
+ *  服务器没给该库设封面时为 null，界面回退文字占位。 */
+data class LibraryView(
+    val id: String,
+    val name: String,
+    val collectionType: String? = null,
+    val primaryImageTag: String? = null,
+    val backdropImageTag: String? = null,
+) {
+    /** 有服务器封面图才拼图片地址；没图不发注定 404 的请求。 */
+    val hasCover: Boolean get() = primaryImageTag != null || backdropImageTag != null
+}
 
 data class ServerSession(
     val serverUrl: String,
@@ -451,6 +462,21 @@ object HomeLogic {
 
     /** 某媒体库最新板块的 key（焦点恢复键形如 "library:<库id>:<条目id>"）。 */
     fun librarySectionKey(libraryId: String): String = "library:$libraryId"
+
+    /** 媒体库类型中文名（CollectionType 原始值如 movies 不直接上屏）。 */
+    fun libraryTypeLabel(collectionType: String?): String? =
+        when (collectionType?.lowercase()) {
+            "movies" -> "电影"
+            "tvshows" -> "电视剧"
+            "music" -> "音乐"
+            "photos" -> "照片"
+            "books" -> "书籍"
+            "homevideos" -> "家庭视频"
+            "boxsets" -> "合集"
+            "playlists" -> "播放列表"
+            "mixed", "" , null -> null
+            else -> collectionType
+        }
 
     /** 未看数文案：拿不到（null）或为 0 时不显示，不硬凑。 */
     fun unplayedLabel(count: Int?): String? =

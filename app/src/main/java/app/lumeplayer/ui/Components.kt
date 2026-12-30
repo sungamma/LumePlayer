@@ -159,3 +159,42 @@ fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
         if (sub.isNotBlank()) Text(sub, color = TextDim, fontSize = 11.sp)
     }
 }
+
+/**
+ * 媒体库入口卡：服务器封面图（16:9）+ 底部名称/类型/未看数叠字；
+ * 服务器没给该库设封面时显示首字占位，不再是纯文字卡。
+ * 整卡可聚焦，TV 遥控器可达；fillWidth 时撑满网格格子。
+ */
+@Composable
+fun LibraryCard(name: String, subLabel: String?, imageUrl: String?,
+                isTv: Boolean, fillWidth: Boolean = false, onClick: () -> Unit) {
+    Box(
+        (if (fillWidth) Modifier.fillMaxWidth()
+         else Modifier.width(if (isTv) 230.dp else 180.dp))
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(12.dp)).background(Surface2)
+            .focusableClickable(onClick)
+    ) {
+        // 占位首字垫底：无封面或封面加载失败时都不至于一片空白
+        Text(name.take(1), color = TextDim, fontSize = 34.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.align(Alignment.Center))
+        if (imageUrl != null) {
+            SafeAsyncImage(imageUrl, name, Modifier.matchParentSize())
+        }
+        Column(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text(name, color = Color.White, fontSize = 16.sp,
+                fontWeight = FontWeight.Bold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            if (!subLabel.isNullOrBlank()) {
+                Text(subLabel, color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 12.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}

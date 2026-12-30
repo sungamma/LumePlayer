@@ -349,6 +349,22 @@ class EmbyApi(private val session: ServerSession?) {
         else -> imageUrl(item, "Primary", maxWidth)
     }
 
+    /**
+     * 媒体库封面图地址（服务器上给该库设的图）：优先横版 Backdrop，
+     * 其次 Primary；两个 tag 都没有返回 null，界面显示文字占位，
+     * 不发注定 404 的请求。鉴权方式与海报一致（不带 token、带 tag）。
+     */
+    fun libraryImageUrl(library: LibraryView, maxWidth: Int = 640): String? {
+        val s = session ?: return null
+        val (type, tag) = when {
+            library.backdropImageTag != null -> "Backdrop" to library.backdropImageTag
+            library.primaryImageTag != null -> "Primary" to library.primaryImageTag
+            else -> return null
+        }
+        return "${s.serverUrl}/Items/${library.id}/Images/$type" +
+            "?maxWidth=$maxWidth&quality=90&tag=$tag"
+    }
+
     /** 演职员头像地址；无头像 tag 时也给地址，服务器无图则加载失败显示占位。 */
     fun personImageUrl(person: Person, maxWidth: Int = 240): String? {
         val s = session ?: return null
@@ -514,8 +530,16 @@ class EmbyApi(private val session: ServerSession?) {
             return (0 until array.length()).mapNotNull { i ->
                 val obj = array.optJSONObject(i) ?: return@mapNotNull null
                 runCatching {
-                    LibraryView(obj.optString("Id"), obj.optString("Name"),
-                        obj.optString("CollectionType").ifBlank { null })
+                    LibraryView(
+                        id = obj.optString("Id"),
+                        name = obj.optString("Name"),
+                        collectionType = obj.optString("CollectionType")
+                            .ifBlank { null },
+                        primaryImageTag = obj.optJSONObject("ImageTags")
+                            ?.optString("Primary")?.ifBlank { null },
+                        backdropImageTag = obj.optJSONArray("BackdropImageTags")
+                            ?.optString(0)?.ifBlank { null },
+                    )
                 }.getOrNull()?.takeIf { it.id.isNotBlank() }
             }
         }
