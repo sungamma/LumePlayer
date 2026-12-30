@@ -139,6 +139,8 @@ fun LumePlayerApp() {
                         is Screen.Detail -> DetailScreen(api, screen.itemId, isTv,
                             onPlay = { item, source -> navigate(Screen.Player(item, source)) },
                             onCast = { item, source -> navigate(Screen.Cast(item, source)) },
+                            // 相似推荐点进详情：压栈新详情，返回回到当前详情
+                            onItem = { item -> navigate(Screen.Detail(item.id)) },
                             onBack = ::goBack)
                         is Screen.Player -> PlayerScreen(api, screen.item, screen.source, isTv,
                             onBack = ::goBack)

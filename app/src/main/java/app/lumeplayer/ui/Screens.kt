@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lumeplayer.data.DetailLogic
 import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.LibraryFilter
@@ -61,6 +62,7 @@ import app.lumeplayer.data.LibrarySort
 import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
+import app.lumeplayer.data.Person
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.ServerSession
@@ -246,6 +248,7 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
 private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
                       restoreItemId: String? = null,
                       onFocusRestored: () -> Unit = {},
+                      contentPaddingDp: Int = 12,
                       onItem: (MediaItem) -> Unit) {
     // 从详情返回时焦点回到原海报：先滚到它（懒列表没滚到就不组合），
     // 再请求焦点；条目已不在列表时不恢复，焦点交给系统默认落点
@@ -263,7 +266,7 @@ private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
         }
     }
     LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.padding(horizontal = 12.dp)) {
+        modifier = Modifier.padding(horizontal = contentPaddingDp.dp)) {
         items(items) { item ->
             PosterCard(item, api.imageUrl(item), isTv,
                 requester = if (item.id == targetId) restoreFocus else null,
@@ -506,21 +509,28 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
 fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                  onPlay: (MediaItem, MediaSource?) -> Unit,
                  onCast: (MediaItem, MediaSource?) -> Unit,
+                 onItem: (MediaItem) -> Unit,
                  onBack: () -> Unit) {
-    var item by remember { mutableStateOf<MediaItem?>(null) }
+    var item by remember(itemId) { mutableStateOf<MediaItem?>(null) }
+    var similar by remember(itemId) { mutableStateOf<List<MediaItem>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
-    var selectedSource by remember { mutableStateOf(0) }
+    var selectedSource by remember(itemId) { mutableStateOf(0) }
     var reload by remember { mutableStateOf(0) }
     LaunchedEffect(itemId, reload) {
         error = null
         runCatching { item = api.itemDetail(itemId) }
             .onFailure { error = friendlyError(it) }
     }
+    // 相似推荐单独加载：失败只是不显示该行，不阻断详情
+    LaunchedEffect(itemId) {
+        similar = runCatching { api.similarItems(itemId) }.getOrDefault(emptyList())
+    }
     val current = item
     when {
         error != null -> ErrorBox(error!!) { reload++ }
         current == null -> LoadingBox()
-        current.isSeries -> SeriesDetailScreen(api, current, isTv, onPlay, onCast, onBack)
+        current.isSeries -> SeriesDetailScreen(api, current, similar, isTv,
+            onPlay, onCast, onItem, onBack)
         else -> {
             val source = current.mediaSources.getOrNull(selectedSource)
             val isDv = DolbyVision.isDolbyVision(source)
@@ -541,64 +551,64 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                         current.productionYear?.toString(),
                         current.communityRating?.let { "★ %.1f".format(it) },
                         Ticks.formatDuration(current.runTimeTicks).ifBlank { null },
+                        current.officialRating,
+                        current.genres.joinToString(" / ").ifBlank { null },
                         if (isDv) "杜比视界" else source?.videoStream?.videoRangeType,
-                        source?.videoStream?.let { v ->
-                            if (v.width != null && v.height != null) "${v.width}×${v.height}" else null
-                        },
                     ).joinToString("  ·  ")
                     if (meta.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
                         Text(meta, color = TextDim, fontSize = 14.sp)
                     }
-                    if (current.mediaSources.size > 1) {
-                        Spacer(Modifier.height(16.dp))
-                        Text("版本", color = TextMain, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            current.mediaSources.forEachIndexed { index, s ->
-                                Chip(s.name ?: "版本 ${index + 1}", index == selectedSource) {
-                                    selectedSource = index
-                                }
-                            }
-                        }
-                    }
                     Spacer(Modifier.height(20.dp))
+                    // 有续播进度时双入口：继续播放 + 从头播放
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Button(onClick = { onPlay(current, source) },
-                            modifier = Modifier.height(52.dp)) {
+                            modifier = Modifier.weight(1f).height(52.dp)) {
                             Text(
-                                if (current.playbackPositionTicks > 0)
+                                if (DetailLogic.hasResume(current))
                                     "▶ 继续播放 ${Ticks.formatDuration(current.playbackPositionTicks)}"
                                 else "▶ 播放",
                                 fontSize = 16.sp)
                         }
-                        Button(onClick = { onCast(current, source) },
-                            modifier = Modifier.height(52.dp)) {
-                            Text("投屏", fontSize = 16.sp)
+                        if (DetailLogic.hasResume(current)) {
+                            Button(
+                                onClick = { onPlay(DetailLogic.restartItem(current), source) },
+                                modifier = Modifier.height(52.dp)) {
+                                Text("↺ 从头播放", fontSize = 16.sp)
+                            }
                         }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    DetailToggleRow(api, current, onItemChanged = { item = it }) {
+                        ActionChip("投屏", selected = false) { onCast(current, source) }
                     }
                     if (isDv) {
                         Spacer(Modifier.height(10.dp))
                         Text("杜比视界片源：将用 DV 内核播放（P7 自动转 P8.1）。投屏时能否点亮取决于接收电视。",
                             color = TextDim, fontSize = 13.sp)
                     }
-                    current.overview?.let {
+                    if (current.mediaSources.isNotEmpty()) {
                         Spacer(Modifier.height(20.dp))
+                        Text(if (current.mediaSources.size > 1) "选择版本" else "资源版本",
+                            color = TextMain, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Spacer(Modifier.height(10.dp))
+                        current.mediaSources.forEachIndexed { index, s ->
+                            VersionCard(s, index,
+                                selected = index == selectedSource,
+                                selectable = current.mediaSources.size > 1) {
+                                selectedSource = index
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    }
+                    current.overview?.let {
+                        Spacer(Modifier.height(10.dp))
                         Text("简介", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                         Spacer(Modifier.height(8.dp))
                         Text(it, color = TextDim, fontSize = 15.sp, lineHeight = 22.sp)
                     }
-                    source?.let { s ->
-                        Spacer(Modifier.height(20.dp))
-                        Text("媒体信息", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                        Spacer(Modifier.height(8.dp))
-                        s.streams.forEach { stream ->
-                            Text(
-                                listOfNotNull(stream.type, stream.displayTitle ?: stream.codec,
-                                    stream.language).joinToString(" · "),
-                                color = TextDim, fontSize = 13.sp)
-                        }
-                    }
+                    PeopleRow(api, current.people, isTv)
+                    SimilarRow(api, similar, isTv, onItem)
                     Spacer(Modifier.height(40.dp))
                 }
             }
@@ -606,12 +616,207 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
     }
 }
 
+/** 详情页大号操作 Chip（收藏/已看/投屏）：TV 可聚焦，选中态高亮。 */
+@Composable
+private fun ActionChip(text: String, selected: Boolean, enabled: Boolean = true,
+                       onClick: () -> Unit) {
+    Box(
+        Modifier.clip(RoundedCornerShape(24.dp))
+            .background(if (selected) Accent else Surface2)
+            .focusableClickable { if (enabled) onClick() }
+            .padding(horizontal = 18.dp, vertical = 12.dp)
+    ) {
+        Text(text, fontSize = 15.sp,
+            color = when {
+                !enabled -> TextDim
+                selected -> Color.White
+                else -> TextMain
+            })
+    }
+}
+
+/**
+ * 收藏/已看切换行：点击立即乐观更新界面，服务器确认后以服务器状态为准，
+ * 失败回滚到点击前状态并给出中文提示。trailing 放投屏等附加按钮。
+ */
+@Composable
+private fun DetailToggleRow(api: EmbyApi, item: MediaItem,
+                            onItemChanged: (MediaItem) -> Unit,
+                            onPlayedChanged: () -> Unit = {},
+                            trailing: @Composable () -> Unit = {}) {
+    var busy by remember(item.id) { mutableStateOf(false) }
+    var actionError by remember(item.id) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun toggleFavorite() {
+        if (busy) return
+        val before = item
+        val target = !item.isFavorite
+        busy = true; actionError = null
+        onItemChanged(DetailLogic.applyFavorite(item, target))
+        scope.launch {
+            runCatching { api.setFavorite(item.id, target) }
+                .onSuccess { confirmed ->
+                    if (confirmed != target) {
+                        onItemChanged(DetailLogic.applyFavorite(before, confirmed))
+                    }
+                }
+                .onFailure {
+                    onItemChanged(before)
+                    actionError = "收藏操作失败，请检查服务器连接后重试"
+                }
+            busy = false
+        }
+    }
+
+    fun togglePlayed() {
+        if (busy) return
+        val before = item
+        val target = !item.played
+        busy = true; actionError = null
+        onItemChanged(DetailLogic.applyPlayed(item, target))
+        scope.launch {
+            runCatching { api.setPlayed(item.id, target) }
+                .onSuccess { confirmed ->
+                    if (confirmed != target) {
+                        onItemChanged(DetailLogic.applyPlayed(before, confirmed))
+                    }
+                    onPlayedChanged()
+                }
+                .onFailure {
+                    onItemChanged(before)
+                    actionError = "已看操作失败，请检查服务器连接后重试"
+                }
+            busy = false
+        }
+    }
+
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ActionChip(DetailLogic.favoriteLabel(item.isFavorite),
+                selected = item.isFavorite, enabled = !busy) { toggleFavorite() }
+            ActionChip(DetailLogic.playedLabel(item.played),
+                selected = item.played, enabled = !busy) { togglePlayed() }
+            trailing()
+        }
+        actionError?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, color = Color(0xFFFF7A7A), fontSize = 13.sp)
+        }
+    }
+}
+
+/** 资源版本卡片：分辨率/动态范围/音频/大小/码率等徽章 + 流明细（选中时展开）。 */
+@Composable
+private fun VersionCard(source: MediaSource, index: Int, selected: Boolean,
+                        selectable: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Accent.copy(alpha = 0.15f) else Surface1)
+            // 单版本不可点：不抢遥控器焦点；多版本可聚焦切换
+            .then(if (selectable) Modifier.focusableClickable(onClick) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(source.name ?: "版本 ${index + 1}", color = TextMain,
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                if (selected && selectable) {
+                    Spacer(Modifier.width(10.dp))
+                    Text("✓ 当前版本", color = Accent, fontSize = 13.sp)
+                }
+            }
+            val badges = DetailLogic.sourceBadges(source)
+            if (badges.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                badges.chunked(3).forEach { rowBadges ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rowBadges.forEach { badge ->
+                            Box(Modifier.clip(RoundedCornerShape(6.dp))
+                                .background(Surface2)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                Text(badge, color = TextMain, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+            if (selected) {
+                source.streams.forEach { stream ->
+                    Text(
+                        listOfNotNull(
+                            when (stream.type) {
+                                "Video" -> "视频"; "Audio" -> "音频"
+                                "Subtitle" -> "字幕"; else -> stream.type
+                            },
+                            stream.displayTitle ?: stream.codec?.uppercase(),
+                            stream.language,
+                            DetailLogic.formatBitrate(stream.bitRate).ifBlank { null },
+                        ).joinToString(" · "),
+                        color = TextDim, fontSize = 13.sp)
+                }
+            }
+        }
+    }
+}
+
+/** 演职员横行：头像/姓名/角色。纯展示不可聚焦（人物页是后续项），不抢遥控器焦点。 */
+@Composable
+private fun PeopleRow(api: EmbyApi, people: List<Person>, isTv: Boolean) {
+    val display = DetailLogic.displayPeople(people)
+    if (display.isEmpty()) return
+    Spacer(Modifier.height(20.dp))
+    Text("演职员", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+    Spacer(Modifier.height(10.dp))
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        items(display) { person ->
+            Column(Modifier.width(if (isTv) 110.dp else 92.dp)) {
+                Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)
+                    .clip(RoundedCornerShape(10.dp)).background(Surface2),
+                    contentAlignment = Alignment.Center) {
+                    val url = api.personImageUrl(person)
+                    if (url != null) {
+                        SafeAsyncImage(url, person.name, Modifier.matchParentSize())
+                    } else {
+                        Text(person.name.take(1), color = TextDim, fontSize = 28.sp)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(person.name, color = TextMain, fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis)
+                person.roleLabel?.let {
+                    Text(it, color = TextDim, fontSize = 11.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+/** 相似推荐横行：海报点进对应详情（可聚焦，遥控器可达）。 */
+@Composable
+private fun SimilarRow(api: EmbyApi, similar: List<MediaItem>, isTv: Boolean,
+                       onItem: (MediaItem) -> Unit) {
+    if (similar.isEmpty()) return
+    Spacer(Modifier.height(20.dp))
+    Text("相似推荐", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+    Spacer(Modifier.height(10.dp))
+    PosterRow(api, similar, isTv, contentPaddingDp = 0) { onItem(it) }
+}
+
 /** 电视剧详情页：季切换 + 集列表 + 继续观看定位到具体集。 */
 @Composable
-private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem, isTv: Boolean,
+private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
+                               similar: List<MediaItem>, isTv: Boolean,
                                onPlay: (MediaItem, MediaSource?) -> Unit,
                                onCast: (MediaItem, MediaSource?) -> Unit,
+                               onItem: (MediaItem) -> Unit,
                                onBack: () -> Unit) {
+    // 收藏/已看状态本地乐观更新，不等整页重拉
+    var seriesState by remember(series.id) { mutableStateOf(series) }
     var seasons by remember { mutableStateOf<List<MediaItem>?>(null) }
     var episodes by remember { mutableStateOf<List<MediaItem>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -665,22 +870,24 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem, isTv: Boolean,
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 Box(Modifier.fillMaxWidth().aspectRatio(if (isTv) 21f / 9f else 16f / 9f)
                     .background(Surface2)) {
-                    api.imageUrl(series, "Backdrop", 1280)?.let {
-                        SafeAsyncImage(it, series.name, Modifier.matchParentSize())
+                    api.imageUrl(seriesState, "Backdrop", 1280)?.let {
+                        SafeAsyncImage(it, seriesState.name, Modifier.matchParentSize())
                     }
                     TextButton(onClick = onBack, modifier = Modifier.padding(8.dp)) {
                         Text("‹ 返回", color = Color.White, fontSize = 16.sp)
                     }
                 }
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    Text(series.name, color = TextMain, fontSize = 26.sp,
+                    Text(seriesState.name, color = TextMain, fontSize = 26.sp,
                         fontWeight = FontWeight.Bold)
                     val meta = listOfNotNull(
-                        series.productionYear?.toString(),
-                        series.communityRating?.let { "★ %.1f".format(it) },
+                        seriesState.productionYear?.toString(),
+                        seriesState.communityRating?.let { "★ %.1f".format(it) },
                         if (seas.isNotEmpty()) "共 ${seas.size} 季" else null,
                         if (eps.isNotEmpty()) "共 ${eps.size} 集" else null,
-                        series.unplayedItemCount?.takeIf { it > 0 }?.let { "未看 $it 集" },
+                        seriesState.unplayedItemCount?.takeIf { it > 0 }?.let { "未看 $it 集" },
+                        seriesState.officialRating,
+                        seriesState.genres.joinToString(" / ").ifBlank { null },
                     ).joinToString("  ·  ")
                     if (meta.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
@@ -688,27 +895,46 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem, isTv: Boolean,
                     }
                     if (continueEp != null) {
                         Spacer(Modifier.height(18.dp))
+                        // 继续观看集有进度时双入口：继续观看 + 从头播放该集
                         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             Button(onClick = { playEpisode(continueEp, cast = false) },
-                                modifier = Modifier.height(52.dp)) {
+                                modifier = Modifier.weight(1f).height(52.dp)) {
                                 val label = episodeLabel(continueEp)
                                 Text(
-                                    if (continueEp.playbackPositionTicks > 0 && !continueEp.played)
+                                    if (DetailLogic.hasResume(continueEp))
                                         "▶ 继续观看 $label ${Ticks.formatDuration(continueEp.playbackPositionTicks)}"
                                     else "▶ 播放 $label",
                                     fontSize = 16.sp)
                             }
-                            Button(onClick = { playEpisode(continueEp, cast = true) },
-                                modifier = Modifier.height(52.dp)) {
-                                Text("投屏", fontSize = 16.sp)
+                            if (DetailLogic.hasResume(continueEp)) {
+                                Button(
+                                    onClick = {
+                                        playEpisode(DetailLogic.restartItem(continueEp),
+                                            cast = false)
+                                    },
+                                    modifier = Modifier.height(52.dp)) {
+                                    Text("↺ 从头播放", fontSize = 16.sp)
+                                }
                             }
                         }
                     }
-                    series.overview?.let {
+                    Spacer(Modifier.height(12.dp))
+                    DetailToggleRow(api, seriesState,
+                        onItemChanged = { seriesState = it },
+                        // 整剧标已看/取消后重拉集列表，集的已看标记同步刷新
+                        onPlayedChanged = { reload++ }) {
+                        if (continueEp != null) {
+                            ActionChip("投屏", selected = false) {
+                                playEpisode(continueEp, cast = true)
+                            }
+                        }
+                    }
+                    seriesState.overview?.let {
                         Spacer(Modifier.height(18.dp))
                         Text(it, color = TextDim, fontSize = 15.sp, lineHeight = 22.sp,
                             maxLines = 4, overflow = TextOverflow.Ellipsis)
                     }
+                    PeopleRow(api, seriesState.people, isTv)
                     Spacer(Modifier.height(22.dp))
                     Text("选集", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     Spacer(Modifier.height(10.dp))
@@ -728,6 +954,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem, isTv: Boolean,
                         EpisodeRow(api, ep, isTv) { playEpisode(ep, cast = false) }
                         Spacer(Modifier.height(10.dp))
                     }
+                    SimilarRow(api, similar, isTv, onItem)
                     Spacer(Modifier.height(32.dp))
                 }
             }
@@ -746,8 +973,11 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem, isTv: Boolean,
                 }
                 Column {
                     ep.mediaSources.forEachIndexed { index, source ->
+                        val badges = DetailLogic.sourceBadges(source)
                         DialogChoiceRow(
-                            source.name ?: "版本 ${index + 1}",
+                            listOfNotNull(source.name ?: "版本 ${index + 1}",
+                                badges.joinToString(" · ").ifBlank { null })
+                                .joinToString("  "),
                             selected = false,
                             requester = if (index == 0) firstVersionFocus else null,
                         ) {
