@@ -531,6 +531,86 @@ object QuickMenuLogic {
         if (played) "取消已看" else "标记已看"
 }
 
+/**
+ * 首页板块可配置显隐/排序纯逻辑（参照 Infuse Up Next List 设置思路）：
+ * 板块键固定集合，library 代表全部「某库最新添加」行整组，
+ * latest 是无库行时的回退行、与 library 同组显隐排序。
+ * 存储格式 "key:1,key:0,..."（顺序即展示顺序，1=显示 0=隐藏）；
+ * 解析容错：未知键丢弃、缺失键按默认顺序补到末尾并显示，
+ * 旧版本/同步过来的配置不会让首页板块消失。
+ */
+object HomeSectionConfigLogic {
+    val DEFAULT_KEYS = listOf(
+        "featured", "libraries", "resume", "nextup",
+        "favorites", "random", "library")
+    val LABELS = mapOf(
+        "featured" to "精选推荐",
+        "libraries" to "媒体库",
+        "resume" to "继续观看",
+        "nextup" to "接下来",
+        "favorites" to "我的收藏",
+        "random" to "随机推荐",
+        "library" to "各库最新添加",
+    )
+
+    /** 解析为 (key, visible) 有序列表，始终包含全部默认键。 */
+    fun parse(raw: String?): List<Pair<String, Boolean>> {
+        val seen = mutableSetOf<String>()
+        val result = mutableListOf<Pair<String, Boolean>>()
+        raw?.split(",")?.forEach { part ->
+            val kv = part.trim().split(":")
+            val key = kv.firstOrNull()?.trim().orEmpty()
+            if (key in DEFAULT_KEYS && seen.add(key)) {
+                result += key to (kv.getOrNull(1)?.trim() != "0")
+            }
+        }
+        DEFAULT_KEYS.forEach { key ->
+            if (seen.add(key)) result += key to true
+        }
+        return result
+    }
+
+    fun encode(config: List<Pair<String, Boolean>>): String =
+        parse(config.joinToString(",") { (k, v) -> "$k:${if (v) 1 else 0}" })
+            .joinToString(",") { (k, v) -> "$k:${if (v) 1 else 0}" }
+
+    fun toggle(config: List<Pair<String, Boolean>>,
+               key: String): List<Pair<String, Boolean>> =
+        config.map { if (it.first == key) it.first to !it.second else it }
+
+    /** 上移/下移一位（delta -1/+1），越界原样返回。 */
+    fun move(config: List<Pair<String, Boolean>>, key: String,
+             delta: Int): List<Pair<String, Boolean>> {
+        val index = config.indexOfFirst { it.first == key }
+        val target = index + delta
+        if (index < 0 || target !in config.indices) return config
+        val mutable = config.toMutableList()
+        val item = mutable.removeAt(index)
+        mutable.add(target, item)
+        return mutable
+    }
+
+    fun isVisible(config: List<Pair<String, Boolean>>, key: String): Boolean =
+        config.firstOrNull { it.first == key }?.second ?: true
+
+    /** 板块 key 归组：library:xxx 与 latest 都归 library 组。 */
+    fun groupKey(sectionKey: String): String = when {
+        sectionKey.startsWith("library:") -> "library"
+        sectionKey == "latest" -> "library"
+        else -> sectionKey
+    }
+
+    /** 按配置顺序+显隐排列板块；同组多行保持原相对顺序。 */
+    fun orderSections(sections: List<HomeSection>,
+                      config: List<Pair<String, Boolean>>): List<HomeSection> {
+        val order = config.filter { it.second }
+            .mapIndexed { index, pair -> pair.first to index }.toMap()
+        return sections
+            .filter { groupKey(it.key) in order }
+            .sortedBy { order[groupKey(it.key)] ?: Int.MAX_VALUE }
+    }
+}
+
 object HomeLogic {
     /** 按库最新最多显示几行（库很多时首页不无限拉长，全部库仍可在媒体库页进）。 */
     const val MAX_LIBRARY_ROWS = 6

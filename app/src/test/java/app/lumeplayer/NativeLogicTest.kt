@@ -16,6 +16,7 @@ import app.lumeplayer.data.LibraryPaging
 import app.lumeplayer.data.LibraryQuery
 import app.lumeplayer.data.HomeLogic
 import app.lumeplayer.data.HomeSection
+import app.lumeplayer.data.HomeSectionConfigLogic
 import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.SearchHint
 import app.lumeplayer.data.SearchHistoryLogic
@@ -1888,6 +1889,44 @@ class NativeLogicTest {
         assertEquals("取消收藏", QuickMenuLogic.favoriteActionLabel(true))
         assertEquals("标记已看", QuickMenuLogic.playedActionLabel(false))
         assertEquals("取消已看", QuickMenuLogic.playedActionLabel(true))
+    }
+
+    @Test fun homeSectionConfigLogic() {
+        // 默认：全部显示、默认顺序
+        val def = HomeSectionConfigLogic.parse(null)
+        assertEquals(HomeSectionConfigLogic.DEFAULT_KEYS,
+            def.map { it.first })
+        assertTrue(def.all { it.second })
+        // 解析容错：未知键丢弃、缺失补末尾、0=隐藏
+        val parsed = HomeSectionConfigLogic.parse(
+            "resume:0,unknown:1,featured:1")
+        assertEquals("resume", parsed[0].first)
+        assertFalse(parsed[0].second)
+        assertEquals("featured", parsed[1].first)
+        assertEquals(HomeSectionConfigLogic.DEFAULT_KEYS.size, parsed.size)
+        // 编码往返
+        assertEquals(parsed, HomeSectionConfigLogic.parse(
+            HomeSectionConfigLogic.encode(parsed)))
+        // 显隐切换与移动（含越界不动）
+        val toggled = HomeSectionConfigLogic.toggle(def, "random")
+        assertFalse(HomeSectionConfigLogic.isVisible(toggled, "random"))
+        assertTrue(HomeSectionConfigLogic.isVisible(toggled, "resume"))
+        val moved = HomeSectionConfigLogic.move(def, "resume", -1)
+        assertEquals("resume", moved[1].first)
+        assertEquals(def, HomeSectionConfigLogic.move(def, "featured", -1))
+        assertEquals(def, HomeSectionConfigLogic.move(def, "library", 1))
+        // 板块归组与排序：library 行与 latest 同组，隐藏组不出现
+        assertEquals("library",
+            HomeSectionConfigLogic.groupKey("library:abc"))
+        assertEquals("library", HomeSectionConfigLogic.groupKey("latest"))
+        fun section(key: String) = HomeSection(key, key, emptyList())
+        val sections = listOf(section("resume"), section("library:a"),
+            section("favorites"), section("library:b"))
+        val config = HomeSectionConfigLogic.parse(
+            "favorites:1,library:1,resume:0")
+        assertEquals(listOf("favorites", "library:a", "library:b"),
+            HomeSectionConfigLogic.orderSections(sections, config)
+                .map { it.key })
     }
 
     @Test fun configSyncCryptoRoundTrip() {

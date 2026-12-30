@@ -78,6 +78,13 @@ class PlayerSettings(context: Context) {
         get() = prefs.getBoolean(KEY_POSTER_COMPACT, false)
         set(value) { prefs.edit().putBoolean(KEY_POSTER_COMPACT, value).apply() }
 
+    /** 首页板块显隐/排序配置（HomeSectionConfigLogic 编码，随配置同步）。 */
+    var homeSectionConfig: String
+        get() = prefs.getString(KEY_HOME_SECTIONS, "") ?: ""
+        set(value) {
+            prefs.edit().putString(KEY_HOME_SECTIONS, value).apply()
+        }
+
     var gesturesEnabled: Boolean
         get() = prefs.getBoolean(KEY_GESTURES, true)
         set(value) { prefs.edit().putBoolean(KEY_GESTURES, value).apply() }
@@ -280,6 +287,7 @@ class PlayerSettings(context: Context) {
         private const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
         private const val KEY_HIDE_SPOILERS = "hide_spoilers"
         private const val KEY_POSTER_COMPACT = "poster_compact"
+        private const val KEY_HOME_SECTIONS = "home_section_config"
         private const val KEY_MANUAL_INTRO = "manual_intro_sec"
         private const val KEY_MANUAL_OUTRO = "manual_outro_sec"
         private const val KEY_SUB_SIZE = "subtitle_size"

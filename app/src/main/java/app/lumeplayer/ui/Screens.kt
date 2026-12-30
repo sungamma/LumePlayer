@@ -94,6 +94,7 @@ import app.lumeplayer.data.LibrarySort
 import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.HomeLogic
 import app.lumeplayer.data.HomeSection
+import app.lumeplayer.data.HomeSectionConfigLogic
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
@@ -353,6 +354,12 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
     var reload by remember { mutableStateOf(0) }
     // 长按海报快捷菜单当前条目（收藏/已看/下载/详情）
     var menuItem by remember { mutableStateOf<MediaItem?>(null) }
+    // 首页板块显隐/排序（设置「外观与动画」可调，参照 Infuse 板块设置）
+    val homeContext = androidx.compose.ui.platform.LocalContext.current
+    val sectionConfig = remember {
+        HomeSectionConfigLogic.parse(
+            PlayerSettings(homeContext).homeSectionConfig)
+    }
     // hub 变化（切换服务器/聚合开关/增删账号）时整页按新范围重拉
     LaunchedEffect(reload, hub) {
         loading = true
@@ -468,67 +475,77 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                         modifier = Modifier.padding(start = 12.dp, top = 2.dp))
                 }
             }
-            if (featured.isNotEmpty()) {
-                item { SectionTitle("精选推荐") }
-                item {
-                    FeaturedCarousel(hub, featured, isTv,
-                        restoreItemId = PlayerRemoteLogic
-                            .restoreIdForSection(restoreFocusKey, "featured"),
-                        onFocusRestored = onFocusRestored,
-                        onLongItem = { menuItem = it },
-                    ) { onItem("featured", it) }
-                }
-            }
-            if (libraries.isNotEmpty()) {
-                item { SectionTitle("媒体库") }
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(horizontal = 12.dp)) {
-                        items(libraries, key = {
-                            it.serverKey + "|" + it.id
-                        }) { lib ->
-                            LibraryCard(
-                                name = lib.name,
-                                subLabel = listOfNotNull(
-                                    if (hub.isAggregating) lib.serverLabel
-                                    else null,
-                                    HomeLogic.libraryTypeLabel(lib.collectionType),
-                                    HomeLogic.unplayedLabel(
-                                        unplayedCounts[lib.serverKey + "|" + lib.id]),
-                                ).joinToString(" · ").ifBlank { null },
-                                imageUrl = hub.apiFor(lib).libraryImageUrl(lib),
-                                isTv = isTv,
-                            ) { onLibrary(lib) }
+            // 按用户配置的顺序/显隐渲染板块；library 组含各库最新行
+            sectionConfig.filter { it.second }.forEach { (blockKey, _) ->
+                when (blockKey) {
+                    "featured" -> if (featured.isNotEmpty()) {
+                        item(key = "title-featured") { SectionTitle("精选推荐") }
+                        item(key = "row-featured") {
+                            FeaturedCarousel(hub, featured, isTv,
+                                restoreItemId = PlayerRemoteLogic
+                                    .restoreIdForSection(restoreFocusKey, "featured"),
+                                onFocusRestored = onFocusRestored,
+                                onLongItem = { menuItem = it },
+                            ) { onItem("featured", it) }
                         }
                     }
-                }
-            }
-            sections.forEach { section ->
-                item(key = "title-${section.key}") {
-                    SectionTitle(HomeLogic.sectionTitle(section.title,
-                        section.unplayedCount),
-                        onViewAll = if (section.items.size > 4) {
-                            { onSectionAll(section.title, section.items) }
-                        } else null)
-                }
-                item(key = "row-${section.key}") {
-                    val restoreId = PlayerRemoteLogic
-                        .restoreIdForSection(restoreFocusKey, section.key)
-                    if (section.key == "resume" || section.key == "nextup") {
-                        WidePosterRow(hub, section.items, isTv,
-                            restoreItemId = restoreId,
-                            onFocusRestored = onFocusRestored,
-                            onLongItem = { menuItem = it },
-                        ) { item ->
-                            if (section.key == "nextup") onPlayNextUp(item)
-                            else onItem(section.key, item)
+                    "libraries" -> if (libraries.isNotEmpty()) {
+                        item(key = "title-libraries") { SectionTitle("媒体库") }
+                        item(key = "row-libraries") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp)) {
+                                items(libraries, key = {
+                                    it.serverKey + "|" + it.id
+                                }) { lib ->
+                                    LibraryCard(
+                                        name = lib.name,
+                                        subLabel = listOfNotNull(
+                                            if (hub.isAggregating) lib.serverLabel
+                                            else null,
+                                            HomeLogic.libraryTypeLabel(lib.collectionType),
+                                            HomeLogic.unplayedLabel(
+                                                unplayedCounts[lib.serverKey + "|" + lib.id]),
+                                        ).joinToString(" · ").ifBlank { null },
+                                        imageUrl = hub.apiFor(lib).libraryImageUrl(lib),
+                                        isTv = isTv,
+                                    ) { onLibrary(lib) }
+                                }
+                            }
                         }
-                    } else {
-                        PosterRow(hub, section.items, isTv,
-                            restoreItemId = restoreId,
-                            onFocusRestored = onFocusRestored,
-                            onLongItem = { menuItem = it },
-                        ) { onItem(section.key, it) }
+                    }
+                    else -> {
+                        val blockSections = sections.filter {
+                            HomeSectionConfigLogic.groupKey(it.key) == blockKey
+                        }
+                        blockSections.forEach { section ->
+                            item(key = "title-${section.key}") {
+                                SectionTitle(HomeLogic.sectionTitle(section.title,
+                                    section.unplayedCount),
+                                    onViewAll = if (section.items.size > 4) {
+                                        { onSectionAll(section.title, section.items) }
+                                    } else null)
+                            }
+                            item(key = "row-${section.key}") {
+                                val restoreId = PlayerRemoteLogic
+                                    .restoreIdForSection(restoreFocusKey, section.key)
+                                if (section.key == "resume" || section.key == "nextup") {
+                                    WidePosterRow(hub, section.items, isTv,
+                                        restoreItemId = restoreId,
+                                        onFocusRestored = onFocusRestored,
+                                        onLongItem = { menuItem = it },
+                                    ) { item ->
+                                        if (section.key == "nextup") onPlayNextUp(item)
+                                        else onItem(section.key, item)
+                                    }
+                                } else {
+                                    PosterRow(hub, section.items, isTv,
+                                        restoreItemId = restoreId,
+                                        onFocusRestored = onFocusRestored,
+                                        onLongItem = { menuItem = it },
+                                    ) { onItem(section.key, it) }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3108,6 +3125,56 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     posterCompact = it
                     playerSettings.posterCompact = it
                 })
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        StaticCard {
+            // 首页板块显隐/排序（参照 Infuse 板块设置思路）：
+            // 开关控制显隐，↑↓ 调整顺序，改完回首页即生效，随配置同步
+            var sectionConfig by remember {
+                mutableStateOf(HomeSectionConfigLogic.parse(
+                    playerSettings.homeSectionConfig))
+            }
+            fun saveConfig(next: List<Pair<String, Boolean>>) {
+                sectionConfig = next
+                playerSettings.homeSectionConfig =
+                    HomeSectionConfigLogic.encode(next)
+            }
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Text("首页板块", color = TextMain, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Text("开关控制板块显示/隐藏，↑↓ 调整上下顺序；" +
+                    "「各库最新添加」整组一起调。",
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                sectionConfig.forEachIndexed { index, (key, visible) ->
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(vertical = 4.dp)) {
+                        Text(HomeSectionConfigLogic.LABELS[key] ?: key,
+                            color = if (visible) TextMain else TextDim,
+                            fontSize = 15.sp,
+                            modifier = Modifier.weight(1f))
+                        Chip("↑", selected = false) {
+                            saveConfig(HomeSectionConfigLogic.move(
+                                sectionConfig, key, -1))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Chip("↓", selected = false) {
+                            saveConfig(HomeSectionConfigLogic.move(
+                                sectionConfig, key, 1))
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        LumeSwitch(checked = visible, onCheckedChange = {
+                            saveConfig(HomeSectionConfigLogic.toggle(
+                                sectionConfig, key))
+                        })
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Chip("恢复默认顺序", selected = false) {
+                    saveConfig(HomeSectionConfigLogic.parse(null))
+                }
             }
         }
         }
