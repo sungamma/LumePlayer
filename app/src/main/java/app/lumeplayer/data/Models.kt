@@ -277,7 +277,9 @@ data class LibraryQuery(
             "EnableTotalRecordCount" to "true",
             "EnableUserData" to "true",
             "ImageTypeLimit" to "1",
-            "Fields" to "Overview,MediaSources",
+            // 列表卡片不需要 MediaSources（详情页自己拉），带上会让
+            // 大媒体库响应又慢又大，只取 Overview
+            "Fields" to "Overview",
         )
         filter.isPlayed?.let { params["IsPlayed"] = it.toString() }
         if (filter.isFavorite) params["IsFavorite"] = "true"

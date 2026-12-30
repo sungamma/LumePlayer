@@ -85,6 +85,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** 错误只给用户看简短中文提示，原始异常/JSON 不上屏。 */
 internal fun friendlyError(e: Throwable): String = when (e) {
@@ -541,20 +542,29 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
         loadingFirst = true; loadingMore = false
         error = null; loadMoreError = null
         items = emptyList(); total = null; nextStart = 0; lastPageSize = 0
-        runCatching { gridState.scrollToItem(0) }
-        runCatching {
-            api.itemsPage(library.id, LibraryQuery(sort, filter, year), 0)
-        }.onSuccess { page ->
-            if (gen == generation.value) {
-                items = page.items
-                total = page.totalRecordCount
-                nextStart = page.startIndex + page.items.size
-                lastPageSize = page.items.size
+        // 注意：这里不能先 gridState.scrollToItem(0)——首屏时网格还没
+        // 画出来（转圈分支），scrollToItem 会一直等布局永不返回，
+        // 请求根本发不出去，分类页无限转圈（v0.3.0 修复）。回顶部
+        // 放到数据回来、网格画出来之后异步做。
+        val page = runCatching {
+            withTimeoutOrNull(30_000) {
+                api.itemsPage(library.id, LibraryQuery(sort, filter, year), 0)
             }
-        }.onFailure {
-            if (gen == generation.value) error = friendlyError(it)
         }
-        if (gen == generation.value) loadingFirst = false
+        if (gen == generation.value) {
+            page.onSuccess { result ->
+                if (result == null) {
+                    error = "加载超时，请检查服务器连接后重试"
+                } else {
+                    items = result.items
+                    total = result.totalRecordCount
+                    nextStart = result.startIndex + result.items.size
+                    lastPageSize = result.items.size
+                    scope.launch { runCatching { gridState.scrollToItem(0) } }
+                }
+            }.onFailure { error = friendlyError(it) }
+            loadingFirst = false
+        }
     }
 
     fun loadMore() {
