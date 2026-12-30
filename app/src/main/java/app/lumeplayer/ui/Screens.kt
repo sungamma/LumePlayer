@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
@@ -38,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +54,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.EmbyApi
+import app.lumeplayer.data.LibraryFilter
+import app.lumeplayer.data.LibraryPaging
+import app.lumeplayer.data.LibraryQuery
+import app.lumeplayer.data.LibrarySort
 import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
@@ -303,46 +309,193 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                        restoreItemId: String? = null,
                        onFocusRestored: () -> Unit = {},
                        onItem: (MediaItem) -> Unit, onBack: () -> Unit) {
-    var items by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var sort by remember { mutableStateOf(LibrarySort.NameAsc) }
+    var filter by remember { mutableStateOf(LibraryFilter.All) }
+    var year by remember { mutableStateOf<Int?>(null) }
+    var years by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var total by remember { mutableStateOf<Int?>(null) }
+    // 服务器侧已取到的偏移（与去重后的 items.size 分开记，避免重复页死循环）
+    var nextStart by remember { mutableStateOf(0) }
+    var lastPageSize by remember { mutableStateOf(0) }
+    var loadingFirst by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var loadMoreError by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
-    LaunchedEffect(reload) {
-        runCatching { items = api.items(library.id) }
-            .onFailure { error = friendlyError(it) }
-    }
-    // 从详情返回时焦点回到原海报（先滚到它再请求焦点）
+    // 查询代次：切换排序/筛选后，旧请求的结果直接丢弃，不串页
+    val generation = remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
+    val query = LibraryQuery(sort = sort, filter = filter, year = year)
+    val hasMore = total != null &&
+        LibraryPaging.hasMore(nextStart, total!!, lastPageSize)
+
+    // 年份列表单独拉：服务器不支持就不显示年份行
+    LaunchedEffect(library.id) { years = api.libraryYears(library.id) }
+
+    // 首屏/切换排序筛选/年份/重试：重置分页从第一页拉
+    LaunchedEffect(library.id, sort, filter, year, reload) {
+        generation.value += 1
+        val gen = generation.value
+        loadingFirst = true; loadingMore = false
+        error = null; loadMoreError = null
+        items = emptyList(); total = null; nextStart = 0; lastPageSize = 0
+        runCatching { gridState.scrollToItem(0) }
+        runCatching {
+            api.itemsPage(library.id, LibraryQuery(sort, filter, year), 0)
+        }.onSuccess { page ->
+            if (gen == generation.value) {
+                items = page.items
+                total = page.totalRecordCount
+                nextStart = page.startIndex + page.items.size
+                lastPageSize = page.items.size
+            }
+        }.onFailure {
+            if (gen == generation.value) error = friendlyError(it)
+        }
+        if (gen == generation.value) loadingFirst = false
+    }
+
+    fun loadMore() {
+        if (loadingFirst || loadingMore || !hasMore) return
+        val gen = generation.value
+        val start = nextStart
+        loadingMore = true; loadMoreError = null
+        scope.launch {
+            runCatching { api.itemsPage(library.id, query, start) }
+                .onSuccess { page ->
+                    if (gen == generation.value) {
+                        items = LibraryPaging.mergePage(items, page.items)
+                        total = page.totalRecordCount
+                        nextStart = page.startIndex + page.items.size
+                        lastPageSize = page.items.size
+                    }
+                }
+                .onFailure {
+                    if (gen == generation.value) {
+                        loadMoreError = "加载更多失败，点此重试"
+                    }
+                }
+            if (gen == generation.value) loadingMore = false
+        }
+    }
+
+    // 无限滚动：最后一个可见条目进入末尾区间就自动拉下一页
+    LaunchedEffect(gridState, items.size, hasMore, loadingMore, loadingFirst) {
+        snapshotFlow {
+            gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        }.collect { lastVisible ->
+            if (LibraryPaging.shouldLoadMore(
+                    lastVisible, items.size, hasMore, loadingMore || loadingFirst)) {
+                loadMore()
+            }
+        }
+    }
+
+    // 从详情返回时焦点回到原海报：只恢复一次，分页追加/切换筛选不抢焦点
     val restoreFocus = remember { FocusRequester() }
-    val targetId = PlayerRemoteLogic.restoreTargetId(
-        restoreItemId, items?.map { it.id } ?: emptyList())
+    var restoreDone by remember { mutableStateOf(false) }
+    val targetId = if (restoreDone) null else PlayerRemoteLogic.restoreTargetId(
+        restoreItemId, items.map { it.id })
     LaunchedEffect(items, targetId) {
-        val list = items
-        if (list != null && targetId != null) {
-            gridState.scrollToItem(list.indexOfFirst { it.id == targetId })
+        if (targetId != null) {
+            restoreDone = true
+            gridState.scrollToItem(items.indexOfFirst { it.id == targetId })
             delay(50)
             if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
                 onFocusRestored()
             }
         }
     }
+    // 用户主动切换排序/筛选/年份后不再做焦点恢复
+    fun userChangedQuery() { restoreDone = true }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("‹ 返回", color = Accent, fontSize = 16.sp) }
             Text(library.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            total?.let { t ->
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    if (items.size < t) "共 $t 部 · 已加载 ${items.size}" else "共 $t 部",
+                    color = TextDim, fontSize = 13.sp)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        // 排序（Chip 遥控器可聚焦，选中态高亮）
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            item { Text("排序", color = TextDim, fontSize = 13.sp) }
+            items(LibrarySort.values().toList()) { option ->
+                Chip(option.label, option == sort) {
+                    userChangedQuery(); sort = option
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        // 筛选：全部/未看/已看/收藏
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            item { Text("筛选", color = TextDim, fontSize = 13.sp) }
+            items(LibraryFilter.values().toList()) { option ->
+                Chip(option.label, option == filter) {
+                    userChangedQuery(); filter = option
+                }
+            }
+        }
+        if (years.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                item { Text("年份", color = TextDim, fontSize = 13.sp) }
+                item {
+                    Chip("全部年份", year == null) { userChangedQuery(); year = null }
+                }
+                items(years) { y ->
+                    Chip(y.toString(), y == year) { userChangedQuery(); year = y }
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         when {
             error != null -> ErrorBox(error!!) { reload++ }
-            items == null -> LoadingBox()
-            items!!.isEmpty() -> Text("这个媒体库是空的", color = TextDim)
+            loadingFirst -> LoadingBox()
+            items.isEmpty() -> Text(
+                if (filter == LibraryFilter.All && year == null) "这个媒体库是空的"
+                else "没有符合筛选的条目，换个筛选试试",
+                color = TextDim)
             else -> LazyVerticalGrid(GridCells.Adaptive(if (isTv) 170.dp else 104.dp),
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                items(items!!) { item ->
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.weight(1f)) {
+                items(items, key = { it.id }) { item ->
                     PosterCard(item, api.imageUrl(item), isTv, fillWidth = true,
                         requester = if (item.id == targetId) restoreFocus else null,
                     ) { onItem(item) }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                        contentAlignment = Alignment.Center) {
+                        when {
+                            loadingMore -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(color = Accent,
+                                    modifier = Modifier.width(20.dp).height(20.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text("加载中…", color = TextDim, fontSize = 13.sp)
+                            }
+                            loadMoreError != null -> TextButton(onClick = { loadMore() }) {
+                                Text(loadMoreError!!, color = Accent, fontSize = 14.sp)
+                            }
+                            hasMore -> TextButton(onClick = { loadMore() }) {
+                                Text("加载更多（已加载 ${items.size} / ${total ?: items.size}）",
+                                    color = Accent, fontSize = 14.sp)
+                            }
+                            else -> Text("已显示全部 ${items.size} 部",
+                                color = TextDim, fontSize = 13.sp)
+                        }
+                    }
                 }
             }
         }
