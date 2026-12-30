@@ -1577,8 +1577,7 @@ DetailIconButton(Icons.Filled.Cast, "投屏", selected = false) {
                     }
                     seriesState.overview?.let {
                         Spacer(Modifier.height(18.dp))
-                        Text(it, color = TextDim, fontSize = 15.sp, lineHeight = 22.sp,
-                            maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        ExpandableOverview(it)
                     }
                     PeopleRow(api, seriesState.people, isTv, onPerson)
                     Spacer(Modifier.height(22.dp))

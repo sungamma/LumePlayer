@@ -151,6 +151,19 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
                 )
             }
             SourceBadge(sourceLabel, Modifier.align(Alignment.TopStart))
+            item.communityRating?.takeIf { it > 0 }?.let { rating ->
+                PosterBadge("★ %.1f".format(rating),
+                    Modifier.align(Alignment.TopEnd).padding(6.dp))
+            }
+            when {
+                item.played -> PosterBadge("✓ 已看",
+                    Modifier.align(Alignment.BottomStart)
+                        .padding(start = 6.dp, bottom = 8.dp))
+                (item.unplayedItemCount ?: 0) > 0 -> PosterBadge(
+                    "未看 ${item.unplayedItemCount} 集",
+                    Modifier.align(Alignment.BottomStart)
+                        .padding(start = 6.dp, bottom = 8.dp))
+            }
         }
         Text(item.displayTitle, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
@@ -254,6 +267,13 @@ fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
                 )
             }
             SourceBadge(sourceLabel, Modifier.align(Alignment.TopStart))
+            val remainMin = ((item.runTimeTicks ?: 0) -
+                item.playbackPositionTicks) / 600_000_000L
+            if (item.progressFraction > 0f && remainMin > 0) {
+                PosterBadge("还剩 $remainMin 分钟",
+                    Modifier.align(Alignment.BottomEnd)
+                        .padding(end = 6.dp, bottom = 8.dp))
+            }
         }
         Text(item.displayTitle, color = TextMain, fontSize = 13.sp,
             fontWeight = FontWeight.Medium, maxLines = 1,
@@ -402,5 +422,32 @@ fun SettingsEditField(label: String, value: String, isTv: Boolean,
                     Text("取消")
                 }
             })
+    }
+}
+
+/** 海报角标（评分/已看/未看集数）：扫一眼不用进详情。 */
+@Composable
+fun PosterBadge(text: String, modifier: Modifier = Modifier) {
+    Box(modifier.clip(RoundedCornerShape(8.dp))
+        .background(Color.Black.copy(alpha = 0.65f))
+        .padding(horizontal = 6.dp, vertical = 2.dp)) {
+        Text(text, color = Color.White, fontSize = 11.sp,
+            fontWeight = FontWeight.Bold)
+    }
+}
+
+/** 简介展开/收起：长简介默认 4 行，点按切换（TV 可聚焦确认）。 */
+@Composable
+fun ExpandableOverview(text: String) {
+    var expanded by remember(text) { mutableStateOf(false) }
+    Column(Modifier.focusableClickable { expanded = !expanded }) {
+        Text(text, color = TextDim, fontSize = 15.sp, lineHeight = 22.sp,
+            maxLines = if (expanded) Int.MAX_VALUE else 4,
+            overflow = TextOverflow.Ellipsis)
+        if (text.length > 120) {
+            Text(if (expanded) "收起" else "展开全文", color = Accent,
+                fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 4.dp))
+        }
     }
 }
