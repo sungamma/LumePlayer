@@ -26,6 +26,18 @@ import app.lumeplayer.data.MediaItem
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.painter.ColorPainter
 
 /**
  * 海报图统一走这里：allowHardware(false) 兜底，窗口即使落到软件渲染
@@ -34,10 +46,71 @@ import androidx.compose.ui.platform.LocalContext
 @Composable
 fun SafeAsyncImage(url: String, contentDescription: String?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val request = androidx.compose.runtime.remember(url) {
-        ImageRequest.Builder(context).data(url).allowHardware(false).build()
+    // 海报淡入受「动画增强」开关控制；关时直接显示保流畅。
+    // 占位/失败都垫 Surface2 色块，不闪白、不塌陷。
+    val enhanced = LocalAnimationEnhanced.current
+    val request = androidx.compose.runtime.remember(url, enhanced) {
+        ImageRequest.Builder(context).data(url).allowHardware(false)
+            .crossfade(if (enhanced) 300 else 0)
+            .build()
     }
-    AsyncImage(request, contentDescription, modifier, contentScale = ContentScale.Crop)
+    AsyncImage(request, contentDescription, modifier,
+        contentScale = ContentScale.Crop,
+        placeholder = ColorPainter(Surface2),
+        error = ColorPainter(Surface2))
+}
+
+/**
+ * 骨架屏占位块：动画增强开时呼吸微光，关时静态灰块。
+ * 整页加载用它代替转圈，版式先占住、海报回来不跳动。
+ */
+@Composable
+fun SkeletonBox(modifier: Modifier = Modifier) {
+    val enhanced = LocalAnimationEnhanced.current
+    val alpha = if (enhanced) {
+        val transition = rememberInfiniteTransition(label = "skeleton")
+        val a by transition.animateFloat(
+            initialValue = 0.45f, targetValue = 0.9f,
+            animationSpec = infiniteRepeatable(
+                tween(700), RepeatMode.Reverse),
+            label = "skeletonAlpha")
+        a
+    } else 0.7f
+    Box(modifier.alpha(alpha)
+        .clip(RoundedCornerShape(16.dp)).background(Surface2))
+}
+
+/** 海报墙骨架：标题条 + 一排海报形状占位，整页加载时显示。 */
+@Composable
+fun PosterWallSkeleton(isTv: Boolean) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        Spacer(Modifier.height(18.dp))
+        SkeletonBox(Modifier.width(140.dp).height(22.dp))
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            repeat(if (isTv) 6 else 3) {
+                Column(Modifier.width(if (isTv) 150.dp else 124.dp)) {
+                    SkeletonBox(Modifier.fillMaxWidth().aspectRatio(2f / 3f))
+                    Spacer(Modifier.height(8.dp))
+                    SkeletonBox(Modifier.fillMaxWidth(0.8f).height(14.dp))
+                    Spacer(Modifier.height(6.dp))
+                    SkeletonBox(Modifier.fillMaxWidth(0.5f).height(11.dp))
+                }
+            }
+        }
+        Spacer(Modifier.height(26.dp))
+        SkeletonBox(Modifier.width(110.dp).height(22.dp))
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            repeat(if (isTv) 4 else 2) {
+                Column(Modifier.width(if (isTv) 300.dp else 240.dp)) {
+                    SkeletonBox(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                    Spacer(Modifier.height(8.dp))
+                    SkeletonBox(Modifier.fillMaxWidth(0.7f).height(14.dp))
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -47,7 +120,7 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
     Column(if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(if (isTv) 150.dp else 124.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(12.dp)).background(Surface2)
+                .clip(RoundedCornerShape(16.dp)).background(Surface2)
                 // requester 只挂在要恢复焦点的那张海报上（从详情返回列表时）
                 .then(if (requester != null) Modifier.focusRequester(requester)
                       else Modifier)
@@ -132,7 +205,7 @@ fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
     Column(Modifier.width(if (isTv) 300.dp else 240.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(12.dp)).background(Surface2)
+                .clip(RoundedCornerShape(16.dp)).background(Surface2)
                 .then(if (requester != null) Modifier.focusRequester(requester)
                       else Modifier)
                 .focusableClickable(onClick)
@@ -176,7 +249,7 @@ fun LibraryCard(name: String, subLabel: String?, imageUrl: String?,
         (if (fillWidth) Modifier.fillMaxWidth()
          else Modifier.width(if (isTv) 230.dp else 180.dp))
             .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(12.dp)).background(Surface2)
+            .clip(RoundedCornerShape(16.dp)).background(Surface2)
             .focusableClickable(onClick)
     ) {
         // 占位首字垫底：无封面或封面加载失败时都不至于一片空白
