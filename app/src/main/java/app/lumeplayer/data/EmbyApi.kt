@@ -440,6 +440,92 @@ class EmbyApi(private val session: ServerSession?) {
         return if (json.has("Played")) json.optBoolean("Played") else played
     }
 
+    // ---- 音乐（Emby/Jellyfin 同路径同参数，逐项核对）----
+    // 浏览走 Items 查询 IncludeItemTypes=MusicAlbum/MusicArtist/Audio/Playlist；
+    // 专辑曲目 ParentId=专辑 id；艺术家专辑 ArtistIds 过滤（两边都认）；
+    // 歌单曲目 /Playlists/{id}/Items；音频直连 /Audio/{id}/stream?Static=true
+    // 原文件不转码（FLAC 等无损直出）；歌词 Jellyfin /Audio/{id}/Lyrics、
+    // Emby /Items/{id}/Lyrics（需歌词插件），两边都试、没有返回空不报错。
+    // Jellyfin 未真机验证（无 Jellyfin 音乐服务器），按官方 API 文档核对。
+
+    /** 某音乐库内一页条目（专辑/艺术家/歌曲/歌单），按名称排序分页。 */
+    suspend fun musicItems(libraryId: String, tab: MusicTab,
+                           startIndex: Int = 0, limit: Int = 200): ItemsPage {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items?ParentId=$libraryId&Recursive=true" +
+            "&IncludeItemTypes=${tab.itemType}&SortBy=SortName&SortOrder=Ascending" +
+            "&StartIndex=$startIndex&Limit=$limit&EnableTotalRecordCount=true" +
+            "&EnableUserData=true&ImageTypeLimit=1" +
+            "&Fields=Overview,Genres,ChildCount")
+        return tagPage(Parser.parseItemsPage(raw, startIndex))
+    }
+
+    /** 专辑曲目（按碟号/曲号排好）；带 MediaSources 看编码/无损标识。 */
+    suspend fun albumTracks(albumId: String): List<MediaItem> {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items?ParentId=$albumId&Recursive=true" +
+            "&IncludeItemTypes=Audio&SortBy=ParentIndexNumber,IndexNumber" +
+            "&SortOrder=Ascending&EnableUserData=true&ImageTypeLimit=1" +
+            "&Fields=Overview,MediaSources")
+        return MusicLogic.sortTracks(tagItems(Parser.parseItems(raw)))
+    }
+
+    /** 艺术家的专辑（ArtistIds 过滤，Emby/Jellyfin 都认）。 */
+    suspend fun artistAlbums(artistId: String): List<MediaItem> {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items?Recursive=true&ArtistIds=$artistId" +
+            "&IncludeItemTypes=MusicAlbum&SortBy=ProductionYear,SortName" +
+            "&SortOrder=Ascending&EnableUserData=true&ImageTypeLimit=1" +
+            "&Fields=Overview,Genres,ChildCount")
+        return tagItems(Parser.parseItems(raw))
+    }
+
+    /** 艺术家的歌曲（热门/全部入口，限量防大艺术家一次拉爆）。 */
+    suspend fun artistTracks(artistId: String, limit: Int = 200): List<MediaItem> {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items?Recursive=true&ArtistIds=$artistId" +
+            "&IncludeItemTypes=Audio&SortBy=SortName&SortOrder=Ascending" +
+            "&Limit=$limit&EnableUserData=true&ImageTypeLimit=1" +
+            "&Fields=Overview,MediaSources")
+        return tagItems(Parser.parseItems(raw))
+    }
+
+    /** 歌单曲目（保歌单内顺序，不重排）。 */
+    suspend fun playlistTracks(playlistId: String): List<MediaItem> {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Playlists/$playlistId/Items?UserId=${s.userId}" +
+            "&EnableUserData=true&ImageTypeLimit=1&Fields=Overview,MediaSources")
+        return tagItems(Parser.parseItems(raw))
+    }
+
+    /** 音频直连地址：原文件不转码，FLAC/APE/WAV 等无损直出。 */
+    fun audioStreamUrl(itemId: String): String {
+        val s = requireSession()
+        val apiKey = if (s.kind == ServerKind.JELLYFIN)
+            "&ApiKey=${s.accessToken}" else ""
+        return "${s.serverUrl}/Audio/$itemId/stream?Static=true" +
+            "&DeviceId=$deviceId&api_key=${s.accessToken}$apiKey"
+    }
+
+    /**
+     * 歌词：Jellyfin 官方 /Audio/{id}/Lyrics 返回 {Lyrics:[{Text,Start}]}；
+     * Emby 歌词插件 /Items/{id}/Lyrics 同形态。两个都试，没有返回空。
+     */
+    suspend fun lyrics(itemId: String): List<LyricLine> {
+        for (path in listOf("/Audio/$itemId/Lyrics", "/Items/$itemId/Lyrics")) {
+            val raw = runCatching { requestRaw("GET", path) }.getOrNull()
+                ?: continue
+            val lines = Parser.parseLyrics(raw)
+            if (lines.isNotEmpty()) return lines
+        }
+        return emptyList()
+    }
+
     fun imageUrl(item: MediaItem, type: String = "Primary", maxWidth: Int = 400): String? {
         val s = session ?: return null
         val tag = when (type) {
@@ -884,6 +970,28 @@ class EmbyApi(private val session: ServerSession?) {
             }
         }
 
+        /**
+         * 歌词响应：{Lyrics:[{Text,Start}]}（Jellyfin/Emby 插件同形态），
+         * 也接受顶层数组；Start 为 ticks，无时间轴时为 0。空行保留占位
+         * 不保留（跳过纯空文本），按 Start 排序。
+         */
+        fun parseLyrics(raw: Any?): List<LyricLine> {
+            val array = when (raw) {
+                is JSONArray -> raw
+                is JSONObject -> raw.optJSONArray("Lyrics")
+                is String -> runCatching {
+                    parseLyrics(org.json.JSONTokener(raw).nextValue())
+                }.getOrDefault(emptyList()).let { return it }
+                else -> null
+            } ?: return emptyList()
+            return (0 until array.length()).mapNotNull { i ->
+                val obj = array.optJSONObject(i) ?: return@mapNotNull null
+                val text = obj.optString("Text")
+                if (text.isBlank()) null
+                else LyricLine(obj.optLong("Start"), text)
+            }.sortedBy { it.startTicks }
+        }
+
         /** 媒体片段响应：{Items:[{Type,StartTicks,EndTicks}]}，也接受顶层数组。 */
         fun parseMediaSegments(raw: Any?): List<MediaSegment> {
             val array = when (raw) {
@@ -965,6 +1073,11 @@ class EmbyApi(private val session: ServerSession?) {
                 .filter { it.name.isNotBlank() },
             officialRating = j.optString("OfficialRating").ifBlank { null },
             chapters = parseChapters(j.optJSONArray("Chapters")),
+            album = j.optString("Album").ifBlank { null },
+            albumId = j.optString("AlbumId").ifBlank { null },
+            artists = parseGenres(j.optJSONArray("Artists")),
+            albumArtist = j.optString("AlbumArtist").ifBlank { null },
+            childCount = j.optInt("ChildCount").takeIf { j.has("ChildCount") },
         )
     }
 

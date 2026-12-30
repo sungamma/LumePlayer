@@ -32,7 +32,23 @@ data class MediaItem(
     val serverKey: String = "",
     /** 离线下载本地文件路径：非空时播放走本地文件，不协商/不上报。 */
     val localPath: String? = null,
+    /** 音乐字段：专辑名/专辑 id（歌曲条目），专辑/艺术家条目为空。 */
+    val album: String? = null,
+    val albumId: String? = null,
+    /** 歌曲艺术家列表与专辑艺术家（Emby/Jellyfin 同字段）。 */
+    val artists: List<String> = emptyList(),
+    val albumArtist: String? = null,
+    /** 子条目数：专辑曲目数/艺术家专辑数/歌单歌曲数（ChildCount）。 */
+    val childCount: Int? = null,
 ) {
+    val isAudio: Boolean get() = type == "Audio"
+    val isMusicAlbum: Boolean get() = type == "MusicAlbum"
+    val isMusicArtist: Boolean get() = type == "MusicArtist"
+    val isPlaylist: Boolean get() = type == "Playlist"
+    /** 艺术家显示名：歌曲优先 Artists，其次 AlbumArtist。 */
+    val artistLabel: String?
+        get() = artists.filter { it.isNotBlank() }.joinToString(" / ")
+            .ifBlank { null } ?: albumArtist?.ifBlank { null }
     val isPlayable: Boolean get() = type in setOf("Movie", "Episode", "Video", "Audio")
     val isSeries: Boolean get() = type == "Series"
     /** 播放进度 0~1：优先服务器 PlayedPercentage，其次位置/时长。 */
