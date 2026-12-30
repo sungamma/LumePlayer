@@ -38,6 +38,23 @@ class PlayerSettings(context: Context) {
         get() = prefs.getBoolean(KEY_GESTURES, true)
         set(value) { prefs.edit().putBoolean(KEY_GESTURES, value).apply() }
 
+    /**
+     * 「动画增强」手动选择：null=从未选过，由 AnimationLogic 按设备
+     * 性能给默认值（低性能设备默认关）；用户在设置里拨过开关后
+     * 以手动选择为准并持久化。
+     */
+    var animationEnhancedChoice: Boolean?
+        get() = if (prefs.contains(KEY_ANIMATION_ENHANCED)) {
+            prefs.getBoolean(KEY_ANIMATION_ENHANCED, true)
+        } else null
+        set(value) {
+            if (value == null) {
+                prefs.edit().remove(KEY_ANIMATION_ENHANCED).apply()
+            } else {
+                prefs.edit().putBoolean(KEY_ANIMATION_ENHANCED, value).apply()
+            }
+        }
+
     /** 记住的倍速档位（原始值，读取方用 PlayerGestureLogic 归一）。 */
     var playbackSpeed: Float
         get() = prefs.getFloat(KEY_SPEED, 1f)
@@ -149,6 +166,7 @@ class PlayerSettings(context: Context) {
         const val PREFS = "player_settings"
         const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
         const val KEY_GESTURES = "gestures_enabled"
+        const val KEY_ANIMATION_ENHANCED = "animation_enhanced"
         const val KEY_ORIENTATION_MODE = "orientation_mode"
         const val KEY_AGGREGATE_SERVERS = "aggregate_servers"
         const val KEY_SPEED = "playback_speed"

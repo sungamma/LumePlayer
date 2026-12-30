@@ -26,6 +26,7 @@ import app.lumeplayer.data.SavedServer
 import app.lumeplayer.data.ServerAccountsLogic
 import app.lumeplayer.data.AggregateLogic
 import app.lumeplayer.player.CastLogic
+import app.lumeplayer.ui.AnimationLogic
 import app.lumeplayer.data.SearchResults
 import app.lumeplayer.data.SearchGroup
 import app.lumeplayer.data.LibrarySort
@@ -1551,5 +1552,23 @@ class NativeLogicTest {
         assertEquals(true, CastLogic.shouldReport(20_000, 5_000, 60_000))
         assertEquals(false, CastLogic.shouldReport(12_000, 5_000, 60_000))
         assertEquals(false, CastLogic.shouldReport(20_000, 5_000, 0))
+    }
+
+    @Test fun animationEnhancedDefaultLogic() {
+        // 低内存盒子（2GB/4核）默认关，保滚动与焦点流畅
+        assertEquals(false, AnimationLogic.defaultEnabled(2048, 4))
+        assertEquals(false, AnimationLogic.defaultEnabled(3072, 8))
+        // 4GB 但只有 4 核也算低性能
+        assertEquals(false, AnimationLogic.defaultEnabled(4096, 4))
+        // 高性能手机默认开
+        assertEquals(true, AnimationLogic.defaultEnabled(12288, 8))
+        assertEquals(true, AnimationLogic.defaultEnabled(6144, 6))
+        // 取不到内存时只看核数
+        assertEquals(false, AnimationLogic.defaultEnabled(0, 4))
+        assertEquals(true, AnimationLogic.defaultEnabled(0, 8))
+        // 手动选择优先于启发式
+        assertEquals(true, AnimationLogic.resolve(true, 2048, 4))
+        assertEquals(false, AnimationLogic.resolve(false, 12288, 8))
+        assertEquals(false, AnimationLogic.resolve(null, 2048, 4))
     }
 }
