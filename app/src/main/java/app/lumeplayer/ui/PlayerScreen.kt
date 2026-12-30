@@ -80,19 +80,34 @@ import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Chapter
 import app.lumeplayer.data.MediaSegment
+import app.lumeplayer.data.ExternalSubtitleLogic
 import app.lumeplayer.data.PlayerSettings
+import app.lumeplayer.data.SubtitleChoice
+import app.lumeplayer.data.SubtitleChoiceLogic
+import app.lumeplayer.data.SubtitleCue
+import app.lumeplayer.data.SubtitleParser
+import app.lumeplayer.data.SubtitleStyle
+import app.lumeplayer.data.SubtitleStyleLogic
 import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.Ticks
 import app.lumeplayer.player.DlnaCast
 import app.lumeplayer.player.DlnaDevice
 import app.lumeplayer.player.EngineKind
+import app.lumeplayer.player.ExternalSubtitle
 import app.lumeplayer.player.EngineSelector
 import app.lumeplayer.player.PlayRequest
 import app.lumeplayer.player.PlaybackLog
 import app.lumeplayer.player.PlaybackReporter
 import app.lumeplayer.player.TrackSelectionLogic
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
+import android.provider.OpenableColumns
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 /**
@@ -161,6 +176,14 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     // 手势提示浮层（seek 目标/亮度/音量/长按倍速），手势结束自动消失
     var gestureHint by remember { mutableStateOf<String?>(null) }
     var trackDialog by remember { mutableStateOf<String?>(null) } // "audio" / "subtitle"
+    // 字幕样式/延迟（双内核共用，播放中改即时生效并记住）
+    var subtitleStyle by remember { mutableStateOf(playerSettings.subtitleStyle) }
+    var subtitleDelayMs by remember {
+        mutableLongStateOf(playerSettings.subtitleDelayMs)
+    }
+    // DV 外挂字幕叠加层 cue（mpv 走原生 sub-add，不用此层）与当前外挂标签
+    var externalCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    var externalLabel by remember { mutableStateOf<String?>(null) }
     // 先按媒体源元数据（宽/高/旋转）预判宽高比与方向，竖屏视频一进来
     // 就竖屏、不先横屏闪一下；引擎报实际尺寸后校正（见 onVideoSize）
     val metadataAspect = remember(currentSource) {
@@ -226,6 +249,109 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         return eps
     }
 
+    /** DV 外挂字幕：下载/读本地文件并解析成 cue 叠加渲染。 */
+    fun loadExternalCues(subtitle: ExternalSubtitle) {
+        scope.launch {
+            val content = if (subtitle.location.startsWith("http")) {
+                api.downloadText(subtitle.location)
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        api.decodeSubtitleBytes(File(subtitle.location).readBytes())
+                    }.getOrNull()
+                }
+            }
+            val cues = content?.let {
+                SubtitleParser.parse(it, subtitle.format)
+            } ?: emptyList()
+            externalCues = cues
+            if (cues.isEmpty()) {
+                gestureHint = "外挂字幕加载失败或格式不支持"
+            }
+            PlaybackLog.log("external cues=${cues.size} ${subtitle.label}")
+        }
+    }
+
+    /** 手动选外挂字幕（服务器/本地共用）：挂载 + 整季/条目记忆。 */
+    fun applyExternalSubtitle(subtitle: ExternalSubtitle,
+                              choice: SubtitleChoice) {
+        externalLabel = subtitle.label
+        if (engine.kind == EngineKind.DV) loadExternalCues(subtitle)
+        else externalCues = emptyList()
+        engine.loadExternalSubtitle(subtitle)
+        val key = if (choice is SubtitleChoice.LocalFile) {
+            SubtitleChoiceLogic.memoryKey(null, null, currentItem.id)
+        } else {
+            SubtitleChoiceLogic.memoryKey(currentItem.seriesId,
+                currentItem.parentIndexNumber, currentItem.id)
+        }
+        playerSettings.setSubtitleChoice(key, choice)
+        gestureHint = "已加载${subtitle.label}"
+    }
+
+    fun saveSubtitleChoice(choice: SubtitleChoice) {
+        externalCues = emptyList()
+        externalLabel = null
+        playerSettings.setSubtitleChoice(
+            SubtitleChoiceLogic.memoryKey(currentItem.seriesId,
+                currentItem.parentIndexNumber, currentItem.id), choice)
+    }
+
+    fun applySubtitleStyle(style: SubtitleStyle) {
+        subtitleStyle = style
+        playerSettings.subtitleStyle = style
+        engine.setSubtitleStyle(style)
+    }
+
+    fun applySubtitleDelay(delayMs: Long) {
+        subtitleDelayMs = SubtitleStyleLogic.clampDelayMs(delayMs)
+        playerSettings.subtitleDelayMs = subtitleDelayMs
+        engine.setSubtitleDelayMs(subtitleDelayMs)
+    }
+
+    // 本地字幕文件选择：复制到缓存目录（mpv/DV 都能读路径），
+    // 电视盒子若无文件选择器则此入口点了没反应，服务器外挂不受影响
+    val localSubtitlePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val name = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.query(uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        }
+                }.getOrNull() ?: "subtitle.srt"
+            }
+            val format = ExternalSubtitleLogic.localFormat(name)
+            if (format == null) {
+                gestureHint = "只支持 srt/ass/vtt 字幕文件"
+                return@launch
+            }
+            val copied = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.cacheDir, "subtitles").apply { mkdirs() }
+                    val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val dest = File(dir, safeName)
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { input.copyTo(it) }
+                    } ?: error("open failed")
+                    dest
+                }.getOrNull()
+            }
+            if (copied == null) {
+                gestureHint = "本地字幕读取失败"
+            } else {
+                applyExternalSubtitle(
+                    ExternalSubtitle(copied.absolutePath, "本地 · $name",
+                        null, format),
+                    SubtitleChoice.LocalFile(copied.absolutePath, name))
+            }
+            trackDialog = null
+        }
+    }
+
     /**
      * 加载一集/一部片并上报开始：先 PlaybackInfo 协商拿服务器
      * PlaySessionId，再直连+上报（对照原版）。generation 防快速切集时
@@ -249,6 +375,44 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     if (negotiation != null) "ok" else "fallback-no-session")
             } else PlaybackLog.log("retry ${target.id}")
             error = null; buffering = true
+            // 整季记住的字幕选择：本地文件按条目、其余按整季（电影按条目）
+            val itemKey = SubtitleChoiceLogic.memoryKey(null, null, target.id)
+            val seasonKey = SubtitleChoiceLogic.memoryKey(
+                target.seriesId, target.parentIndexNumber, target.id)
+            val remembered = playerSettings.subtitleChoice(itemKey)
+                ?.takeIf { it is SubtitleChoice.LocalFile }
+                ?: playerSettings.subtitleChoice(seasonKey)
+            var rememberedExternal: ExternalSubtitle? = null
+            when (remembered) {
+                is SubtitleChoice.ServerExternal -> {
+                    val stream = SubtitleChoiceLogic.matchServerExternal(
+                        targetSource?.subtitleStreams ?: emptyList(),
+                        remembered.language)
+                    val url = stream?.let {
+                        api.externalSubtitleUrl(target.id,
+                            negotiation?.mediaSourceId ?: targetSource?.id, it)
+                    }
+                    if (stream != null && url != null) {
+                        rememberedExternal = ExternalSubtitle(url,
+                            ExternalSubtitleLogic.label(stream), stream.language,
+                            ExternalSubtitleLogic.streamFormat(stream.codec))
+                    }
+                }
+                is SubtitleChoice.LocalFile -> {
+                    if (File(remembered.path).exists()) {
+                        rememberedExternal = ExternalSubtitle(remembered.path,
+                            "本地 · ${remembered.name}", null,
+                            ExternalSubtitleLogic.localFormat(remembered.name))
+                    }
+                }
+                else -> Unit
+            }
+            externalLabel = rememberedExternal?.label
+            if (eng.kind == EngineKind.DV && rememberedExternal != null) {
+                loadExternalCues(rememberedExternal)
+            } else if (eng.kind != EngineKind.DV) {
+                externalCues = emptyList()
+            }
             positionMs = startPositionMs
             durationMs = target.runTimeTicks?.let { Ticks.ticksToMs(it) } ?: 0
             eng.load(PlayRequest(
@@ -256,7 +420,28 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 headers = api.streamHeaders(),
                 title = target.displayTitle,
                 startPositionMs = startPositionMs,
+                externalSubtitle = rememberedExternal,
+                subtitleStyle = subtitleStyle,
+                subtitleDelayMs = subtitleDelayMs,
+                subtitleOff = remembered == SubtitleChoice.Off,
             ))
+            // 整季记忆内嵌轨：轨道就绪后按语言选中（轮询几秒，选到即停）
+            if (remembered is SubtitleChoice.Internal) {
+                scope.launch {
+                    repeat(10) {
+                        delay(500)
+                        if (generation != loadGeneration) return@launch
+                        val track = eng.subtitleTracks().firstOrNull {
+                            remembered.language == null ||
+                                it.language.equals(remembered.language, true)
+                        }
+                        if (track != null) {
+                            if (!track.selected) eng.selectSubtitleTrack(track.id)
+                            return@launch
+                        }
+                    }
+                }
+            }
             if (speed != 1f) eng.setSpeed(speed)
             if (!isRetry) {
                 val r = PlaybackReporter(api, target.id,
@@ -480,7 +665,16 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 PlaybackLog.log("error shown: $msg"); error = msg; buffering = false
             }
         }
-        eng.onSubtitleCues = { cues -> mainHandler.post { subtitleView?.setCues(cues) } }
+        eng.onSubtitleCues = { cues ->
+            // DV 内嵌字幕延迟：正延迟（晚出）延后投递；提前方向受
+            // Media3 cue 到达时机限制无法预知，外挂字幕叠加层双向可调
+            val delay = subtitleDelayMs
+            if (delay > 0) {
+                mainHandler.postDelayed({ subtitleView?.setCues(cues) }, delay)
+            } else {
+                mainHandler.post { subtitleView?.setCues(cues) }
+            }
+        }
     }
     LaunchedEffect(Unit) {
         // 控制栏显示时焦点在按钮区，不抢回根节点
@@ -568,8 +762,29 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             runCatching { retryButtonFocus.requestFocus() }
         }
     }
-    LaunchedEffect(controlsVisible, subtitleView) {
-        subtitleView?.setBottomPaddingFraction(if (controlsVisible) 0.20f else 0.05f)
+    // DV 内嵌字幕样式跟随设置：字号/颜色/背景/位置即时生效
+    LaunchedEffect(controlsVisible, subtitleView, subtitleStyle) {
+        val view = subtitleView ?: return@LaunchedEffect
+        val style = SubtitleStyleLogic.normalize(subtitleStyle)
+        view.setStyle(CaptionStyleCompat(
+            SubtitleStyleLogic.colorValues[style.colorIndex],
+            android.graphics.Color.argb(
+                SubtitleStyleLogic.backgroundAlphas[style.backgroundIndex],
+                0, 0, 0),
+            android.graphics.Color.TRANSPARENT,
+            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+            android.graphics.Color.BLACK,
+            null,
+        ))
+        view.setApplyEmbeddedStyles(false)
+        view.setApplyEmbeddedFontSizes(false)
+        view.setFractionalTextSize(
+            (if (isTv) 0.055f else 0.06f) *
+                SubtitleStyleLogic.sizeScales[style.sizeIndex])
+        val basePadding = SubtitleStyleLogic
+            .bottomPaddingFractions[style.positionIndex]
+        view.setBottomPaddingFraction(
+            if (controlsVisible) maxOf(basePadding, 0.20f) else basePadding)
     }
 
     Box(
@@ -777,6 +992,36 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 modifier = Modifier.fillMaxSize(),
             )
         }
+        // DV 外挂字幕叠加层：按播放位置-延迟取当前 cue，样式跟随设置
+        if (engineKind == EngineKind.DV && externalCues.isNotEmpty()) {
+            val style = SubtitleStyleLogic.normalize(subtitleStyle)
+            val text = SubtitleParser.textAt(
+                externalCues, positionMs - subtitleDelayMs)
+            if (text != null) {
+                val bottomPad = when {
+                    controlsVisible -> 170.dp
+                    style.positionIndex == 2 -> 150.dp
+                    style.positionIndex == 1 -> 90.dp
+                    else -> 36.dp
+                }
+                Box(Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = bottomPad, start = 24.dp, end = 24.dp)) {
+                    Text(text,
+                        color = Color(SubtitleStyleLogic
+                            .colorValues[style.colorIndex]),
+                        fontSize = ((if (isTv) 28 else 20) *
+                            SubtitleStyleLogic.sizeScales[style.sizeIndex]).sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha =
+                                SubtitleStyleLogic.backgroundAlphas[
+                                    style.backgroundIndex] / 255f),
+                                RoundedCornerShape(6.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp))
+                }
+            }
+        }
         if (buffering && error == null) {
             CircularProgressIndicator(color = Accent, modifier = Modifier.align(Alignment.Center))
         }
@@ -971,9 +1216,14 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         // 对话框打开时焦点先落到当前选中条目（遥控器上下移动、确认选择）；
         // requester 只挂一条，避免同一 requester 挂多个焦点节点
         val selectedRowFocus = remember(kind) { FocusRequester() }
-        val offSelected = kind == "subtitle" &&
+        val offSelected = kind == "subtitle" && externalLabel == null &&
             TrackSelectionLogic.subtitleOffSelected(tracks)
         val firstSelectedIndex = tracks.indexOfFirst { it.selected }
+        val serverExternals = if (kind == "subtitle") {
+            (currentSource?.subtitleStreams ?: emptyList()).filter {
+                it.isExternal && ExternalSubtitleLogic.isTextSubtitle(it.codec)
+            }
+        } else emptyList()
         AlertDialog(
             onDismissRequest = { trackDialog = null },
             title = { Text(if (kind == "audio") "选择音轨" else "选择字幕") },
@@ -981,32 +1231,153 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 LaunchedEffect(kind) {
                     runCatching { selectedRowFocus.requestFocus() }
                 }
-                LazyColumn {
+                LazyColumn(Modifier.heightIn(max = 540.dp)) {
                     if (kind == "subtitle") {
                         item {
-                            // 一条字幕都没选中 = 当前关闭字幕，标 ✓
                             DialogChoiceRow(
                                 TrackSelectionLogic.displayLabel("关闭字幕", offSelected),
                                 selected = offSelected,
                                 requester = if (offSelected) selectedRowFocus else null,
                             ) {
-                                engine.selectSubtitleTrack(null); trackDialog = null
+                                engine.selectSubtitleTrack(null)
+                                saveSubtitleChoice(SubtitleChoice.Off)
+                                trackDialog = null
                             }
                         }
                     }
-                    if (tracks.isEmpty()) {
+                    if (tracks.isEmpty() && serverExternals.isEmpty()) {
                         item { Text("暂无可选轨道（播放开始后重试）", color = TextDim) }
                     }
                     itemsIndexed(tracks) { index, track ->
+                        val selected = track.selected && externalLabel == null
                         DialogChoiceRow(
-                            TrackSelectionLogic.displayLabel(track.label, track.selected),
-                            selected = track.selected,
-                            requester = if (!offSelected && index == firstSelectedIndex)
+                            TrackSelectionLogic.displayLabel(track.label, selected),
+                            selected = selected,
+                            requester = if (!offSelected && externalLabel == null &&
+                                index == firstSelectedIndex)
                                 selectedRowFocus else null,
                         ) {
                             if (kind == "audio") engine.selectAudioTrack(track.id)
-                            else engine.selectSubtitleTrack(track.id)
+                            else {
+                                engine.selectSubtitleTrack(track.id)
+                                saveSubtitleChoice(
+                                    SubtitleChoice.Internal(track.language))
+                            }
                             trackDialog = null
+                        }
+                    }
+                    if (kind == "subtitle") {
+                        items(serverExternals) { stream ->
+                            val label = ExternalSubtitleLogic.label(stream)
+                            val selected = externalLabel == label
+                            DialogChoiceRow(
+                                TrackSelectionLogic.displayLabel(label, selected),
+                                selected = selected,
+                            ) {
+                                val url = api.externalSubtitleUrl(
+                                    currentItem.id, currentSource?.id, stream)
+                                if (url == null) {
+                                    gestureHint = "外挂字幕地址不可用"
+                                } else {
+                                    applyExternalSubtitle(
+                                        ExternalSubtitle(url, label,
+                                            stream.language,
+                                            ExternalSubtitleLogic
+                                                .streamFormat(stream.codec)),
+                                        SubtitleChoice.ServerExternal(
+                                            stream.language))
+                                }
+                                trackDialog = null
+                            }
+                        }
+                        item {
+                            DialogChoiceRow("📁 加载本地字幕文件（srt/ass/vtt）",
+                                selected = externalLabel?.startsWith("本地") == true,
+                            ) {
+                                runCatching {
+                                    localSubtitlePicker.launch(arrayOf("*/*"))
+                                }.onFailure {
+                                    gestureHint = "此设备没有文件选择器"
+                                }
+                            }
+                        }
+                        item {
+                            Spacer(Modifier.height(8.dp))
+                            Text("字幕样式与延迟（双内核生效，自动记住）",
+                                color = TextDim, fontSize = 13.sp)
+                        }
+                        item {
+                            DialogChoiceRow(
+                                "字号：${SubtitleStyleLogic.sizeLabels[subtitleStyle.sizeIndex]}（点按切换）",
+                                selected = false,
+                            ) {
+                                applySubtitleStyle(subtitleStyle.copy(sizeIndex =
+                                    SubtitleStyleLogic.nextIndex(
+                                        subtitleStyle.sizeIndex,
+                                        SubtitleStyleLogic.sizeLabels.size)))
+                                controlsInteraction++
+                            }
+                        }
+                        item {
+                            DialogChoiceRow(
+                                "颜色：${SubtitleStyleLogic.colorLabels[subtitleStyle.colorIndex]}（点按切换）",
+                                selected = false,
+                            ) {
+                                applySubtitleStyle(subtitleStyle.copy(colorIndex =
+                                    SubtitleStyleLogic.nextIndex(
+                                        subtitleStyle.colorIndex,
+                                        SubtitleStyleLogic.colorLabels.size)))
+                                controlsInteraction++
+                            }
+                        }
+                        item {
+                            DialogChoiceRow(
+                                "背景：${SubtitleStyleLogic.backgroundLabels[subtitleStyle.backgroundIndex]}（点按切换）",
+                                selected = false,
+                            ) {
+                                applySubtitleStyle(subtitleStyle.copy(
+                                    backgroundIndex = SubtitleStyleLogic.nextIndex(
+                                        subtitleStyle.backgroundIndex,
+                                        SubtitleStyleLogic.backgroundLabels.size)))
+                                controlsInteraction++
+                            }
+                        }
+                        item {
+                            DialogChoiceRow(
+                                "位置：${SubtitleStyleLogic.positionLabels[subtitleStyle.positionIndex]}（点按切换）",
+                                selected = false,
+                            ) {
+                                applySubtitleStyle(subtitleStyle.copy(
+                                    positionIndex = SubtitleStyleLogic.nextIndex(
+                                        subtitleStyle.positionIndex,
+                                        SubtitleStyleLogic.positionLabels.size)))
+                                controlsInteraction++
+                            }
+                        }
+                        item {
+                            DialogChoiceRow(
+                                "延迟：${SubtitleStyleLogic.formatDelay(subtitleDelayMs)}（点按 +0.5 秒）",
+                                selected = false,
+                            ) {
+                                applySubtitleDelay(subtitleDelayMs +
+                                    SubtitleStyleLogic.DELAY_STEP_MS)
+                                controlsInteraction++
+                            }
+                        }
+                        item {
+                            DialogChoiceRow("延迟 -0.5 秒（字幕提前）",
+                                selected = false,
+                            ) {
+                                applySubtitleDelay(subtitleDelayMs -
+                                    SubtitleStyleLogic.DELAY_STEP_MS)
+                                controlsInteraction++
+                            }
+                        }
+                        item {
+                            DialogChoiceRow("延迟归零", selected = false) {
+                                applySubtitleDelay(0)
+                                controlsInteraction++
+                            }
                         }
                     }
                 }

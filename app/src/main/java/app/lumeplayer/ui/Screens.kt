@@ -73,6 +73,7 @@ import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.SkipLogic
+import app.lumeplayer.data.SubtitleStyleLogic
 import app.lumeplayer.data.SearchHistoryStore
 import app.lumeplayer.data.SearchLogic
 import app.lumeplayer.data.SeriesLogic
@@ -1758,6 +1759,10 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
     var skipEnabled by remember { mutableStateOf(playerSettings.skipIntroOutro) }
     var manualIntroSec by remember { mutableStateOf(playerSettings.manualIntroSec) }
     var manualOutroSec by remember { mutableStateOf(playerSettings.manualOutroSec) }
+    var subtitleStyle by remember { mutableStateOf(playerSettings.subtitleStyle) }
+    var subtitleDelayMs by remember {
+        mutableStateOf(playerSettings.subtitleDelayMs)
+    }
     var longPressSpeed by remember {
         mutableStateOf(PlayerGestureLogic.normalizeLongPressSpeed(
             playerSettings.longPressSpeed))
@@ -1884,6 +1889,103 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
                         manualOutroSec = SkipLogic.nextSeconds(manualOutroSec)
                         playerSettings.manualOutroSec = manualOutroSec
                     }) { Text(SkipLogic.formatSeconds(manualOutroSec)) }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        StaticCard {
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Text("字幕", color = TextMain, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Text("播放中点「字幕」可加载服务器外挂字幕或本地 srt/ass/vtt 文件，选择会按整季记住；下面的样式与延迟双内核生效，也可在播放中调整。",
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("字号", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Button(onClick = {
+                        subtitleStyle = subtitleStyle.copy(sizeIndex =
+                            SubtitleStyleLogic.nextIndex(subtitleStyle.sizeIndex,
+                                SubtitleStyleLogic.sizeLabels.size))
+                        playerSettings.subtitleStyle = subtitleStyle
+                    }) { Text(SubtitleStyleLogic.sizeLabels[subtitleStyle.sizeIndex]) }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("颜色", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Button(onClick = {
+                        subtitleStyle = subtitleStyle.copy(colorIndex =
+                            SubtitleStyleLogic.nextIndex(subtitleStyle.colorIndex,
+                                SubtitleStyleLogic.colorLabels.size))
+                        playerSettings.subtitleStyle = subtitleStyle
+                    }) { Text(SubtitleStyleLogic.colorLabels[subtitleStyle.colorIndex]) }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("背景", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Button(onClick = {
+                        subtitleStyle = subtitleStyle.copy(backgroundIndex =
+                            SubtitleStyleLogic.nextIndex(
+                                subtitleStyle.backgroundIndex,
+                                SubtitleStyleLogic.backgroundLabels.size))
+                        playerSettings.subtitleStyle = subtitleStyle
+                    }) {
+                        Text(SubtitleStyleLogic
+                            .backgroundLabels[subtitleStyle.backgroundIndex])
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("位置", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Button(onClick = {
+                        subtitleStyle = subtitleStyle.copy(positionIndex =
+                            SubtitleStyleLogic.nextIndex(
+                                subtitleStyle.positionIndex,
+                                SubtitleStyleLogic.positionLabels.size))
+                        playerSettings.subtitleStyle = subtitleStyle
+                    }) {
+                        Text(SubtitleStyleLogic
+                            .positionLabels[subtitleStyle.positionIndex])
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("字幕延迟", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("正数让字幕晚出，负数提前，每次调整 0.5 秒。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Button(onClick = {
+                        subtitleDelayMs = SubtitleStyleLogic.clampDelayMs(
+                            subtitleDelayMs - SubtitleStyleLogic.DELAY_STEP_MS)
+                        playerSettings.subtitleDelayMs = subtitleDelayMs
+                    }) { Text("-0.5") }
+                    Spacer(Modifier.width(8.dp))
+                    Text(SubtitleStyleLogic.formatDelay(subtitleDelayMs),
+                        color = TextMain, fontSize = 14.sp)
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = {
+                        subtitleDelayMs = SubtitleStyleLogic.clampDelayMs(
+                            subtitleDelayMs + SubtitleStyleLogic.DELAY_STEP_MS)
+                        playerSettings.subtitleDelayMs = subtitleDelayMs
+                    }) { Text("+0.5") }
                 }
             }
         }
