@@ -26,6 +26,7 @@ import app.lumeplayer.data.SavedServer
 import app.lumeplayer.data.ServerAccountsLogic
 import app.lumeplayer.data.AggregateLogic
 import app.lumeplayer.data.SyncCrypto
+import app.lumeplayer.data.SyncEndpointLogic
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.player.CastLogic
 import app.lumeplayer.ui.AnimationLogic
@@ -52,6 +53,7 @@ import app.lumeplayer.ui.PlayerGestureLogic
 import app.lumeplayer.ui.PlayerKeyAction
 import app.lumeplayer.ui.OrientationMode
 import app.lumeplayer.ui.PipLogic
+import app.lumeplayer.player.EndedLogic
 import app.lumeplayer.player.PlaybackTuningLogic
 import app.lumeplayer.ui.PlayerOrientation
 import app.lumeplayer.ui.PlayerOrientationLogic
@@ -1724,6 +1726,93 @@ class NativeLogicTest {
         assertEquals("专辑", item.album)
         assertEquals("歌手", item.artistLabel)
         assertTrue(item.isAudio)
+    }
+
+    @Test fun endedLogicPeakFallbackAndTailTrigger() {
+        // 播完后引擎位置归零、轮询冲掉最后已知位置：靠峰值判定播完，
+        // 不误判提前结束（真机不连播根因之一）
+        val finished = EndedLogic.decide(
+            rawPosMs = 0, lastPosMs = 0, peakPosMs = 2_699_000,
+            rawDurMs = 0, lastDurMs = 2_700_000)
+        assertTrue(finished is EndedLogic.Decision.Finished)
+        // 远未播完就结束（断流）：提前结束，不连播
+        val early = EndedLogic.decide(
+            rawPosMs = 60_000, lastPosMs = 60_000, peakPosMs = 60_000,
+            rawDurMs = 2_700_000, lastDurMs = 2_700_000)
+        assertTrue(early is EndedLogic.Decision.TooEarly)
+        // 时长未知不当提前结束
+        assertTrue(EndedLogic.decide(0, 0, 0, 0, 0)
+            is EndedLogic.Decision.Finished)
+        // 峰值只增不减，归零不冲掉
+        assertEquals(100L, EndedLogic.updatedPeak(100, 0))
+        assertEquals(200L, EndedLogic.updatedPeak(100, 200))
+        // 集尾兜底：EOF 暂停（非用户暂停）进最后窗口要触发——
+        // mpv keep-open 片尾正是这个状态，旧条件要求正在播放而漏触发
+        assertTrue(EndedLogic.shouldTriggerTail(
+            isEpisode = true, hasStartedPlaying = true,
+            positionMs = 2_699_000, durationMs = 2_700_000,
+            userPaused = false, alreadyEnded = false))
+        // 用户手动暂停在片尾不抢播下一集
+        assertFalse(EndedLogic.shouldTriggerTail(
+            isEpisode = true, hasStartedPlaying = true,
+            positionMs = 2_699_000, durationMs = 2_700_000,
+            userPaused = true, alreadyEnded = false))
+        // 未进窗口 / 电影 / 已处理过 / 还没真正开始播都不触发
+        assertFalse(EndedLogic.shouldTriggerTail(true, true,
+            2_600_000, 2_700_000, false, false))
+        assertFalse(EndedLogic.shouldTriggerTail(false, true,
+            2_699_000, 2_700_000, false, false))
+        assertFalse(EndedLogic.shouldTriggerTail(true, true,
+            2_699_000, 2_700_000, false, true))
+        assertFalse(EndedLogic.shouldTriggerTail(true, false,
+            2_699_000, 2_700_000, false, false))
+        assertFalse(EndedLogic.shouldTriggerTail(true, true,
+            0, 0, false, false))
+    }
+
+    @Test fun musicDedupeBlankIdAndLazyKeysUnique() {
+        fun item(id: String, server: String = "s1") = MediaItem(
+            id = id, name = id, type = "MusicArtist", serverKey = server)
+        // 空 id 条目丢弃（点进去拉不到详情/拼不出地址，只会闪退）
+        val deduped = MusicLogic.dedupeItems(listOf(
+            item(""), item("a"), item("a"), item("a", "s2"), item(" ")))
+        assertEquals(listOf("s1|a", "s2|a"),
+            deduped.map { it.serverKey + "|" + it.id })
+        // 重复条目进列表 key 也唯一（下标打头），不同种类不撞
+        val dup = listOf(item("a"), item("a"), item("a"))
+        val keys = dup.mapIndexed { i, it ->
+            MusicLogic.lazyKey("track", i, it) }
+        assertEquals(keys.size, keys.toSet().size)
+        assertTrue(MusicLogic.lazyKey("track", 0, item("a")) !=
+            MusicLogic.lazyKey("card", 0, item("a")))
+        // 专辑行 key：行号+行内身份，换行内容 key 必变
+        val row1 = MusicLogic.albumRowKey(0, listOf(item("a"), item("b")))
+        val row2 = MusicLogic.albumRowKey(0, listOf(item("c"), item("b")))
+        val row3 = MusicLogic.albumRowKey(1, listOf(item("a"), item("b")))
+        assertTrue(row1 != row2 && row1 != row3)
+    }
+
+    @Test fun syncEndpointFallbackLogic() {
+        // 主域名在前、备用在后
+        assertEquals(listOf("https://lumeplayer.870413.xyz",
+            "https://lumeplayer-sync.vercel.app"), SyncEndpointLogic.bases)
+        // 网络层失败回退备用：DNS 未生效/连接不上/超时
+        assertTrue(SyncEndpointLogic.shouldFallback(
+            java.net.UnknownHostException("lumeplayer.870413.xyz")))
+        assertTrue(SyncEndpointLogic.shouldFallback(
+            java.net.ConnectException("refused")))
+        assertTrue(SyncEndpointLogic.shouldFallback(
+            java.net.SocketTimeoutException("timeout")))
+        // 被包装在 cause 链里也认
+        assertTrue(SyncEndpointLogic.shouldFallback(
+            RuntimeException("wrap",
+                java.io.IOException("io",
+                    java.net.UnknownHostException("dns")))))
+        // 其它异常不回退（HTTP 错误码不抛异常、天然不回退）
+        assertFalse(SyncEndpointLogic.shouldFallback(
+            IllegalStateException("编程错误")))
+        assertFalse(SyncEndpointLogic.shouldFallback(
+            java.io.IOException("其它 IO 错误")))
     }
 
     @Test fun configSyncCryptoRoundTrip() {
