@@ -15,6 +15,7 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import com.brouken.player.dovi.DoviConvertingExtractorsFactory
 import com.brouken.player.dovi.DoviDeviceSupport
 import com.brouken.player.dovi.DoviRenderersFactory
+import com.brouken.player.dovi.DoviSampleConverter
 
 /**
  * DV 内核：Media3/ExoPlayer + DV Player 的杜比视界 P7→8.1 实时转换
@@ -41,10 +42,10 @@ class DvEngine(private val context: Context) : PlayerEngine {
             .setUserAgent(request.headers["User-Agent"] ?: "LumePlayer")
             .setDefaultRequestProperties(request.headers)
             .setAllowCrossProtocolRedirects(true)
-        val extractorsFactory = if (DoviDeviceSupport.isConversionUseful(context)) {
+        val extractorsFactory = if (DoviDeviceSupport.get().isConversionUseful()) {
             DoviConvertingExtractorsFactory(
                 DefaultExtractorsFactory(),
-                DoviConvertingExtractorsFactory.Mode.PROFILE_8_1,
+                DoviSampleConverter.Mode.PROFILE_8_1,
             )
         } else {
             DefaultExtractorsFactory()
@@ -53,8 +54,9 @@ class DvEngine(private val context: Context) : PlayerEngine {
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
             .build()
         exo.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) =
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
                 onStateChanged?.invoke(isPlaying, exo.playbackState == Player.STATE_BUFFERING)
+            }
             override fun onPlaybackStateChanged(state: Int) {
                 onStateChanged?.invoke(exo.isPlaying, state == Player.STATE_BUFFERING)
                 if (state == Player.STATE_ENDED) onEnded?.invoke()
