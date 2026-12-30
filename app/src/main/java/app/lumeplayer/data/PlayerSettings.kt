@@ -35,12 +35,28 @@ class PlayerSettings(context: Context) {
             prefs.edit().putString(KEY_ORIENTATION_MODE, value).apply()
         }
 
-    /** 主题模式：Dynamic=跟随系统动态取色（深色），Brand=固定品牌蓝
-     *  （深色），Light=浅色。TV/低版本无动态色时回退品牌蓝。 */
+    /** 主题模式：System=跟随系统，Light=亮色，Dark=暗色。
+     *  旧值 Dynamic/Brand 由 ThemeMode.fromStorage 迁移。 */
     var themeMode: String
-        get() = prefs.getString(KEY_THEME_MODE, "Dynamic") ?: "Dynamic"
+        get() = prefs.getString(KEY_THEME_MODE, "System") ?: "System"
         set(value) {
             prefs.edit().putString(KEY_THEME_MODE, value).apply()
+        }
+
+    /** 动态取色开关（Material You，Android 12+ 跟随壁纸色；
+     *  关则用品牌色/自选种子色）。 */
+    var dynamicColor: Boolean
+        get() = prefs.getBoolean(KEY_DYNAMIC_COLOR, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, value).apply()
+        }
+
+    /** 自选种子色 ARGB（0=未自选，跟随壁纸动态色或品牌色）。
+     *  与其它设置一样经配置同步导出/导入。 */
+    var seedColor: Int
+        get() = prefs.getInt(KEY_SEED_COLOR, 0)
+        set(value) {
+            prefs.edit().putInt(KEY_SEED_COLOR, value).apply()
         }
 
     var gesturesEnabled: Boolean
@@ -235,6 +251,8 @@ class PlayerSettings(context: Context) {
         private const val KEY_GESTURES = "gestures_enabled"
         private const val KEY_ANIMATION_ENHANCED = "animation_enhanced"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+        private const val KEY_SEED_COLOR = "seed_color"
         private const val KEY_ORIENTATION_MODE = "orientation_mode"
         private const val KEY_AGGREGATE_SERVERS = "aggregate_servers"
         private const val KEY_SPEED = "playback_speed"

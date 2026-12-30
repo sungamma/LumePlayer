@@ -80,7 +80,13 @@ fun LumePlayerApp() {
         mutableStateOf(ThemeMode.fromStorage(
             PlayerSettings(themeContext).themeMode))
     }
-    LumePlayerTheme(themeMode) {
+    var dynamicColor by remember {
+        mutableStateOf(PlayerSettings(themeContext).dynamicColor)
+    }
+    var seedColor by remember {
+        mutableStateOf(PlayerSettings(themeContext).seedColor)
+    }
+    LumePlayerTheme(themeMode, dynamicColor, seedColor) {
         val context = LocalContext.current
         val store = remember { SessionStore(context) }
         remember { DownloadManager.init(context) }
@@ -240,7 +246,12 @@ fun LumePlayerApp() {
                                 switchTab(Screen.Home)
                             },
                             onAnimationChange = { animationEnhanced = it },
-                            onThemeChange = { themeMode = it },
+                            onThemeChange = {
+                                val ps = PlayerSettings(themeContext)
+                                themeMode = ThemeMode.fromStorage(ps.themeMode)
+                                dynamicColor = ps.dynamicColor
+                                seedColor = ps.seedColor
+                            },
                             onConfigSynced = {
                                 // 同步下载/合并后刷新账号与聚合模式
                                 applyAccounts(store.loadAccounts())

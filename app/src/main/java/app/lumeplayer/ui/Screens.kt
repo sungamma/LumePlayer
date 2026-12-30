@@ -1,6 +1,7 @@
 package app.lumeplayer.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -2112,7 +2113,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                    onToggleAggregateInclude: (String, Boolean) -> Unit,
                    onLogout: () -> Unit,
                    onAnimationChange: (Boolean) -> Unit = {},
-                   onThemeChange: (ThemeMode) -> Unit = {},
+                   onThemeChange: () -> Unit = {},
                    onConfigSynced: () -> Unit = {}) {
     val session = hub.current?.session
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -2296,26 +2297,150 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 mutableStateOf(ThemeMode.fromStorage(
                     playerSettings.themeMode))
             }
-            Row(Modifier.fillMaxWidth().padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.background(Accent.copy(alpha = 0.15f),
-                        RoundedCornerShape(10.dp)).padding(7.dp)) {
-                    Icon(Icons.Filled.Palette, "主题", tint = Accent,
-                        modifier = Modifier.width(20.dp).height(20.dp))
+            var dynamicColor by remember {
+                mutableStateOf(playerSettings.dynamicColor)
+            }
+            var seedColor by remember {
+                mutableStateOf(playerSettings.seedColor)
+            }
+            var showCustomColor by remember { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.background(Accent.copy(alpha = 0.15f),
+                            RoundedCornerShape(10.dp)).padding(7.dp)) {
+                        Icon(Icons.Filled.Palette, "主题", tint = Accent,
+                            modifier = Modifier.width(20.dp).height(20.dp))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("主题", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("亮色/暗色/跟随系统；TV 盒子默认暗色。" +
+                            "选择会随配置同步。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("主题", color = TextMain, fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold)
-                    Text("动态取色跟随系统壁纸色（Android 12+，TV 回退" +
-                        "品牌蓝）；也可固定品牌蓝或浅色。点右侧切换，立即生效。",
-                        color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeMode.entries.forEach { entry ->
+                        Chip(entry.label, selected = themeMode == entry) {
+                            themeMode = entry
+                            playerSettings.themeMode = entry.name
+                            onThemeChange()
+                        }
+                    }
                 }
-                Spacer(Modifier.width(16.dp))
-                Chip(themeMode.label, selected = true) {
-                    themeMode = themeMode.next()
-                    playerSettings.themeMode = themeMode.name
-                    onThemeChange(themeMode)
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("动态取色", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("Material You 跟随系统壁纸色（Android 12+）；" +
+                            "关则用品牌色或自选颜色。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    LumeSwitch(checked = dynamicColor, onCheckedChange = {
+                        dynamicColor = it
+                        playerSettings.dynamicColor = it
+                        onThemeChange()
+                    })
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("自选颜色（种子色生成整套配色，亮/暗都适用）",
+                    color = TextMain, fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    // 跟随壁纸/品牌（清自选）
+                    Box(Modifier.size(40.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(Surface2)
+                        .then(if (seedColor == 0)
+                            Modifier.border(2.dp, Accent,
+                                androidx.compose.foundation.shape.CircleShape)
+                            else Modifier)
+                        .focusableClickable {
+                            seedColor = 0
+                            playerSettings.seedColor = 0
+                            onThemeChange()
+                        },
+                        contentAlignment = Alignment.Center) {
+                        Text("壁纸", color = TextMain, fontSize = 11.sp)
+                    }
+                    SeedColorLogic.PRESETS.forEach { (name, argb) ->
+                        Box(Modifier.size(40.dp)
+                            .clip(androidx.compose.foundation.shape
+                                .CircleShape)
+                            .background(Color(argb))
+                            .then(if (seedColor == argb)
+                                Modifier.border(3.dp, TextMain,
+                                    androidx.compose.foundation.shape
+                                        .CircleShape)
+                                else Modifier)
+                            .focusableClickable {
+                                seedColor = argb
+                                playerSettings.seedColor = argb
+                                onThemeChange()
+                            },
+                            contentAlignment = Alignment.Center) {
+                            if (seedColor == argb) {
+                                Text("✓", color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Chip("自定义选色…", selected = false) {
+                    showCustomColor = true
+                }
+                if (showCustomColor) {
+                    var hue by remember {
+                        mutableStateOf(
+                            if (seedColor != 0)
+                                SeedColorLogic.hueOf(seedColor) else 210f)
+                    }
+                    AlertDialog(
+                        onDismissRequest = { showCustomColor = false },
+                        title = { Text("自定义种子色") },
+                        text = {
+                            Column(
+                                horizontalAlignment =
+                                    Alignment.CenterHorizontally) {
+                                Box(Modifier.size(72.dp)
+                                    .clip(androidx.compose.foundation.shape
+                                        .CircleShape)
+                                    .background(Color(
+                                        SeedColorLogic.seedFromHue(hue))))
+                                Spacer(Modifier.height(16.dp))
+                                Text("色相 ${hue.toInt()}°",
+                                    color = TextDim, fontSize = 13.sp)
+                                androidx.compose.material3.Slider(
+                                    value = hue,
+                                    onValueChange = { hue = it },
+                                    valueRange = 0f..360f,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                seedColor =
+                                    SeedColorLogic.seedFromHue(hue)
+                                playerSettings.seedColor = seedColor
+                                showCustomColor = false
+                                onThemeChange()
+                            }) { Text("使用这个颜色") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                showCustomColor = false
+                            }) { Text("取消") }
+                        },
+                    )
                 }
             }
         }
@@ -2411,7 +2536,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     Column(Modifier.weight(1f)) {
                         Text("跳过片头片尾", color = TextMain, fontSize = 16.sp,
                             fontWeight = FontWeight.Bold)
-                        Text("片头/片尾时段显示跳过按钮，优先用服务器标记和章节识别；没有标记时用下面的手动秒数（仅电视剧），也可在播放控制栏「记片头/记片尾」按季保存。",
+                        Text("进入片头/片尾时段自动跳过（片尾自动连播下一集），优先用服务器标记和章节识别；没有标记时用下面的手动秒数（仅电视剧），也可在播放页左侧「记片头/记片尾」按季保存。",
                             color = TextDim, fontSize = 13.sp)
                     }
                     Spacer(Modifier.width(16.dp))
@@ -2425,7 +2550,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     Column(Modifier.weight(1f)) {
                         Text("手动片头秒数", color = TextMain, fontSize = 16.sp,
                             fontWeight = FontWeight.Bold)
-                        Text("无标记时，开头这段时间显示「跳过片头」。",
+                        Text("无标记时，开头这段时间自动跳过。",
                             color = TextDim, fontSize = 13.sp)
                     }
                     Spacer(Modifier.width(16.dp))
@@ -2439,7 +2564,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     Column(Modifier.weight(1f)) {
                         Text("手动片尾秒数", color = TextMain, fontSize = 16.sp,
                             fontWeight = FontWeight.Bold)
-                        Text("无标记时，结尾这段时间显示「跳过片尾」。",
+                        Text("无标记时，结尾这段时间自动跳过并连播下一集。",
                             color = TextDim, fontSize = 13.sp)
                     }
                     Spacer(Modifier.width(16.dp))

@@ -41,15 +41,100 @@ import app.lumeplayer.data.PlayerSettings
 // 深色视觉层级，不用毛玻璃：纯色 + 圆角卡片 + 焦点高亮。
 // Material 3 做深：动态配色取系统主色（Android 12+），背景/表面
 // 保持影院深色不被壁纸色带偏；形状与排版走 M3 体系。
-/** 主题模式：动态取色（深色跟随系统壁纸色）/ 品牌蓝（深色固定）/ 浅色。 */
+/** 主题模式：跟随系统 / 亮色 / 暗色（TV 盒子默认暗色）。 */
 enum class ThemeMode(val label: String) {
-    Dynamic("动态取色"), Brand("品牌蓝"), Light("浅色");
-
-    fun next(): ThemeMode = entries[(ordinal + 1) % entries.size]
+    System("跟随系统"), Light("亮色"), Dark("暗色");
 
     companion object {
-        fun fromStorage(raw: String?): ThemeMode =
-            entries.firstOrNull { it.name == raw } ?: Dynamic
+        fun fromStorage(raw: String?): ThemeMode = when (raw) {
+            // 旧版迁移：Dynamic=动态取色深色 -> 跟随系统；Brand -> 暗色
+            "Dynamic" -> System
+            "Brand" -> Dark
+            else -> entries.firstOrNull { it.name == raw } ?: System
+        }
+    }
+}
+
+/**
+ * 种子色生成配色（纯逻辑，可单测）：由种子色色相派生整套
+ * Material 3 风格色板——强调色取种子色并按亮/暗调整明度保对比，
+ * 背景/表面带种子色调的低饱和版本，文字保证可读。
+ * 预设色板与自定义选色都走这里，亮/暗模式都适用。
+ */
+object SeedColorLogic {
+    /** 预设种子色（名称 to ARGB）。 */
+    val PRESETS: List<Pair<String, Int>> = listOf(
+        "品牌蓝" to 0xFF4DA3FF.toInt(),
+        "青柠" to 0xFF7AC74F.toInt(),
+        "薄荷" to 0xFF2EC4B6.toInt(),
+        "紫罗兰" to 0xFF8B5CF6.toInt(),
+        "樱粉" to 0xFFF472B6.toInt(),
+        "珊瑚" to 0xFFFF6B5E.toInt(),
+        "琥珀" to 0xFFF5A623.toInt(),
+        "石墨" to 0xFF8A94A6.toInt(),
+    )
+
+    /** 色板 ARGB 数组：[bg, surface1, surface2, accent, textMain, textDim]，
+     *  纯整数运算可单测（不依赖 Compose Color 类加载）。 */
+    fun paletteArgb(seedArgb: Int, dark: Boolean): IntArray {
+        val (h, sat, _) = rgbToHsl(seedArgb)
+        val accentSat = sat.coerceIn(0.35f, 0.95f)
+        return if (dark) intArrayOf(
+            hsl(h, 0.25f, 0.06f), hsl(h, 0.22f, 0.10f),
+            hsl(h, 0.20f, 0.15f), hsl(h, accentSat, 0.68f),
+            hsl(h, 0.15f, 0.95f), hsl(h, 0.12f, 0.68f),
+        ) else intArrayOf(
+            hsl(h, 0.30f, 0.97f), hsl(h, 0.25f, 1.0f),
+            hsl(h, 0.28f, 0.92f), hsl(h, accentSat, 0.42f),
+            hsl(h, 0.20f, 0.12f), hsl(h, 0.12f, 0.42f),
+        )
+    }
+
+    fun palette(seedArgb: Int, dark: Boolean): LumePalette {
+        val a = paletteArgb(seedArgb, dark)
+        return LumePalette(Color(a[0]), Color(a[1]), Color(a[2]),
+            Color(a[3]), Color(a[4]), Color(a[5]))
+    }
+
+    /** 色相（0..360）生成种子色 ARGB（自定义选色滑杆用）。 */
+    fun seedFromHue(hue: Float): Int =
+        hsl(hue.coerceIn(0f, 360f), 0.75f, 0.55f)
+
+    fun hueOf(argb: Int): Float = rgbToHsl(argb).first
+
+    private fun rgbToHsl(argb: Int): Triple<Float, Float, Float> {
+        val r = ((argb shr 16) and 0xFF) / 255f
+        val g = ((argb shr 8) and 0xFF) / 255f
+        val b = (argb and 0xFF) / 255f
+        val max = maxOf(r, g, b); val min = minOf(r, g, b)
+        val l = (max + min) / 2f
+        if (max == min) return Triple(0f, 0f, l)
+        val d = max - min
+        val sat = if (l > 0.5f) d / (2f - max - min) else d / (max + min)
+        val h = when (max) {
+            r -> ((g - b) / d + if (g < b) 6f else 0f) * 60f
+            g -> ((b - r) / d + 2f) * 60f
+            else -> ((r - g) / d + 4f) * 60f
+        }
+        return Triple(h, sat, l)
+    }
+
+    private fun hsl(h: Float, s: Float, l: Float): Int {
+        val c = (1f - kotlin.math.abs(2f * l - 1f)) * s
+        val x = c * (1f - kotlin.math.abs((h / 60f) % 2f - 1f))
+        val m = l - c / 2f
+        val (r, g, b) = when {
+            h < 60f -> Triple(c, x, 0f)
+            h < 120f -> Triple(x, c, 0f)
+            h < 180f -> Triple(0f, c, x)
+            h < 240f -> Triple(0f, x, c)
+            h < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        return (0xFF shl 24) or
+            (((r + m) * 255).toInt().coerceIn(0, 255) shl 16) or
+            (((g + m) * 255).toInt().coerceIn(0, 255) shl 8) or
+            ((b + m) * 255).toInt().coerceIn(0, 255)
     }
 }
 
@@ -130,48 +215,65 @@ private val LumeTypography = Typography(
 )
 
 @Composable
-fun LumePlayerTheme(mode: ThemeMode = ThemeMode.Dynamic,
+fun LumePlayerTheme(mode: ThemeMode = ThemeMode.System,
+                    dynamicColor: Boolean = true,
+                    seedColor: Int = 0,
                     content: @Composable () -> Unit) {
     val context = LocalContext.current
     val isTv = rememberIsTv()
-    // 动态取色真正生效：系统动态方案的 primary/secondary/tertiary 与
-    // 表面色一并进入全 App 色板（Accent/背景/卡片都跟随壁纸色），
-    // 不再只改 MaterialTheme 里没人读的那份。TV 盒子与 Android 11
-    // 以下无动态色，回退品牌蓝。
-    val dynamicAvailable =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isTv
-    val colorScheme = remember(mode, dynamicAvailable) {
+    // 亮/暗判定：TV 盒子默认暗色（跟随系统也按暗色，电视场景）；
+    // 手机跟随系统深色模式。动态取色：开关开且未自选种子色且
+    // Android 12+ 且非 TV 时跟随壁纸；自选种子色生成整套配色；
+    // 都没有则品牌蓝。色板进全 App 快照状态，界面各处立即变色
+    // （此前动态色只进 MaterialTheme、界面读写死常量，感知不到）。
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val dark = when {
+        isTv -> mode != ThemeMode.Light
+        mode == ThemeMode.Dark -> true
+        mode == ThemeMode.Light -> false
+        else -> systemDark
+    }
+    val dynamicAvailable = dynamicColor && seedColor == 0 && !isTv &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val colorScheme = remember(mode, dynamicColor, seedColor, dark,
+        dynamicAvailable) {
         when {
-            mode == ThemeMode.Light && dynamicAvailable ->
-                dynamicLightColorScheme(context)
-            mode == ThemeMode.Light -> lightColorScheme(
-                primary = BrandPalette.accent)
-            mode == ThemeMode.Dynamic && dynamicAvailable ->
-                dynamicDarkColorScheme(context)
-            else -> darkColorScheme(primary = BrandPalette.accent)
+            dynamicAvailable && dark -> dynamicDarkColorScheme(context)
+            dynamicAvailable -> dynamicLightColorScheme(context)
+            seedColor != 0 -> {
+                val pal = SeedColorLogic.palette(seedColor, dark)
+                if (dark) darkColorScheme(
+                    primary = pal.accent, background = pal.bg,
+                    surface = pal.surface1,
+                    surfaceVariant = pal.surface2,
+                    onBackground = pal.textMain, onSurface = pal.textMain,
+                    onSurfaceVariant = pal.textDim,
+                ) else lightColorScheme(
+                    primary = pal.accent, background = pal.bg,
+                    surface = pal.surface1,
+                    surfaceVariant = pal.surface2,
+                    onBackground = pal.textMain, onSurface = pal.textMain,
+                    onSurfaceVariant = pal.textDim,
+                )
+            }
+            dark -> darkColorScheme(primary = BrandPalette.accent)
+            else -> lightColorScheme(primary = BrandPalette.accent)
         }
     }
-    // 色板与 colorScheme 同步：深色保留影院层级但带动态色调，
-    // 浅色整套换浅底深字。写快照状态触发全 App 重组变色。
     androidx.compose.runtime.SideEffect {
-        ThemePalette.current = when (mode) {
-            ThemeMode.Light -> LumePalette(
-                bg = colorScheme.background,
-                surface1 = colorScheme.surface,
-                surface2 = colorScheme.surfaceVariant,
-                accent = colorScheme.primary,
-                textMain = colorScheme.onBackground,
-                textDim = colorScheme.onSurfaceVariant,
-            )
-            ThemeMode.Dynamic -> if (dynamicAvailable) LumePalette(
+        ThemePalette.current = when {
+            seedColor != 0 -> SeedColorLogic.palette(seedColor, dark)
+            dynamicAvailable -> LumePalette(
                 bg = colorScheme.background,
                 surface1 = colorScheme.surfaceContainerLow,
                 surface2 = colorScheme.surfaceContainerHigh,
                 accent = colorScheme.primary,
                 textMain = colorScheme.onBackground,
                 textDim = colorScheme.onSurfaceVariant,
-            ) else BrandPalette
-            ThemeMode.Brand -> BrandPalette
+            )
+            dark -> BrandPalette
+            else -> SeedColorLogic.palette(0xFF4DA3FF.toInt(),
+                dark = false)
         }
     }
     MaterialTheme(
