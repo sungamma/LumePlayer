@@ -134,7 +134,8 @@ class DvEngine(private val context: Context) : PlayerEngine {
                 val format = group.getTrackFormat(ti)
                 val label = format.label ?: listOfNotNull(format.language, format.codecs)
                     .joinToString(" ").ifBlank { "轨道 ${out.size + 1}" }
-                out += TrackOption("$gi:$ti", label, format.language)
+                out += TrackOption("$gi:$ti", label, format.language,
+                    selected = group.isTrackSelected(ti))
             }
         }
         return out

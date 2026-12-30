@@ -11,6 +11,8 @@ import app.lumeplayer.data.UpdateManager
 import app.lumeplayer.player.EngineKind
 import app.lumeplayer.player.EngineSelector
 import app.lumeplayer.player.SubtitleLogic
+import app.lumeplayer.player.TrackOption
+import app.lumeplayer.player.TrackSelectionLogic
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -181,6 +183,18 @@ class NativeLogicTest {
             listOf(SubtitleLogic.Candidate("eng", false),
                    SubtitleLogic.Candidate(null, false))))
         assertEquals(-1, SubtitleLogic.pickDefaultIndex(emptyList()))
+    }
+
+    @Test fun trackSelectionLabelAndOffState() {
+        assertEquals("✓ 简体中文", TrackSelectionLogic.displayLabel("简体中文", true))
+        assertEquals("English", TrackSelectionLogic.displayLabel("English", false))
+        // 有一条选中 -> 不是关闭状态；一条没选/无轨道 -> 关闭字幕选中
+        assertFalse(TrackSelectionLogic.subtitleOffSelected(listOf(
+            TrackOption("0:0", "eng", selected = false),
+            TrackOption("0:1", "chi", selected = true))))
+        assertTrue(TrackSelectionLogic.subtitleOffSelected(listOf(
+            TrackOption("0:0", "eng"))))
+        assertTrue(TrackSelectionLogic.subtitleOffSelected(emptyList()))
     }
 
     @Test fun seasonEpisodeFieldsParse() {

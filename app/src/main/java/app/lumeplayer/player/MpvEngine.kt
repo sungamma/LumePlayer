@@ -172,7 +172,9 @@ class MpvEngine(private val context: Context) : PlayerEngine {
                         .filter { it.isNotBlank() }.joinToString(" ")
                         .ifBlank { "轨道 $id" }
                 }
-                out += TrackOption(id.toString(), label, t.optString("lang").ifBlank { null })
+                out += TrackOption(id.toString(), label,
+                    t.optString("lang").ifBlank { null },
+                    selected = t.optBoolean("selected", false))
             }
         }
         return out

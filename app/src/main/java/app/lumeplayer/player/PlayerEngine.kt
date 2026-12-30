@@ -8,7 +8,13 @@ import app.lumeplayer.data.MediaSource
 
 enum class EngineKind { MPV, DV }
 
-data class TrackOption(val id: String, val label: String, val language: String? = null)
+data class TrackOption(
+    val id: String,
+    val label: String,
+    val language: String? = null,
+    /** 是否为当前正在用的轨道（对话框标 ✓ 用），两引擎都如实填充。 */
+    val selected: Boolean = false,
+)
 
 data class PlayRequest(
     val url: String,
@@ -76,6 +82,16 @@ object SubtitleLogic {
         if (chinese >= 0) return chinese
         return candidates.indexOfFirst { it.isDefault }
     }
+}
+
+/** 轨道对话框选中态（纯逻辑，可单测）。 */
+object TrackSelectionLogic {
+    fun displayLabel(label: String, selected: Boolean): String =
+        if (selected) "✓ $label" else label
+
+    /** 字幕轨道一条都没选中 = 当前是「关闭字幕」状态。 */
+    fun subtitleOffSelected(subtitleTracks: List<TrackOption>): Boolean =
+        subtitleTracks.none { it.selected }
 }
 
 object EngineSelector {

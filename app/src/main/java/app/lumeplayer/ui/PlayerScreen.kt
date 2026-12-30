@@ -72,6 +72,7 @@ import app.lumeplayer.player.EngineSelector
 import app.lumeplayer.player.PlayRequest
 import app.lumeplayer.player.PlaybackLog
 import app.lumeplayer.player.PlaybackReporter
+import app.lumeplayer.player.TrackSelectionLogic
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -332,24 +333,43 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 LazyColumn {
                     if (kind == "subtitle") {
                         item {
-                            Text("关闭字幕", fontSize = 16.sp,
+                            // 一条字幕都没选中 = 当前关闭字幕，标 ✓
+                            val offSelected =
+                                TrackSelectionLogic.subtitleOffSelected(tracks)
+                            Text(TrackSelectionLogic.displayLabel("关闭字幕", offSelected),
+                                fontSize = 16.sp,
+                                color = if (offSelected) Accent else TextMain,
+                                fontWeight = if (offSelected) FontWeight.Bold
+                                    else FontWeight.Normal,
                                 modifier = Modifier.fillMaxWidth()
+                                    .background(
+                                        if (offSelected) Accent.copy(alpha = 0.15f)
+                                        else Color.Transparent,
+                                        RoundedCornerShape(8.dp))
                                     .clickable { engine.selectSubtitleTrack(null); trackDialog = null }
-                                    .padding(vertical = 12.dp))
+                                    .padding(horizontal = 8.dp, vertical = 12.dp))
                         }
                     }
                     if (tracks.isEmpty()) {
                         item { Text("暂无可选轨道（播放开始后重试）", color = TextDim) }
                     }
                     items(tracks) { track ->
-                        Text(track.label, fontSize = 16.sp,
+                        Text(TrackSelectionLogic.displayLabel(track.label, track.selected),
+                            fontSize = 16.sp,
+                            color = if (track.selected) Accent else TextMain,
+                            fontWeight = if (track.selected) FontWeight.Bold
+                                else FontWeight.Normal,
                             modifier = Modifier.fillMaxWidth()
+                                .background(
+                                    if (track.selected) Accent.copy(alpha = 0.15f)
+                                    else Color.Transparent,
+                                    RoundedCornerShape(8.dp))
                                 .clickable {
                                     if (kind == "audio") engine.selectAudioTrack(track.id)
                                     else engine.selectSubtitleTrack(track.id)
                                     trackDialog = null
                                 }
-                                .padding(vertical = 12.dp))
+                                .padding(horizontal = 8.dp, vertical = 12.dp))
                     }
                 }
             },
