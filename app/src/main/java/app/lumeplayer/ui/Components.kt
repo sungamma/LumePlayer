@@ -126,7 +126,8 @@ fun PosterWallSkeleton(isTv: Boolean) {
 @Composable
 fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boolean = false,
                requester: FocusRequester? = null,
-               sourceLabel: String? = null, onClick: () -> Unit) {
+               sourceLabel: String? = null,
+               onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     Column(if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(if (isTv) 150.dp else 124.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f)
@@ -134,7 +135,7 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
                 // requester 只挂在要恢复焦点的那张海报上（从详情返回列表时）
                 .then(if (requester != null) Modifier.focusRequester(requester)
                       else Modifier)
-                .focusableClickable(onClick = onClick)
+                .focusableClickable(onLongClick, onClick)
         ) {
             if (imageUrl != null) {
                 SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize())
@@ -255,14 +256,15 @@ fun Chip(text: String, selected: Boolean,
 @Composable
 fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
                    requester: FocusRequester? = null,
-                   sourceLabel: String? = null, onClick: () -> Unit) {
+                   sourceLabel: String? = null,
+                   onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     Column(Modifier.width(if (isTv) 300.dp else 240.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(16.dp)).background(Surface2)
                 .then(if (requester != null) Modifier.focusRequester(requester)
                       else Modifier)
-                .focusableClickable(onClick = onClick)
+                .focusableClickable(onLongClick, onClick)
         ) {
             if (imageUrl != null) {
                 SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize())

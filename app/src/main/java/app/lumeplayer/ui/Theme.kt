@@ -318,8 +318,10 @@ fun Modifier.focusableClickable(onLongClick: (() -> Unit)? = null,
 
 /** 不放大版（首页轮播大图用，放大易闪/跳版），只描边+阴影。 */
 @Composable
-fun Modifier.focusableClickableNoScale(onClick: () -> Unit): Modifier =
-    focusableClickableImpl(onClick, scaleOnFocus = false)
+fun Modifier.focusableClickableNoScale(onLongClick: (() -> Unit)? = null,
+                                       onClick: () -> Unit): Modifier =
+    focusableClickableImpl(onClick, scaleOnFocus = false,
+        onLongClick = onLongClick)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

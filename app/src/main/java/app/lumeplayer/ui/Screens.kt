@@ -97,6 +97,7 @@ import app.lumeplayer.data.HomeSection
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
+import app.lumeplayer.data.QuickMenuLogic
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.SubtitleStyleLogic
@@ -350,6 +351,8 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
+    // 长按海报快捷菜单当前条目（收藏/已看/下载/详情）
+    var menuItem by remember { mutableStateOf<MediaItem?>(null) }
     // hub 变化（切换服务器/聚合开关/增删账号）时整页按新范围重拉
     LaunchedEffect(reload, hub) {
         loading = true
@@ -472,6 +475,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                         restoreItemId = PlayerRemoteLogic
                             .restoreIdForSection(restoreFocusKey, "featured"),
                         onFocusRestored = onFocusRestored,
+                        onLongItem = { menuItem = it },
                     ) { onItem("featured", it) }
                 }
             }
@@ -514,6 +518,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                         WidePosterRow(hub, section.items, isTv,
                             restoreItemId = restoreId,
                             onFocusRestored = onFocusRestored,
+                            onLongItem = { menuItem = it },
                         ) { item ->
                             if (section.key == "nextup") onPlayNextUp(item)
                             else onItem(section.key, item)
@@ -522,12 +527,18 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                         PosterRow(hub, section.items, isTv,
                             restoreItemId = restoreId,
                             onFocusRestored = onFocusRestored,
+                            onLongItem = { menuItem = it },
                         ) { onItem(section.key, it) }
                     }
                 }
             }
             item { Spacer(Modifier.height(16.dp)) }
         }
+    }
+    menuItem?.let { target ->
+        ItemQuickMenu(hub.apiFor(target), target,
+            onDismiss = { menuItem = null },
+            onOpenDetail = { onItem("quickmenu", it) })
     }
 }
 
@@ -540,6 +551,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
 private fun FeaturedCarousel(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                              restoreItemId: String? = null,
                              onFocusRestored: () -> Unit = {},
+                             onLongItem: ((MediaItem) -> Unit)? = null,
                              onItem: (MediaItem) -> Unit) {
     val restoreIndex = items.indexOfFirst {
         it.serverKey + "|" + it.id == restoreItemId }
@@ -577,7 +589,7 @@ private fun FeaturedCarousel(hub: ServerHub, items: List<MediaItem>, isTv: Boole
                 .background(Surface2)
                 .then(if (page == restoreIndex) Modifier.focusRequester(restoreFocus)
                       else Modifier)
-                .focusableClickableNoScale { onItem(item) }) {
+                .focusableClickableNoScale(onLongItem?.let { cb -> { cb(item) } }) { onItem(item) }) {
                 hub.apiFor(item).wideImageUrl(item, maxWidth = 1280)?.let { url ->
                     SafeAsyncImage(url, item.name, Modifier.matchParentSize(),
                         crossfade = false)
@@ -629,6 +641,7 @@ private fun FeaturedCarousel(hub: ServerHub, items: List<MediaItem>, isTv: Boole
 private fun WidePosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                           restoreItemId: String? = null,
                           onFocusRestored: () -> Unit = {},
+                          onLongItem: ((MediaItem) -> Unit)? = null,
                           onItem: (MediaItem) -> Unit) {
     val listState = rememberLazyListState()
     val restoreFocus = remember { FocusRequester() }
@@ -651,6 +664,7 @@ private fun WidePosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                 requester = if (item.serverKey + "|" + item.id == targetId)
                     restoreFocus else null,
                 sourceLabel = hub.sourceLabel(item),
+                onLongClick = onLongItem?.let { cb -> { cb(item) } },
             ) { onItem(item) }
         }
     }
@@ -659,12 +673,15 @@ private fun WidePosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
 @Composable
 private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
                       contentPaddingDp: Int = 12,
+                      onLongItem: ((MediaItem) -> Unit)? = null,
                       onItem: (MediaItem) -> Unit) {
     // 详情页相似推荐等单服务器场景：图片走该连接、无来源角标
     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.padding(horizontal = contentPaddingDp.dp)) {
         items(items, key = { it.serverKey + "|" + it.id }) { item ->
-            PosterCard(item, api.imageUrl(item), isTv) { onItem(item) }
+            PosterCard(item, api.imageUrl(item), isTv,
+                onLongClick = onLongItem?.let { cb -> { cb(item) } },
+            ) { onItem(item) }
         }
     }
 }
@@ -674,6 +691,7 @@ private fun PosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                       restoreItemId: String? = null,
                       onFocusRestored: () -> Unit = {},
                       contentPaddingDp: Int = 12,
+                      onLongItem: ((MediaItem) -> Unit)? = null,
                       onItem: (MediaItem) -> Unit) {
     // 从详情返回时焦点回到原海报：先滚到它（懒列表没滚到就不组合），
     // 再请求焦点；条目已不在列表时不恢复，焦点交给系统默认落点
@@ -698,6 +716,7 @@ private fun PosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                 requester = if (item.serverKey + "|" + item.id == targetId)
                     restoreFocus else null,
                 sourceLabel = hub.sourceLabel(item),
+                onLongClick = onLongItem?.let { cb -> { cb(item) } },
             ) { onItem(item) }
         }
     }
@@ -933,6 +952,7 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
     }
     // 用户主动切换排序/筛选/年份后不再做焦点恢复
     fun userChangedQuery() { restoreDone = true }
+    var menuItem by remember { mutableStateOf<MediaItem?>(null) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1001,6 +1021,7 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                                 restoreItemId == null -> firstItemFocus
                             else -> null
                         },
+                        onLongClick = { menuItem = item },
                     ) { onItem(item) }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -1028,6 +1049,10 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
             }
         }
     }
+    menuItem?.let { target ->
+        ItemQuickMenu(api, target, onDismiss = { menuItem = null },
+            onOpenDetail = { onItem(it) })
+    }
 }
 
 /** 海报墙格宽：紧凑密度一屏更多（设置「外观与动画」可切）。 */
@@ -1052,6 +1077,7 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
                    isTv: Boolean, onItem: (MediaItem) -> Unit,
                    onBack: () -> Unit) {
     val firstFocus = remember { FocusRequester() }
+    var menuItem by remember { mutableStateOf<MediaItem?>(null) }
     LaunchedEffect(isTv, items) {
         if (isTv && items.isNotEmpty()) {
             delay(80)
@@ -1082,10 +1108,16 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
                         sourceLabel = hub.sourceLabel(item),
                         requester = if (item == items.firstOrNull())
                             firstFocus else null,
+                        onLongClick = { menuItem = item },
                     ) { onItem(item) }
                 }
             }
         }
+    }
+    menuItem?.let { target ->
+        ItemQuickMenu(hub.apiFor(target), target,
+            onDismiss = { menuItem = null },
+            onOpenDetail = { onItem(it) })
     }
 }
 
@@ -1118,6 +1150,142 @@ fun GenreItemsScreen(hub: ServerHub, genre: String, serverKey: String,
         items == null -> LoadingBox()
         else -> ItemGridScreen(hub, genre, items!!, isTv, onItem, onBack)
     }
+}
+
+/**
+ * 长按海报快捷菜单（参照 Infuse/Plex 长按菜单思路，自行实现）：
+ * 手机长按海报、TV 长按确认键/菜单键打开；收藏/已看就地切换
+ * 并即时反馈（乐观更新，失败回滚并提示），下载先拉详情取版本
+ * 再入队（与详情页下载同一条记录，不重复下），也可进详情。
+ * TV 打开时焦点落第一项，返回/取消关闭后焦点回原海报。
+ */
+@Composable
+fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
+                  onDismiss: () -> Unit,
+                  onOpenDetail: (MediaItem) -> Unit) {
+    var current by remember(item.id, item.serverKey) { mutableStateOf(item) }
+    var busy by remember(item.id) { mutableStateOf(false) }
+    var feedback by remember(item.id) { mutableStateOf<String?>(null) }
+    var error by remember(item.id) { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val firstFocus = remember(item.id) { FocusRequester() }
+
+    fun toggleFavorite() {
+        if (busy) return
+        val before = current; val target = !current.isFavorite
+        busy = true; error = null
+        current = DetailLogic.applyFavorite(current, target)
+        feedback = if (target) "已收藏" else "已取消收藏"
+        scope.launch {
+            runCatching { api.setFavorite(current.id, target) }
+                .onSuccess { confirmed ->
+                    if (confirmed != target) {
+                        current = DetailLogic.applyFavorite(before, confirmed)
+                    }
+                }
+                .onFailure {
+                    current = before; feedback = null
+                    error = "收藏操作失败，请检查服务器连接后重试"
+                }
+            busy = false
+        }
+    }
+
+    fun togglePlayed() {
+        if (busy) return
+        val before = current; val target = !current.played
+        busy = true; error = null
+        current = DetailLogic.applyPlayed(current, target)
+        feedback = if (target) "已标记已看" else "已取消已看"
+        scope.launch {
+            runCatching { api.setPlayed(current.id, target) }
+                .onSuccess { confirmed ->
+                    if (confirmed != target) {
+                        current = DetailLogic.applyPlayed(before, confirmed)
+                    }
+                }
+                .onFailure {
+                    current = before; feedback = null
+                    error = "已看操作失败，请检查服务器连接后重试"
+                }
+            busy = false
+        }
+    }
+
+    fun download() {
+        if (busy) return
+        busy = true; error = null; feedback = "正在准备下载…"
+        scope.launch {
+            // 列表条目通常不带版本信息：先拉详情取第一个版本，
+            // 与详情页下载共用同一 key，避免重复下载同一部片
+            val detail = runCatching { api.itemDetail(current.id) }
+                .getOrNull()
+            val target = detail ?: current
+            DownloadManager.init(context)
+            DownloadManager.enqueue(api, target,
+                target.mediaSources.firstOrNull())
+            feedback = "已加入下载，可在「下载」页查看进度"
+            busy = false
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(current.displayTitle, maxLines = 2,
+            overflow = TextOverflow.Ellipsis) },
+        text = {
+            LaunchedEffect(item.id) {
+                delay(50)
+                runCatching { firstFocus.requestFocus() }
+            }
+            Column {
+                DialogChoiceRow("查看详情", selected = false,
+                    requester = firstFocus) {
+                    onDismiss(); onOpenDetail(current)
+                }
+                DialogChoiceRow(
+                    (if (current.isFavorite) "♥ " else "♡ ") +
+                        QuickMenuLogic.favoriteActionLabel(current.isFavorite),
+                    selected = current.isFavorite) { toggleFavorite() }
+                if (QuickMenuLogic.canTogglePlayed(current)) {
+                    DialogChoiceRow(
+                        (if (current.played) "✓ " else "○ ") +
+                            QuickMenuLogic.playedActionLabel(current.played),
+                        selected = current.played) { togglePlayed() }
+                }
+                if (QuickMenuLogic.canDownload(current)) {
+                    val entry = DownloadManager.entryFor(
+                        current.serverKey, current.id,
+                        current.mediaSources.firstOrNull()?.id)
+                    DialogChoiceRow(
+                        when (entry?.status) {
+                            DownloadStatus.Done -> "⬇ 已下载（离线可看）"
+                            DownloadStatus.Downloading ->
+                                "⬇ 下载中 ${(entry.progress * 100).toInt()}%"
+                            DownloadStatus.Paused -> "⬇ 继续下载"
+                            DownloadStatus.Failed -> "⬇ 重试下载"
+                            else -> "⬇ 下载"
+                        },
+                        selected = entry?.status == DownloadStatus.Done) {
+                        download()
+                    }
+                }
+                feedback?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, color = Accent, fontSize = 13.sp)
+                }
+                error?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, color = Color(0xFFFF7A7A), fontSize = 13.sp)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
 }
 
 @Composable
@@ -1529,7 +1697,13 @@ private fun SimilarRow(api: EmbyApi, similar: List<MediaItem>, isTv: Boolean,
     Spacer(Modifier.height(20.dp))
     Text("相似推荐", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 17.sp)
     Spacer(Modifier.height(10.dp))
-    PosterRow(api, similar, isTv, contentPaddingDp = 0) { onItem(it) }
+    var menuItem by remember { mutableStateOf<MediaItem?>(null) }
+    PosterRow(api, similar, isTv, contentPaddingDp = 0,
+        onLongItem = { menuItem = it }) { onItem(it) }
+    menuItem?.let { target ->
+        ItemQuickMenu(api, target, onDismiss = { menuItem = null },
+            onOpenDetail = { onItem(it) })
+    }
 }
 
 /** 电视剧详情页：季切换 + 集列表 + 继续观看定位到具体集。 */
@@ -1755,7 +1929,9 @@ private fun episodeLabel(ep: MediaItem): String {
 /**
  * 单集行：剧照 + 集名/时长/进度 + 简介（两行）。
  * 下载不再常驻右侧挤压简介（真机反馈），改长按本行弹快捷菜单
- * （手机长按 / TV 长按确认键或菜单键），下载入口保留在菜单里；
+ * （下载/标已看/从头播放；手机长按，TV 菜单键或长按确认键）。
+ * TV 确认键短按直接播放、不弹菜单，长按判定靠按键重复事件，
+ * 不拦截短按、不挡直接播放。
  * 下载中/已下载状态以剧照角标显示，不占文字宽度。
  */
 @Composable
@@ -1768,6 +1944,9 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
     }
     var showMenu by remember(ep.id) { mutableStateOf(false) }
     var menuHint by remember(ep.id) { mutableStateOf<String?>(null) }
+    // 本行状态副本：长按菜单标已看/取消后即时刷新本行，不重拉整季
+    var epState by remember(ep.id) { mutableStateOf(ep) }
+    val scope = rememberCoroutineScope()
     val epSource = ep.mediaSources.firstOrNull()
     val epDownload = DownloadManager.entryFor(ep.serverKey, ep.id, epSource?.id)
     Column {
@@ -1778,14 +1957,14 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(8.dp)).background(Surface2)) {
                     api.imageUrl(ep, "Primary", 360)?.let {
-                        SafeAsyncImage(it, ep.name,
+                        SafeAsyncImage(it, epState.name,
                             Modifier.matchParentSize()
                                 .then(if (hideSpoiler) Modifier.blur(18.dp)
                                       else Modifier))
                     }
-                    if (ep.progressFraction > 0f && !ep.played) {
+                    if (epState.progressFraction > 0f && !epState.played) {
                         LinearProgressIndicator(
-                            progress = { ep.progressFraction },
+                            progress = { epState.progressFraction },
                             modifier = Modifier.align(Alignment.BottomCenter)
                                 .fillMaxWidth(),
                             color = Accent,
@@ -1806,30 +1985,30 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
                 Column(Modifier.weight(1f)) {
                     Text(
                         listOfNotNull(
-                            ep.indexNumber?.let { "第 $it 集" },
-                            ep.name.ifBlank { null },
+                            epState.indexNumber?.let { "第 $it 集" },
+                            epState.name.ifBlank { null },
                         ).joinToString(" · "),
                         color = TextMain, fontSize = 16.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val meta = listOfNotNull(
-                        Ticks.formatDuration(ep.runTimeTicks).ifBlank { null },
-                        if (ep.played) "✓ 已看" else null,
-                        if (!ep.played && ep.progressFraction > 0f)
-                            "看到 ${(ep.progressFraction * 100).toInt()}%"
+                        Ticks.formatDuration(epState.runTimeTicks).ifBlank { null },
+                        if (epState.played) "✓ 已看" else null,
+                        if (!epState.played && epState.progressFraction > 0f)
+                            "看到 ${(epState.progressFraction * 100).toInt()}%"
                             else null,
-                        ep.communityRating?.let { "★ %.1f".format(it) },
+                        epState.communityRating?.let { "★ %.1f".format(it) },
                     ).joinToString("  ·  ")
                     if (meta.isNotBlank()) {
                         Spacer(Modifier.height(4.dp))
-                        Text(meta, color = if (ep.played) Accent else TextDim,
+                        Text(meta, color = if (epState.played) Accent else TextDim,
                             fontSize = 13.sp)
                     }
                     if (hideSpoiler) {
                         Spacer(Modifier.height(6.dp))
                         Text("防剧透已开启，看完解锁简介", color = TextDim,
                             fontSize = 13.sp)
-                    } else ep.overview?.let {
+                    } else epState.overview?.let {
                         Spacer(Modifier.height(6.dp))
                         Text(it, color = TextDim, fontSize = 13.sp,
                             lineHeight = 18.sp,
@@ -1848,20 +2027,44 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
         val firstFocus = remember(ep.id) { FocusRequester() }
         AlertDialog(
             onDismissRequest = { showMenu = false },
-            title = { Text(episodeLabel(ep).ifBlank { ep.name }) },
+            title = { Text(episodeLabel(epState).ifBlank { epState.name }) },
             text = {
                 LaunchedEffect(ep.id) {
                     runCatching { firstFocus.requestFocus() }
                 }
                 Column {
                     DialogChoiceRow(
-                        if (DetailLogic.hasResume(ep)) "继续观看" else "播放",
+                        if (DetailLogic.hasResume(epState)) "继续观看" else "播放",
                         selected = false, requester = firstFocus) {
                         showMenu = false; onClick()
                     }
-                    if (DetailLogic.hasResume(ep)) {
+                    if (DetailLogic.hasResume(epState)) {
                         DialogChoiceRow("从头播放", selected = false) {
                             showMenu = false; onRestart()
+                        }
+                    }
+                    DialogChoiceRow(
+                        (if (epState.played) "✓ " else "○ ") +
+                            QuickMenuLogic.playedActionLabel(epState.played),
+                        selected = epState.played) {
+                        // 标已看/取消：乐观更新本行，失败回滚并提示；
+                        // 菜单不关，用户能看到状态变化再关闭
+                        val before = epState
+                        val target = !epState.played
+                        epState = DetailLogic.applyPlayed(epState, target)
+                        menuHint = if (target) "已标记已看" else "已取消已看"
+                        scope.launch {
+                            runCatching { api.setPlayed(ep.id, target) }
+                                .onSuccess { confirmed ->
+                                    if (confirmed != target) {
+                                        epState = DetailLogic
+                                            .applyPlayed(before, confirmed)
+                                    }
+                                }
+                                .onFailure {
+                                    epState = before
+                                    menuHint = "已看操作失败，请检查服务器连接后重试"
+                                }
                         }
                     }
                     DialogChoiceRow(
@@ -1917,6 +2120,7 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
     var error by remember { mutableStateOf<String?>(null) }
     var loadMoreError by remember { mutableStateOf<String?>(null) }
     var searchedTerm by remember { mutableStateOf("") }
+    var menuItem by remember { mutableStateOf<MediaItem?>(null) }
     var hasSearched by remember { mutableStateOf(false) }
     // 已发起搜索的词：防抖到期时与它相同就不再重复搜（点搜索/联想已搜过）
     var pendingTerm by remember { mutableStateOf<String?>(null) }
@@ -2198,6 +2402,7 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
                                             hub.apiFor(item).imageUrl(item),
                                             isTv, fillWidth = true,
                                             sourceLabel = hub.sourceLabel(item),
+                                            onLongClick = { menuItem = item },
                                         ) { openItem(item) }
                                     }
                                 }
@@ -2264,6 +2469,11 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
             }
         }
     }
+    menuItem?.let { target ->
+        ItemQuickMenu(hub.apiFor(target), target,
+            onDismiss = { menuItem = null },
+            onOpenDetail = { openItem(it) })
+    }
 }
 
 /**
@@ -2283,6 +2493,7 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
     var loadMoreError by remember(person.id) { mutableStateOf<String?>(null) }
     var overview by remember(person.id) { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
+    var menuItem by remember { mutableStateOf<MediaItem?>(null) }
     val generation = remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
@@ -2396,7 +2607,8 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.weight(1f)) {
                 items(items, key = { it.id }) { item ->
-                    PosterCard(item, api.imageUrl(item), isTv, fillWidth = true) {
+                    PosterCard(item, api.imageUrl(item), isTv, fillWidth = true,
+                        onLongClick = { menuItem = item }) {
                         onItem(item)
                     }
                 }
@@ -2428,6 +2640,10 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
                 }
             }
         }
+    }
+    menuItem?.let { target ->
+        ItemQuickMenu(api, target, onDismiss = { menuItem = null },
+            onOpenDetail = { onItem(it) })
     }
 }
 

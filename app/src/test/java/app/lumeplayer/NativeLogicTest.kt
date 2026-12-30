@@ -6,6 +6,7 @@ import app.lumeplayer.data.DownloadEntry
 import app.lumeplayer.data.DownloadStatus
 import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.Person
+import app.lumeplayer.data.QuickMenuLogic
 import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.MediaItem
@@ -1869,6 +1870,24 @@ class NativeLogicTest {
         assertTrue(combined.contains("连接超时"))
         assertTrue(combined.contains("lumeplayer-sync.vercel.app"))
         assertTrue(combined.contains("DNS 解析失败"))
+    }
+
+    @Test fun quickMenuLogic() {
+        fun item(type: String) = MediaItem(id = "1", name = "片", type = type)
+        // 下载只给单条目，整剧不给（逐集长按下载）
+        assertTrue(QuickMenuLogic.canDownload(item("Movie")))
+        assertTrue(QuickMenuLogic.canDownload(item("Episode")))
+        assertTrue(QuickMenuLogic.canDownload(item("Video")))
+        assertFalse(QuickMenuLogic.canDownload(item("Series")))
+        assertFalse(QuickMenuLogic.canDownload(item("Audio")))
+        // 已看切换含整剧
+        assertTrue(QuickMenuLogic.canTogglePlayed(item("Series")))
+        assertTrue(QuickMenuLogic.canTogglePlayed(item("Movie")))
+        assertFalse(QuickMenuLogic.canTogglePlayed(item("MusicAlbum")))
+        assertEquals("收藏", QuickMenuLogic.favoriteActionLabel(false))
+        assertEquals("取消收藏", QuickMenuLogic.favoriteActionLabel(true))
+        assertEquals("标记已看", QuickMenuLogic.playedActionLabel(false))
+        assertEquals("取消已看", QuickMenuLogic.playedActionLabel(true))
     }
 
     @Test fun configSyncCryptoRoundTrip() {

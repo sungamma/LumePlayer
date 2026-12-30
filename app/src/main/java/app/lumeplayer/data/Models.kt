@@ -512,6 +512,25 @@ data class HomeSection(
  * 精选轮播选片、按库最新行数上限、未看数文案。
  * 界面只负责把各接口结果喂进来、把返回的板块画出来。
  */
+/**
+ * 长按海报快捷菜单纯逻辑（参照 Infuse/Plex 长按菜单思路）：
+ * 收藏/已看对影视条目都给；下载只给可直接播放的单条目
+ * （电影/单集/视频，整剧下载走选集长按逐集下）；详情始终可进。
+ */
+object QuickMenuLogic {
+    fun canDownload(item: MediaItem): Boolean =
+        item.type in setOf("Movie", "Episode", "Video")
+
+    fun canTogglePlayed(item: MediaItem): Boolean =
+        item.type in setOf("Movie", "Episode", "Video", "Series")
+
+    fun favoriteActionLabel(isFavorite: Boolean): String =
+        if (isFavorite) "取消收藏" else "收藏"
+
+    fun playedActionLabel(played: Boolean): String =
+        if (played) "取消已看" else "标记已看"
+}
+
 object HomeLogic {
     /** 按库最新最多显示几行（库很多时首页不无限拉长，全部库仍可在媒体库页进）。 */
     const val MAX_LIBRARY_ROWS = 6
