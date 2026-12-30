@@ -9,6 +9,8 @@ import android.app.Activity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -101,7 +103,14 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     var error by remember { mutableStateOf<String?>(null) }
     var speed by remember { mutableFloatStateOf(1f) }
     var trackDialog by remember { mutableStateOf<String?>(null) } // "audio" / "subtitle"
-    var videoAspect by remember { mutableStateOf(0f) }
+    // 先按媒体源元数据（宽/高/旋转）预判宽高比与方向，竖屏视频一进来
+    // 就竖屏、不先横屏闪一下；引擎报实际尺寸后校正（见 onVideoSize）
+    val metadataAspect = remember(source) {
+        val stream = source?.videoStream
+        PlayerOrientationLogic.displayAspect(
+            stream?.width, stream?.height, stream?.rotation ?: 0)
+    }
+    var videoAspect by remember { mutableStateOf(metadataAspect ?: 0f) }
     var retryCount by remember { mutableStateOf(0) }
     // DV 内核字幕叠加层（mpv 自渲染，不建此层）；引擎回调 cue 后直接喂给它
     var subtitleView by remember { mutableStateOf<SubtitleView?>(null) }
@@ -122,12 +131,28 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         if (focusButtons) focusButtonsOnShow = true
     }
 
+    // 方向跟随视频：竖屏视频竖屏播、横屏/方形横屏播（传感器版可翻转
+    // 180 度）；TV 不干预。宽高比变化（引擎校正/尺寸变化）时跟随调整，
+    // 目标方向没变就不重复设置，避免无谓的配置变更。
+    LaunchedEffect(videoAspect, isTv) {
+        val target = when (PlayerOrientationLogic.decide(
+            isTv, videoAspect.takeIf { it > 0f })) {
+            PlayerOrientation.Portrait ->
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            PlayerOrientation.Landscape ->
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            PlayerOrientation.Unspecified -> null
+        }
+        if (target != null && activity?.requestedOrientation != target) {
+            PlaybackLog.log("orientation aspect=$videoAspect target=$target")
+            activity?.requestedOrientation = target
+        }
+    }
+
     DisposableEffect(Unit) {
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        // 手机播放锁定横屏（TV 本就是横屏，不动）
+        // 记下进入播放前的方向策略，退出时恢复，不锁死详情页等页面
         val prevOrientation = activity?.requestedOrientation
-        if (!isTv) activity?.requestedOrientation =
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         // 播放沉浸式全屏：隐藏状态栏/导航栏，边缘滑动可短暂呼出
         val controller = activity?.window?.let {
             WindowCompat.getInsetsController(it, it.decorView)
@@ -140,10 +165,10 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         engine.onStateChanged = { p, b -> main.post { playing = p; buffering = b } }
         engine.onVideoSize = { w, h, par, rot ->
             main.post {
-                if (w > 0 && h > 0) {
-                    val a = w * par / h
-                    videoAspect = if (rot == 90 || rot == 270) 1f / a else a
-                }
+                // 实际尺寸校正预判：宽高比与方向都跟随（双内核都回调，
+                // mpv 报的是含旋转的显示尺寸 dwidth/dheight）
+                PlayerOrientationLogic.displayAspect(w, h, rot, par)
+                    ?.let { videoAspect = it }
             }
         }
         engine.onEnded = {
@@ -304,7 +329,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         // 对称黑边。此前 AspectRatioFrameLayout 作为 AndroidView 根节点时
         // 会把自身测量尺寸缩小并靠左上放置，四周黑边不对称、画面不居中；
         // 改为 Compose 层算好等比尺寸并居中，SurfaceView 填满该区域。
-        // mpv 自行保持比例时 videoAspect 为 0，容器全屏不干预。
+        // 竖屏视频在竖屏下铺满宽度、上下黑边；宽高比未知（0）时全屏。
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             val videoModifier = if (videoAspect > 0f) {
                 val containerAspect = maxWidth.value / maxHeight.value
@@ -390,8 +415,10 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     )
                     Text(Ticks.formatMs(durationMs), color = Color.White, fontSize = 13.sp)
                 }
+                // 竖屏时按钮一行放不下，允许横向滑动（横屏/TV 不溢出、无影响）
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     PlayerControlButton(
                         if (playing) "⏸ 暂停" else "▶ 播放",
                         requester = playButtonFocus, primary = true) {

@@ -18,7 +18,9 @@ class MpvEngine(private val context: Context) : PlayerEngine {
     override var onStateChanged: ((Boolean, Boolean) -> Unit)? = null
     override var onEnded: (() -> Unit)? = null
     override var onError: ((String) -> Unit)? = null
-    override var onVideoSize: ((Int, Int, Float, Int) -> Unit)? = null // mpv 自行保持比例
+    // 显示尺寸（dwidth/dheight，已含旋转与像素比）变化时回调，
+    // 界面据此判竖屏/横屏方向并适配画面容器
+    override var onVideoSize: ((Int, Int, Float, Int) -> Unit)? = null
     override var onSubtitleCues: ((List<Cue>) -> Unit)? = null // mpv 自渲染字幕，永不回调
 
     private var mpv: MPVLib? = null
@@ -26,6 +28,8 @@ class MpvEngine(private val context: Context) : PlayerEngine {
     private var pendingRequest: PlayRequest? = null
     private var lastRequest: PlayRequest? = null
     private var autoRetried = false
+    private var displayWidth = 0
+    private var displayHeight = 0
 
     private val observer = object : MPVLib.EventObserver {
         override fun event(eventId: Int) {
@@ -54,10 +58,24 @@ class MpvEngine(private val context: Context) : PlayerEngine {
             }
         }
         override fun eventProperty(property: String) { notifyState() }
-        override fun eventProperty(property: String, value: Long) { notifyState() }
+        override fun eventProperty(property: String, value: Long) {
+            when (property) {
+                "dwidth" -> { displayWidth = value.toInt(); notifyVideoSize() }
+                "dheight" -> { displayHeight = value.toInt(); notifyVideoSize() }
+                else -> notifyState()
+            }
+        }
         override fun eventProperty(property: String, value: Double) { notifyState() }
         override fun eventProperty(property: String, value: Boolean) { notifyState() }
         override fun eventProperty(property: String, value: String) { notifyState() }
+    }
+
+    private fun notifyVideoSize() {
+        if (displayWidth > 0 && displayHeight > 0) {
+            PlaybackLog.log("mpv videoSize=${displayWidth}x$displayHeight")
+            // dwidth/dheight 已是旋转后的显示尺寸，par=1、rot=0
+            onVideoSize?.invoke(displayWidth, displayHeight, 1f, 0)
+        }
     }
 
     private fun notifyState() {
@@ -104,6 +122,8 @@ class MpvEngine(private val context: Context) : PlayerEngine {
             m.addObserver(observer)
             m.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
             m.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+            m.observeProperty("dwidth", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+            m.observeProperty("dheight", MPVLib.MpvFormat.MPV_FORMAT_INT64)
             mpv = m
             PlaybackLog.log("mpv init ok")
         }.onFailure {

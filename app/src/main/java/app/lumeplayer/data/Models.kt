@@ -74,6 +74,8 @@ data class MediaStream(
     val dvProfile: Int? = null,
     val width: Int? = null,
     val height: Int? = null,
+    /** 视频旋转角度（手机竖拍常见 90/270），判竖屏/横屏时宽高互换 */
+    val rotation: Int? = null,
     val channels: Int? = null,
 )
 

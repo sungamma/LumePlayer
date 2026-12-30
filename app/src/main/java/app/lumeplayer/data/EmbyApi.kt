@@ -363,6 +363,7 @@ class EmbyApi(private val session: ServerSession?) {
         },
         width = j.optInt("Width").takeIf { it > 0 },
         height = j.optInt("Height").takeIf { it > 0 },
+        rotation = j.optInt("Rotation").takeIf { it != 0 },
         channels = j.optInt("Channels").takeIf { it > 0 },
     )
 }

@@ -14,6 +14,8 @@ import app.lumeplayer.player.SubtitleLogic
 import app.lumeplayer.player.TrackOption
 import app.lumeplayer.player.TrackSelectionLogic
 import app.lumeplayer.ui.PlayerKeyAction
+import app.lumeplayer.ui.PlayerOrientation
+import app.lumeplayer.ui.PlayerOrientationLogic
 import app.lumeplayer.ui.PlayerRemoteLogic
 import app.lumeplayer.ui.RemoteKey
 import org.junit.Assert.assertEquals
@@ -306,6 +308,83 @@ class NativeLogicTest {
             PlayerRemoteLogic.restoreIdForSection("resume:item1", "latest"))
         assertEquals(null, PlayerRemoteLogic.restoreIdForSection(null, "resume"))
         assertEquals(null, PlayerRemoteLogic.restoreIdForSection("resume:", "resume"))
+    }
+
+    @Test fun portraitVideoPlaysPortrait() {
+        // 手机竖拍 9:16 / 3:4 竖屏播，横屏片保持横屏
+        assertEquals(PlayerOrientation.Portrait,
+            PlayerOrientationLogic.decide(false, 1080, 1920))
+        assertEquals(PlayerOrientation.Portrait,
+            PlayerOrientationLogic.decide(false, 1080, 1440))
+        assertEquals(PlayerOrientation.Landscape,
+            PlayerOrientationLogic.decide(false, 1920, 1080))
+        assertEquals(PlayerOrientation.Landscape,
+            PlayerOrientationLogic.decide(false, 3840, 2160))
+    }
+
+    @Test fun squareAndNearSquareStayLandscape() {
+        assertEquals(PlayerOrientation.Landscape,
+            PlayerOrientationLogic.decide(false, 1080, 1080))
+        // 接近方形（宽高比 0.95 / 恰好 0.9）不切竖屏
+        assertEquals(PlayerOrientation.Landscape,
+            PlayerOrientationLogic.decide(false, 1000, 1050))
+        assertEquals(PlayerOrientation.Landscape,
+            PlayerOrientationLogic.decide(false, 900, 1000))
+        // 略低于阈值判竖屏
+        assertEquals(PlayerOrientation.Portrait,
+            PlayerOrientationLogic.decide(false, 899, 1000))
+    }
+
+    @Test fun rotationSwapsWidthHeight() {
+        // 横向存储 + 旋转 90/270 = 竖屏显示；竖向存储 + 旋转 = 横屏显示
+        assertEquals(PlayerOrientation.Portrait,
+            PlayerOrientationLogic.decide(false, 1920, 1080, rotationDegrees = 90))
+        assertEquals(PlayerOrientation.Portrait,
+            PlayerOrientationLogic.decide(false, 1920, 1080, rotationDegrees = 270))
+        assertEquals(PlayerOrientation.Portrait,
+            PlayerOrientationLogic.decide(false, 1920, 1080, rotationDegrees = -90))
+        assertEquals(PlayerOrientation.Landscape,
+            PlayerOrientationLogic.decide(false, 1080, 1920, rotationDegrees = 90))
+        // 旋转 180 不互换
+        assertEquals(PlayerOrientation.Portrait,
+            PlayerOrientationLogic.decide(false, 1080, 1920, rotationDegrees = 180))
+        assertEquals(0.5625f,
+            PlayerOrientationLogic.displayAspect(1920, 1080, 90)!!, 0.0001f)
+    }
+
+    @Test fun tvNeverChangesOrientation() {
+        assertEquals(PlayerOrientation.Unspecified,
+            PlayerOrientationLogic.decide(true, 1080, 1920))
+        assertEquals(PlayerOrientation.Unspecified,
+            PlayerOrientationLogic.decide(true, 1920, 1080))
+        assertEquals(PlayerOrientation.Unspecified,
+            PlayerOrientationLogic.decide(true, null as Float?))
+    }
+
+    @Test fun unknownSizeKeepsLandscapeUntilCorrected() {
+        assertEquals(PlayerOrientation.Landscape,
+            PlayerOrientationLogic.decide(false, null, null))
+        assertEquals(PlayerOrientation.Landscape,
+            PlayerOrientationLogic.decide(false, 0, 1920))
+        assertEquals(null, PlayerOrientationLogic.displayAspect(null, 1920))
+        assertEquals(null, PlayerOrientationLogic.displayAspect(1080, 0))
+        // 像素宽高比参与计算（变形宽银幕）
+        assertEquals(PlayerOrientation.Landscape,
+            PlayerOrientationLogic.decide(false, 720, 480,
+                pixelAspect = 32f / 27f))
+    }
+
+    @Test fun streamRotationParses() {
+        val json = """{"Items":[{"Id":"v1","Name":"竖屏视频","Type":"Movie",
+          "MediaSources":[{"Id":"s1","MediaStreams":[
+            {"Index":0,"Type":"Video","Codec":"h264","Width":1920,"Height":1080,
+             "Rotation":90}]}]}]}"""
+        val stream = EmbyApi.Parser.parseItems(json)[0]
+            .mediaSources[0].videoStream!!
+        assertEquals(90, stream.rotation)
+        assertEquals(PlayerOrientation.Portrait,
+            PlayerOrientationLogic.decide(false, stream.width, stream.height,
+                stream.rotation ?: 0))
     }
 
     @Test fun seasonEpisodeFieldsParse() {
