@@ -1,0 +1,417 @@
+package app.lumeplayer.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.lumeplayer.data.DolbyVision
+import app.lumeplayer.data.EmbyApi
+import app.lumeplayer.data.LibraryView
+import app.lumeplayer.data.MediaItem
+import app.lumeplayer.data.MediaSource
+import app.lumeplayer.data.ServerSession
+import app.lumeplayer.data.Ticks
+import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
+
+@Composable
+private fun LoadingBox() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(color = Accent)
+    }
+}
+
+@Composable
+private fun ErrorBox(message: String, onRetry: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center) {
+        Text(message, color = TextDim, fontSize = 15.sp)
+        Spacer(Modifier.height(16.dp))
+        Button(onClick = onRetry) { Text("重试") }
+    }
+}
+
+@Composable
+fun LoginScreen(onLoggedIn: (ServerSession) -> Unit) {
+    var server by remember { mutableStateOf("") }
+    var user by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+
+    Column(
+        Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState())
+            .padding(horizontal = 28.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("LumePlayer", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text("连接你的 Emby 服务器", color = TextDim, fontSize = 14.sp)
+        Spacer(Modifier.height(36.dp))
+        Column(Modifier.width(420.dp)) {
+            OutlinedTextField(server, { server = it }, label = { Text("服务器地址") },
+                placeholder = { Text("http://192.168.1.10:8096") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth().focusRequester(firstFocus))
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(user, { user = it }, label = { Text("用户名") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(password, { password = it }, label = { Text("密码") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth())
+            error?.let {
+                Spacer(Modifier.height(12.dp))
+                Text(it, color = Color(0xFFFF7A7A), fontSize = 14.sp)
+            }
+            Spacer(Modifier.height(24.dp))
+            Button(
+                onClick = {
+                    busy = true; error = null
+                    scope.launch {
+                        runCatching { EmbyApi(null).login(server, user, password) }
+                            .onSuccess(onLoggedIn)
+                            .onFailure { error = "登录失败：${it.message ?: "请检查地址和账号"}"; busy = false }
+                    }
+                },
+                enabled = !busy && server.isNotBlank() && user.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+            ) { Text(if (busy) "连接中…" else "登录", fontSize = 16.sp) }
+        }
+    }
+}
+
+@Composable
+fun HomeScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit,
+               onLibrary: (LibraryView) -> Unit) {
+    var resume by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var latest by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var libraries by remember { mutableStateOf<List<LibraryView>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    LaunchedEffect(reload) {
+        error = null
+        runCatching {
+            libraries = api.libraries()
+            resume = api.resumeItems()
+            latest = api.latestItems(null)
+        }.onFailure { error = "加载失败：${it.message}" }
+    }
+    when {
+        error != null -> ErrorBox(error!!) { reload++ }
+        resume == null -> LoadingBox()
+        else -> LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                Text("首页", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 16.dp, top = 20.dp))
+            }
+            if (libraries.isNotEmpty()) {
+                item { SectionTitle("媒体库") }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp)) {
+                        items(libraries) { lib ->
+                            FocusableCard(onClick = { onLibrary(lib) }) {
+                                Column(Modifier.width(if (isTv) 190.dp else 150.dp).padding(18.dp)) {
+                                    Text(lib.name, color = TextMain, fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold)
+                                    Text(lib.collectionType ?: "", color = TextDim, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!resume.isNullOrEmpty()) {
+                item { SectionTitle("继续观看") }
+                item { PosterRow(api, resume!!, isTv, onItem) }
+            }
+            if (!latest.isNullOrEmpty()) {
+                item { SectionTitle("最新添加") }
+                item { PosterRow(api, latest!!, isTv, onItem) }
+            }
+            item { Spacer(Modifier.height(32.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
+                      onItem: (MediaItem) -> Unit) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.padding(horizontal = 16.dp)) {
+        items(items) { item ->
+            PosterCard(item, api.imageUrl(item), isTv) { onItem(item) }
+        }
+    }
+}
+
+@Composable
+fun LibrariesScreen(api: EmbyApi, isTv: Boolean, onLibrary: (LibraryView) -> Unit) {
+    var libraries by remember { mutableStateOf<List<LibraryView>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    LaunchedEffect(reload) {
+        runCatching { libraries = api.libraries() }
+            .onFailure { error = "加载失败：${it.message}" }
+    }
+    when {
+        error != null -> ErrorBox(error!!) { reload++ }
+        libraries == null -> LoadingBox()
+        else -> Column(Modifier.fillMaxSize().padding(16.dp)) {
+            Text("媒体库", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(16.dp))
+            LazyVerticalGrid(GridCells.Adaptive(if (isTv) 220.dp else 160.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                items(libraries!!) { lib ->
+                    FocusableCard(onClick = { onLibrary(lib) }) {
+                        Column(Modifier.padding(20.dp)) {
+                            Text(lib.name, color = TextMain, fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text(lib.collectionType ?: "", color = TextDim, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
+                       onItem: (MediaItem) -> Unit, onBack: () -> Unit) {
+    var items by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    LaunchedEffect(reload) {
+        runCatching { items = api.items(library.id) }
+            .onFailure { error = "加载失败：${it.message}" }
+    }
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("‹ 返回", color = Accent, fontSize = 16.sp) }
+            Text(library.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(12.dp))
+        when {
+            error != null -> ErrorBox(error!!) { reload++ }
+            items == null -> LoadingBox()
+            items!!.isEmpty() -> Text("这个媒体库是空的", color = TextDim)
+            else -> LazyVerticalGrid(GridCells.Adaptive(if (isTv) 170.dp else 120.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                items(items!!) { item ->
+                    PosterCard(item, api.imageUrl(item), isTv) { onItem(item) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
+                 onPlay: (MediaItem, MediaSource?) -> Unit,
+                 onCast: (MediaItem, MediaSource?) -> Unit,
+                 onBack: () -> Unit) {
+    var item by remember { mutableStateOf<MediaItem?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var selectedSource by remember { mutableStateOf(0) }
+    LaunchedEffect(itemId) {
+        runCatching { item = api.itemDetail(itemId) }
+            .onFailure { error = "加载失败：${it.message}" }
+    }
+    val current = item
+    when {
+        error != null -> ErrorBox(error!!) { }
+        current == null -> LoadingBox()
+        else -> {
+            val source = current.mediaSources.getOrNull(selectedSource)
+            val isDv = DolbyVision.isDolbyVision(source)
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                Box(Modifier.fillMaxWidth().aspectRatio(if (isTv) 21f / 9f else 16f / 9f)
+                    .background(Surface2)) {
+                    api.imageUrl(current, "Backdrop", 1280)?.let {
+                        AsyncImage(it, current.name, Modifier.matchParentSize(),
+                            contentScale = ContentScale.Crop)
+                    }
+                    TextButton(onClick = onBack, modifier = Modifier.padding(8.dp)) {
+                        Text("‹ 返回", color = Color.White, fontSize = 16.sp)
+                    }
+                }
+                Column(Modifier.padding(20.dp)) {
+                    Text(current.displayTitle, color = TextMain, fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold)
+                    val meta = listOfNotNull(
+                        current.productionYear?.toString(),
+                        current.communityRating?.let { "★ %.1f".format(it) },
+                        Ticks.formatDuration(current.runTimeTicks).ifBlank { null },
+                        if (isDv) "杜比视界" else source?.videoStream?.videoRangeType,
+                        source?.videoStream?.let { v ->
+                            if (v.width != null && v.height != null) "${v.width}×${v.height}" else null
+                        },
+                    ).joinToString("  ·  ")
+                    if (meta.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(meta, color = TextDim, fontSize = 14.sp)
+                    }
+                    if (current.mediaSources.size > 1) {
+                        Spacer(Modifier.height(16.dp))
+                        Text("版本", color = TextMain, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            current.mediaSources.forEachIndexed { index, s ->
+                                Chip(s.name ?: "版本 ${index + 1}", index == selectedSource) {
+                                    selectedSource = index
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(20.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Button(onClick = { onPlay(current, source) },
+                            modifier = Modifier.height(52.dp)) {
+                            Text(
+                                if (current.playbackPositionTicks > 0)
+                                    "▶ 继续播放 ${Ticks.formatDuration(current.playbackPositionTicks)}"
+                                else "▶ 播放",
+                                fontSize = 16.sp)
+                        }
+                        Button(onClick = { onCast(current, source) },
+                            modifier = Modifier.height(52.dp)) {
+                            Text("投屏", fontSize = 16.sp)
+                        }
+                    }
+                    if (isDv) {
+                        Spacer(Modifier.height(10.dp))
+                        Text("杜比视界片源：将用 DV 内核播放（P7 自动转 P8.1）。投屏时能否点亮取决于接收电视。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    current.overview?.let {
+                        Spacer(Modifier.height(20.dp))
+                        Text("简介", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, color = TextDim, fontSize = 15.sp, lineHeight = 22.sp)
+                    }
+                    source?.let { s ->
+                        Spacer(Modifier.height(20.dp))
+                        Text("媒体信息", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Spacer(Modifier.height(8.dp))
+                        s.streams.forEach { stream ->
+                            Text(
+                                listOfNotNull(stream.type, stream.displayTitle ?: stream.codec,
+                                    stream.language).joinToString(" · "),
+                                color = TextDim, fontSize = 13.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(40.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SearchScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text("搜索", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(query, { query = it }, label = { Text("片名") },
+                singleLine = true, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(12.dp))
+            Button(onClick = {
+                busy = true
+                scope.launch {
+                    runCatching { results = api.search(query) }
+                    busy = false
+                }
+            }, enabled = query.isNotBlank() && !busy) { Text("搜索") }
+        }
+        Spacer(Modifier.height(16.dp))
+        if (busy) LoadingBox()
+        else LazyVerticalGrid(GridCells.Adaptive(if (isTv) 170.dp else 120.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            items(results) { item -> PosterCard(item, api.imageUrl(item), isTv) { onItem(item) } }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+        Text("设置", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(20.dp))
+        FocusableCard(onClick = {}) {
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Text("服务器", color = TextDim, fontSize = 13.sp)
+                Text(session.serverUrl, color = TextMain, fontSize = 16.sp)
+                Spacer(Modifier.height(8.dp))
+                Text("账号", color = TextDim, fontSize = 13.sp)
+                Text(session.userName, color = TextMain, fontSize = 16.sp)
+                Spacer(Modifier.height(8.dp))
+                Text("设备类型", color = TextDim, fontSize = 13.sp)
+                Text(if (isTv) "Android TV" else "手机/平板", color = TextMain, fontSize = 16.sp)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        FocusableCard(onClick = {}) {
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Text("播放内核", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("普通片子用 mpv 内核；杜比视界片子自动切换 DV 内核（P7 转 P8.1），App 内播放不跳转。",
+                    color = TextDim, fontSize = 13.sp)
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = onLogout, modifier = Modifier.height(50.dp)) {
+            Text("退出登录", fontSize = 16.sp)
+        }
+    }
+}

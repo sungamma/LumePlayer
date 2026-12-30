@@ -1,0 +1,167 @@
+package app.lumeplayer.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.lumeplayer.data.EmbyApi
+import app.lumeplayer.data.LibraryView
+import app.lumeplayer.data.MediaItem
+import app.lumeplayer.data.MediaSource
+import app.lumeplayer.data.ServerSession
+import app.lumeplayer.data.SessionStore
+
+sealed interface Screen {
+    data object Home : Screen
+    data object Libraries : Screen
+    data object Search : Screen
+    data object Settings : Screen
+    data class LibraryItems(val library: LibraryView) : Screen
+    data class Detail(val itemId: String) : Screen
+    data class Player(val item: MediaItem, val source: MediaSource?) : Screen
+    data class Cast(val item: MediaItem, val source: MediaSource?) : Screen
+}
+
+@Composable
+fun LumePlayerApp() {
+    LumePlayerTheme {
+        val context = LocalContext.current
+        val store = remember { SessionStore(context) }
+        var session by remember { mutableStateOf(store.load()) }
+        val isTv = rememberIsTv()
+        val backStack = remember { mutableStateListOf<Screen>(Screen.Home) }
+        val current = backStack.last()
+
+        fun navigate(screen: Screen) { backStack.add(screen) }
+        fun goBack() { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
+        fun switchTab(screen: Screen) {
+            backStack.clear(); backStack.add(screen)
+        }
+
+        BackHandler(enabled = backStack.size > 1) { goBack() }
+
+        if (session == null) {
+            LoginScreen(onLoggedIn = { s -> store.save(s); session = s })
+            return@LumePlayerTheme
+        }
+        val api = remember(session) { EmbyApi(session) }
+        val inPlayer = current is Screen.Player || current is Screen.Cast
+
+        Row(Modifier.fillMaxSize().background(Bg)) {
+            if (isTv && !inPlayer) {
+                TvSideNav(current, onSelect = ::switchTab)
+            }
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when (val screen = current) {
+                        Screen.Home -> HomeScreen(api, isTv,
+                            onItem = { navigate(Screen.Detail(it.id)) },
+                            onLibrary = { navigate(Screen.LibraryItems(it)) })
+                        Screen.Libraries -> LibrariesScreen(api, isTv,
+                            onLibrary = { navigate(Screen.LibraryItems(it)) })
+                        Screen.Search -> SearchScreen(api, isTv,
+                            onItem = { navigate(Screen.Detail(it.id)) })
+                        Screen.Settings -> SettingsScreen(session!!, isTv,
+                            onLogout = { store.clear(); session = null; switchTab(Screen.Home) })
+                        is Screen.LibraryItems -> LibraryItemsScreen(api, screen.library, isTv,
+                            onItem = { navigate(Screen.Detail(it.id)) }, onBack = ::goBack)
+                        is Screen.Detail -> DetailScreen(api, screen.itemId, isTv,
+                            onPlay = { item, source -> navigate(Screen.Player(item, source)) },
+                            onCast = { item, source -> navigate(Screen.Cast(item, source)) },
+                            onBack = ::goBack)
+                        is Screen.Player -> PlayerScreen(api, screen.item, screen.source, isTv,
+                            onBack = ::goBack)
+                        is Screen.Cast -> CastScreen(api, screen.item, screen.source, isTv,
+                            onBack = ::goBack)
+                    }
+                }
+                if (!isTv && !inPlayer) {
+                    PhoneBottomNav(current, onSelect = ::switchTab)
+                }
+            }
+        }
+    }
+}
+
+private data class NavEntry(val screen: Screen, val label: String, val icon: ImageVector)
+
+private val navEntries = listOf(
+    NavEntry(Screen.Home, "首页", Icons.Filled.Home),
+    NavEntry(Screen.Libraries, "媒体库", Icons.Filled.LibraryBooks),
+    NavEntry(Screen.Search, "搜索", Icons.Filled.Search),
+    NavEntry(Screen.Settings, "设置", Icons.Filled.Settings),
+)
+
+@Composable
+private fun TvSideNav(current: Screen, onSelect: (Screen) -> Unit) {
+    Column(
+        Modifier.width(190.dp).fillMaxHeight().background(Surface1).padding(16.dp)
+    ) {
+        Text("LumePlayer", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("Native", color = Accent, fontSize = 13.sp)
+        Spacer(Modifier.height(28.dp))
+        navEntries.forEach { entry ->
+            val selected = current == entry.screen
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(if (selected) Surface2 else Color.Transparent)
+                    .focusableClickable { onSelect(entry.screen) }
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(entry.icon, entry.label, tint = if (selected) Accent else TextDim)
+                Spacer(Modifier.width(12.dp))
+                Text(entry.label, color = if (selected) TextMain else TextDim, fontSize = 16.sp)
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(Surface1).padding(vertical = 8.dp)
+    ) {
+        navEntries.forEach { entry ->
+            val selected = current == entry.screen
+            Column(
+                Modifier.weight(1f).focusableClickable { onSelect(entry.screen) }
+                    .padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(entry.icon, entry.label, tint = if (selected) Accent else TextDim)
+                Text(entry.label, color = if (selected) Accent else TextDim, fontSize = 11.sp)
+            }
+        }
+    }
+}
