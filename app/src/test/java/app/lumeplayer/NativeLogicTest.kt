@@ -1,6 +1,9 @@
 package app.lumeplayer
 
 import app.lumeplayer.data.DetailLogic
+import app.lumeplayer.data.DownloadLogic
+import app.lumeplayer.data.DownloadEntry
+import app.lumeplayer.data.DownloadStatus
 import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.EmbyApi
@@ -454,6 +457,42 @@ class NativeLogicTest {
         assertEquals(OrientationMode.Auto,
             OrientationMode.fromStorage("garbage"))
         assertEquals(OrientationMode.Auto, OrientationMode.fromStorage(null))
+    }
+
+    @Test fun downloadLogic() {
+        // 键区分服务器/条目/版本
+        assertTrue(DownloadLogic.keyFor("A", "1", "s1") !=
+            DownloadLogic.keyFor("B", "1", "s1"))
+        assertEquals(DownloadLogic.keyFor("A", "1", "s1"),
+            DownloadLogic.keyFor("A", "1", "s1"))
+        assertEquals("video.mkv", DownloadLogic.fileNameFor("mkv"))
+        assertEquals("video.mp4", DownloadLogic.fileNameFor("mp4,m4v"))
+        assertEquals("video.mkv", DownloadLogic.fileNameFor(null))
+        assertEquals("video.mkv", DownloadLogic.fileNameFor("../evil"))
+        assertEquals("1.50 GB", DownloadLogic.formatSize(1610612736))
+        // 编解码往返：条目/版本/流/状态保留，下载中重启变暂停
+        val item = MediaItem("id1", "片名", "Episode",
+            seriesName = "剧", seriesId = "s", indexNumber = 3,
+            parentIndexNumber = 1, serverKey = "A")
+        val source = MediaSource("src1", container = "mkv",
+            sizeBytes = 1000, streams = listOf(
+                MediaStream(0, "Video", codec = "hevc",
+                    videoRangeType = "DOVI", dvProfile = 7,
+                    width = 3840, height = 2160),
+                MediaStream(2, "Subtitle", codec = "srt",
+                    language = "chi", isExternal = true)))
+        val entry = DownloadEntry("k1", item, source, "video.mkv",
+            subtitleFiles = listOf("sub-2.srt"), totalBytes = 1000,
+            downloadedBytes = 400, status = DownloadStatus.Downloading)
+        val decoded = DownloadLogic.decode(
+            DownloadLogic.encode(listOf(entry)))
+        assertEquals(1, decoded.size)
+        assertEquals(DownloadStatus.Paused, decoded[0].status)
+        assertEquals("剧", decoded[0].item.seriesName)
+        assertEquals(7, decoded[0].source?.videoStream?.dvProfile)
+        assertEquals(listOf("sub-2.srt"), decoded[0].subtitleFiles)
+        assertEquals(0.4f, decoded[0].progress, 0.001f)
+        assertTrue(DownloadLogic.decode("bad").isEmpty())
     }
 
     @Test fun pipLogic() {
