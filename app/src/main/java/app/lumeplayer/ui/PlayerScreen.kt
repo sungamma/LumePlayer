@@ -111,6 +111,7 @@ import app.lumeplayer.player.EngineSelector
 import app.lumeplayer.player.PlayRequest
 import app.lumeplayer.player.PlaybackLog
 import app.lumeplayer.player.PlaybackReporter
+import app.lumeplayer.player.PlaybackTuningLogic
 import app.lumeplayer.player.TrackSelectionLogic
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -180,6 +181,10 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
 
     var playing by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
+    // 缓冲下载速度与本次缓冲起始时刻（提示分级用）
+    var downloadSpeedBps by remember { mutableLongStateOf(0L) }
+    var bufferingSinceMs by remember { mutableLongStateOf(0L) }
+    var hasStartedPlaying by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0) }
     var durationMs by remember { mutableLongStateOf(0) }
     var controlsVisible by remember { mutableStateOf(true) }
@@ -680,6 +685,22 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         if (activeSkip != null) runCatching { skipButtonFocus.requestFocus() }
         else if (!controlsVisible) runCatching { rootFocus.requestFocus() }
     }
+    // 缓冲时轮询下载速度（双内核），缓冲结束自动隐藏
+    LaunchedEffect(buffering) {
+        if (buffering) {
+            bufferingSinceMs = System.currentTimeMillis()
+            while (true) {
+                downloadSpeedBps = runCatching {
+                    engine.downloadSpeedBps()
+                }.getOrDefault(0)
+                delay(500)
+            }
+        } else {
+            downloadSpeedBps = 0
+            hasStartedPlaying = true
+        }
+    }
+
     // 手势/记录提示自动消失
     LaunchedEffect(gestureHint) {
         if (gestureHint != null) {
@@ -1260,7 +1281,23 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             }
         }
         if (buffering && error == null) {
-            CircularProgressIndicator(color = Accent, modifier = Modifier.align(Alignment.Center))
+            Column(Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = Accent)
+                Spacer(Modifier.height(12.dp))
+                val bufferingMs = if (bufferingSinceMs > 0)
+                    System.currentTimeMillis() - bufferingSinceMs else 0
+                Text(
+                    PlaybackTuningLogic.bufferingLabel(
+                        hasStartedPlaying, bufferingMs),
+                    color = Color.White, fontSize = 15.sp)
+                PlaybackTuningLogic.formatSpeed(downloadSpeedBps)
+                    ?.let { speedLabel ->
+                        Spacer(Modifier.height(4.dp))
+                        Text("下载速度 $speedLabel", color = Color.LightGray,
+                            fontSize = 13.sp)
+                    }
+            }
         }
         error?.let {
             Column(Modifier.align(Alignment.Center).padding(24.dp),
