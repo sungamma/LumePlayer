@@ -98,6 +98,18 @@ class EmbyApi(private val session: ServerSession?) {
         return Parser.parseItems(raw)
     }
 
+    /**
+     * NextUp「接下来」：每部在追的剧下一集待看的集。
+     * 带 MediaSources 以便首页点集直接播放选版本；Emby/Jellyfin 同接口。
+     */
+    suspend fun nextUp(limit: Int = 20): List<MediaItem> {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Shows/NextUp?UserId=${s.userId}&Limit=$limit" +
+            "&Fields=Overview,MediaSources&EnableUserData=true&ImageTypeLimit=1")
+        return Parser.parseItems(raw)
+    }
+
     suspend fun latestItems(parentId: String?, limit: Int = 20): List<MediaItem> {
         val s = requireSession()
         val parent = if (parentId != null) "&ParentId=$parentId" else ""

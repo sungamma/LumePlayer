@@ -107,4 +107,34 @@ object SeriesLogic {
             ?: sorted.firstOrNull { !it.played }
             ?: sorted.firstOrNull()
     }
+
+    /**
+     * 下一集（纯逻辑，可单测）：按季号、集号排序后取当前集的下一集，
+     * 季末自动跨到下一季第一集，最后一集返回 null。
+     * 当前集不在列表里时（如列表数据较旧）按季/集号定位其后第一集；
+     * 季/集号也缺失时无法定位，返回 null。
+     */
+    fun nextEpisode(episodes: List<MediaItem>, current: MediaItem): MediaItem? {
+        val sorted = sortedEpisodes(episodes)
+        val index = sorted.indexOfFirst { it.id == current.id }
+        if (index >= 0) return sorted.getOrNull(index + 1)
+        val season = current.parentIndexNumber ?: return null
+        val episode = current.indexNumber ?: return null
+        return sorted.firstOrNull {
+            val s = it.parentIndexNumber ?: Int.MAX_VALUE
+            val e = it.indexNumber ?: Int.MAX_VALUE
+            s > season || (s == season && e > episode)
+        }
+    }
+
+    /**
+     * 切集时选版本（纯逻辑，可单测）：优先与上一集同名的版本
+     * （如整季都是「4K 杜比」版），没有同名时用第一个（服务器首选）；
+     * 该集没有版本信息时返回 null，播放时不带 MediaSourceId。
+     */
+    fun pickEpisodeSource(episode: MediaItem,
+                          preferredSourceName: String?): MediaSource? =
+        episode.mediaSources.firstOrNull {
+            preferredSourceName != null && it.name == preferredSourceName
+        } ?: episode.mediaSources.firstOrNull()
 }

@@ -159,6 +159,55 @@ class NativeLogicTest {
         assertEquals(null, SeriesLogic.pickContinueEpisode(emptyList()))
     }
 
+    @Test fun nextEpisodeSameSeason() {
+        val eps = listOf(episode(1, 1), episode(1, 2), episode(1, 3))
+        assertEquals("s1e2", SeriesLogic.nextEpisode(eps, eps[0])?.id)
+        assertEquals("s1e3", SeriesLogic.nextEpisode(eps, eps[1])?.id)
+    }
+
+    @Test fun nextEpisodeCrossesSeasonBoundary() {
+        val eps = listOf(episode(1, 1), episode(1, 2), episode(2, 1), episode(2, 2))
+        // 季末最后一集的下一集是下一季第一集（跨季连播）
+        assertEquals("s2e1", SeriesLogic.nextEpisode(eps, eps[1])?.id)
+    }
+
+    @Test fun nextEpisodeLastReturnsNull() {
+        val eps = listOf(episode(1, 1), episode(2, 1))
+        assertEquals(null, SeriesLogic.nextEpisode(eps, eps[1]))
+        assertEquals(null, SeriesLogic.nextEpisode(emptyList(), eps[0]))
+    }
+
+    @Test fun nextEpisodeHandlesShuffledInput() {
+        val eps = listOf(episode(2, 2), episode(1, 2), episode(2, 1), episode(1, 1))
+        assertEquals("s1e2", SeriesLogic.nextEpisode(eps, episode(1, 1))?.id)
+        assertEquals("s2e1", SeriesLogic.nextEpisode(eps, episode(1, 2))?.id)
+        assertEquals(null, SeriesLogic.nextEpisode(eps, episode(2, 2)))
+    }
+
+    @Test fun nextEpisodeCurrentNotInListFallsBackToNumbers() {
+        val eps = listOf(episode(1, 1), episode(1, 3), episode(2, 1))
+        // 当前集不在列表（如 S1E2 数据较旧）：按季/集号取其后第一集
+        val missing = episode(1, 2).copy(id = "not-in-list")
+        assertEquals("s1e3", SeriesLogic.nextEpisode(eps, missing)?.id)
+        val beyond = episode(3, 1).copy(id = "not-in-list")
+        assertEquals(null, SeriesLogic.nextEpisode(eps, beyond))
+        // 季/集号缺失且不在列表：无法定位
+        val unknown = MediaItem(id = "x", name = "?", type = "Episode")
+        assertEquals(null, SeriesLogic.nextEpisode(eps, unknown))
+    }
+
+    @Test fun pickEpisodeSourcePrefersSameName() {
+        val ep = episode(1, 2).copy(mediaSources = listOf(
+            MediaSource(id = "a", name = "1080p"),
+            MediaSource(id = "b", name = "4K 杜比"),
+        ))
+        // 沿用上一集的版本名；没有同名/没给偏好时用第一个；无版本返回 null
+        assertEquals("b", SeriesLogic.pickEpisodeSource(ep, "4K 杜比")?.id)
+        assertEquals("a", SeriesLogic.pickEpisodeSource(ep, "不存在的版本")?.id)
+        assertEquals("a", SeriesLogic.pickEpisodeSource(ep, null)?.id)
+        assertEquals(null, SeriesLogic.pickEpisodeSource(episode(1, 3), "4K 杜比"))
+    }
+
     @Test fun defaultSubtitlePrefersChinese() {
         val c = listOf(
             SubtitleLogic.Candidate("eng", isDefault = true),
