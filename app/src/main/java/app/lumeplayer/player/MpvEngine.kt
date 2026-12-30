@@ -66,7 +66,7 @@ class MpvEngine(private val context: Context) : PlayerEngine {
 
     private fun ensureMpv() {
         if (mpv != null) return
-        val m = MPVLib.create(context)
+        val m = MPVLib.create(context) ?: return
         m.setOptionString("vo", "gpu")
         m.setOptionString("gpu-context", "android")
         m.setOptionString("hwdec", "mediacodec")
