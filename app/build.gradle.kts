@@ -4,6 +4,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// 版本号可由 CI 注入：gradle -PlumeVersionName=0.2.0 -PlumeVersionCode=200
+val lumeVersionName = (project.findProperty("lumeVersionName") as String?) ?: "0.1.0"
+val lumeVersionCode = (project.findProperty("lumeVersionCode") as String?)?.toIntOrNull() ?: 1
+// 正式签名可由 CI 环境变量注入（GitHub Secrets），未配置时 release 包用 debug 签名
+val keystorePath = System.getenv("KEYSTORE_PATH")
+
 android {
     namespace = "app.lumeplayer"
     compileSdk = 35
@@ -13,12 +19,24 @@ android {
         applicationId = "app.lumeplayer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = lumeVersionCode
+        versionName = lumeVersionName
+    }
+
+    signingConfigs {
+        create("release") {
+            if (keystorePath != null) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName(if (keystorePath != null) "release" else "debug")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
