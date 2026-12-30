@@ -63,14 +63,24 @@ class PlaybackReporter(
     }
 
     fun stop(engine: PlayerEngine) {
-        job?.cancel(); job = null
         val pos = engine.positionMs().takeIf { it > 0 } ?: lastPositionMs
-        val duration = engine.durationMs()
+        stopAt(pos, engine.durationMs())
+    }
+
+    /**
+     * 以指定位置停止上报并按接近片尾规则标记已看。
+     * 连播切集时用：播完瞬间引擎位置可能已归零，调用方把结束时的
+     * 位置/时长传进来，保证上一集正确标已看、新集再单独上报开始。
+     */
+    fun stopAt(positionMs: Long, durationMs: Long) {
+        job?.cancel(); job = null
+        val pos = positionMs.takeIf { it > 0 } ?: lastPositionMs
         scope.launch(Dispatchers.IO) {
             runCatching {
                 api.reportStopped(itemId, mediaSourceId, Ticks.msToTicks(pos), playSessionId)
             }
-            if (duration > 0 && (pos >= duration * 0.9 || duration - pos < 30_000)) {
+            if (durationMs > 0 &&
+                (pos >= durationMs * 0.9 || durationMs - pos < 30_000)) {
                 runCatching { api.markPlayed(itemId) }
             }
         }

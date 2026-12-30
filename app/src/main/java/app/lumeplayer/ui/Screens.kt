@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +55,7 @@ import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
+import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.ServerSession
 import app.lumeplayer.CrashLog
@@ -686,6 +688,9 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit) {
 
 @Composable
 fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val playerSettings = remember { PlayerSettings(context) }
+    var autoPlayNext by remember { mutableStateOf(playerSettings.autoPlayNext) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
         Text("设置", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(20.dp))
@@ -708,6 +713,23 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
                 Text("播放内核", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text("普通片子用 mpv 内核；杜比视界片子自动切换 DV 内核（P7 转 P8.1），App 内播放不跳转。",
                     color = TextDim, fontSize = 13.sp)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        StaticCard {
+            Row(Modifier.fillMaxWidth().padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("自动连播", color = TextMain, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold)
+                    Text("一集播完弹出「下一集」卡片，倒计时后自动播放下一集（可跨季）；关闭后播完直接返回。",
+                        color = TextDim, fontSize = 13.sp)
+                }
+                Spacer(Modifier.width(16.dp))
+                Switch(checked = autoPlayNext, onCheckedChange = {
+                    autoPlayNext = it
+                    playerSettings.autoPlayNext = it
+                })
             }
         }
         Spacer(Modifier.height(16.dp))

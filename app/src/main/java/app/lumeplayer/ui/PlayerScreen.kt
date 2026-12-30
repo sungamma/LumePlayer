@@ -19,12 +19,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -35,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -46,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -58,6 +64,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -66,6 +73,8 @@ import androidx.media3.ui.SubtitleView
 import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
+import app.lumeplayer.data.PlayerSettings
+import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.Ticks
 import app.lumeplayer.player.DlnaCast
 import app.lumeplayer.player.DlnaDevice
@@ -84,6 +93,10 @@ import kotlinx.coroutines.launch
  * 控制栏隐藏时左右快进退、上下/确认呼出控制栏；显示时方向键在
  * 返回/播放/音轨/字幕/倍速等按钮间移动焦点，确认键触发，
  * 无操作自动隐藏并把焦点交还根节点（恢复左右快进退）。
+ * 剧集连播：进入时后台拉全季集列表，播完弹「下一集」卡片倒计时
+ * 自动切集（跨季，设置里可关）；控制栏「选集」可手动换集。
+ * 切集不退出播放页：上一集停止上报/标已看，新集重新协商上报，
+ * 版本沿用同名版本，内核不同（DV/mpv）时换引擎并重新挂画面。
  */
 @Composable
 fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolean,
@@ -91,9 +104,24 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
-    val engineKind = remember(source) { EngineSelector.select(source) }
-    val engine = remember(engineKind) { EngineSelector.create(context, engineKind) }
+    // 当前播放的集/版本可变（连播/选集切集），初始值来自进入参数
+    var currentItem by remember { mutableStateOf(item) }
+    var currentSource by remember { mutableStateOf(source) }
+    val engineKind = EngineSelector.select(currentSource)
+    var engine by remember {
+        mutableStateOf(EngineSelector.create(context, EngineSelector.select(source)))
+    }
     var reporter by remember { mutableStateOf<PlaybackReporter?>(null) }
+    var surfaceView by remember { mutableStateOf<SurfaceView?>(null) }
+    // 全季集列表（连播找下一集 + 选集面板共用），进入剧集时后台拉取
+    var episodes by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var episodesSeriesId by remember { mutableStateOf<String?>(null) }
+    val autoPlayNext = remember { PlayerSettings(context).autoPlayNext }
+    var nextPrompt by remember { mutableStateOf<MediaItem?>(null) }
+    var nextCountdown by remember { mutableStateOf(10) }
+    var episodeDialog by remember { mutableStateOf(false) }
+    var loadGeneration by remember { mutableStateOf(0) }
+    var endedItemId by remember { mutableStateOf<String?>(null) }
 
     var playing by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
@@ -105,8 +133,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     var trackDialog by remember { mutableStateOf<String?>(null) } // "audio" / "subtitle"
     // 先按媒体源元数据（宽/高/旋转）预判宽高比与方向，竖屏视频一进来
     // 就竖屏、不先横屏闪一下；引擎报实际尺寸后校正（见 onVideoSize）
-    val metadataAspect = remember(source) {
-        val stream = source?.videoStream
+    val metadataAspect = remember(currentSource) {
+        val stream = currentSource?.videoStream
         PlayerOrientationLogic.displayAspect(
             stream?.width, stream?.height, stream?.rotation ?: 0)
     }
@@ -121,14 +149,133 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     val audioButtonFocus = remember { FocusRequester() }
     val subtitleButtonFocus = remember { FocusRequester() }
     val retryButtonFocus = remember { FocusRequester() }
+    val episodeButtonFocus = remember { FocusRequester() }
+    val nextPlayButtonFocus = remember { FocusRequester() }
     var focusButtonsOnShow by remember { mutableStateOf(isTv) }
     var controlsInteraction by remember { mutableStateOf(0) }
     var lastTrackDialogKind by remember { mutableStateOf<String?>(null) }
+    var episodeDialogOpened by remember { mutableStateOf(false) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     fun showControls(focusButtons: Boolean) {
         controlsVisible = true
         controlsInteraction++
         if (focusButtons) focusButtonsOnShow = true
+    }
+
+    fun aspectOf(src: MediaSource?): Float? {
+        val stream = src?.videoStream
+        return PlayerOrientationLogic.displayAspect(
+            stream?.width, stream?.height, stream?.rotation ?: 0)
+    }
+
+    /** 拉全季集列表（已拉过同一部剧直接用缓存）；失败返回空，不阻断播放。 */
+    suspend fun ensureEpisodes(seriesId: String?): List<MediaItem> {
+        if (seriesId.isNullOrBlank()) return emptyList()
+        if (episodesSeriesId == seriesId && episodes.isNotEmpty()) return episodes
+        val eps = runCatching { api.episodes(seriesId) }.getOrDefault(emptyList())
+        if (eps.isNotEmpty()) { episodes = eps; episodesSeriesId = seriesId }
+        return eps
+    }
+
+    /**
+     * 加载一集/一部片并上报开始：先 PlaybackInfo 协商拿服务器
+     * PlaySessionId，再直连+上报（对照原版）。generation 防快速切集时
+     * 旧协商晚到覆盖新集。重试时不重新协商、不新建上报。
+     */
+    fun startPlayback(target: MediaItem, targetSource: MediaSource?,
+                      startPositionMs: Long, isRetry: Boolean = false) {
+        loadGeneration++
+        val generation = loadGeneration
+        val eng = engine
+        scope.launch {
+            val negotiation = if (!isRetry)
+                api.negotiatePlayback(target.id, targetSource?.id) else null
+            if (generation != loadGeneration) return@launch
+            val url = api.directStreamUrl(target.id,
+                negotiation?.mediaSourceId ?: targetSource?.id,
+                negotiation?.playSessionId)
+            if (!isRetry) {
+                PlaybackLog.start(context, eng.kind, url)
+                PlaybackLog.log("play ${target.id} negotiation=" +
+                    if (negotiation != null) "ok" else "fallback-no-session")
+            } else PlaybackLog.log("retry ${target.id}")
+            error = null; buffering = true
+            positionMs = startPositionMs
+            durationMs = target.runTimeTicks?.let { Ticks.ticksToMs(it) } ?: 0
+            eng.load(PlayRequest(
+                url = url,
+                headers = api.streamHeaders(),
+                title = target.displayTitle,
+                startPositionMs = startPositionMs,
+            ))
+            if (speed != 1f) eng.setSpeed(speed)
+            if (!isRetry) {
+                val r = PlaybackReporter(api, target.id,
+                    negotiation?.mediaSourceId ?: targetSource?.id, scope,
+                    negotiation?.playSessionId)
+                reporter = r
+                r.start(eng)
+            }
+        }
+    }
+
+    /**
+     * 切到另一集（连播/选集共用），不退出播放页：
+     * 上一集停止上报（接近片尾自动标已看），版本沿用同名版本，
+     * DV/mpv 内核不同时换引擎并把现有画面重新挂上。
+     */
+    fun switchToEpisode(next: MediaItem) {
+        if (next.id == currentItem.id) return
+        val nextSource = SeriesLogic.pickEpisodeSource(next, currentSource?.name)
+        reporter?.stop(engine); reporter = null
+        nextPrompt = null; episodeDialog = false; trackDialog = null
+        endedItemId = null; error = null
+        val neededKind = EngineSelector.select(nextSource)
+        if (neededKind != engine.kind) {
+            engine.release()
+            val newEngine = EngineSelector.create(context, neededKind)
+            engine = newEngine
+            surfaceView?.let { newEngine.attach(it) }
+            subtitleView?.setCues(emptyList())
+        }
+        currentItem = next; currentSource = nextSource
+        aspectOf(nextSource)?.let { videoAspect = it }
+        controlsVisible = true; controlsInteraction++
+        val startMs = if (next.played) 0
+            else Ticks.ticksToMs(next.playbackPositionTicks)
+        startPlayback(next, nextSource, startMs)
+    }
+
+    /**
+     * 一集播完：先以结束位置停止上报/标已看；自动连播开且有下一集时
+     * 弹「下一集」卡片倒计时（跨季），否则正常退出（最后一集/电影/关连播）。
+     */
+    fun handleEnded(pos: Long, dur: Long) {
+        if (endedItemId == currentItem.id) return
+        if (dur > 0 && pos < dur - 30_000) {
+            // 远未播完就结束：不当作播完退出，提示重试
+            error = "播放提前结束（${Ticks.formatMs(pos)} / ${Ticks.formatMs(dur)}），可点重试"
+            return
+        }
+        endedItemId = currentItem.id
+        reporter?.stopAt(pos, dur); reporter = null
+        val finished = currentItem
+        if (!autoPlayNext || finished.type != "Episode" ||
+            finished.seriesId.isNullOrBlank()) {
+            onBack(); return
+        }
+        scope.launch {
+            val eps = ensureEpisodes(finished.seriesId)
+            if (currentItem.id != finished.id) return@launch
+            val next = SeriesLogic.nextEpisode(eps, finished)
+            if (next == null) onBack()
+            else {
+                controlsVisible = false
+                nextCountdown = 10
+                nextPrompt = next
+            }
+        }
     }
 
     // 方向跟随视频：竖屏视频竖屏播、横屏/方形横屏播（传感器版可翻转
@@ -160,31 +307,6 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         controller?.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
-        // 引擎回调可能来自 mpv 事件线程，统一切回主线程再动界面/导航
-        val main = Handler(Looper.getMainLooper())
-        engine.onStateChanged = { p, b -> main.post { playing = p; buffering = b } }
-        engine.onVideoSize = { w, h, par, rot ->
-            main.post {
-                // 实际尺寸校正预判：宽高比与方向都跟随（双内核都回调，
-                // mpv 报的是含旋转的显示尺寸 dwidth/dheight）
-                PlayerOrientationLogic.displayAspect(w, h, rot, par)
-                    ?.let { videoAspect = it }
-            }
-        }
-        engine.onEnded = {
-            main.post {
-                val pos = engine.positionMs(); val dur = engine.durationMs()
-                PlaybackLog.log("ended pos=$pos dur=$dur")
-                if (dur > 0 && pos < dur - 30_000) {
-                    // 远未播完就结束：不当作播完退出，提示重试
-                    error = "播放提前结束（${Ticks.formatMs(pos)} / ${Ticks.formatMs(dur)}），可点重试"
-                } else onBack()
-            }
-        }
-        engine.onError = { msg ->
-            main.post { PlaybackLog.log("error shown: $msg"); error = msg; buffering = false }
-        }
-        engine.onSubtitleCues = { cues -> main.post { subtitleView?.setCues(cues) } }
         onDispose {
             PlaybackLog.log("player dispose")
             if (!isTv && prevOrientation != null)
@@ -195,33 +317,42 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
-    LaunchedEffect(retryCount) {
+    // 引擎回调每次重组重新绑定：切集可能换引擎（DV/mpv），回调里读到的
+    // currentItem/episodes 等状态也始终是最新值。回调可能来自 mpv 事件
+    // 线程，统一切回主线程再动界面/导航。
+    SideEffect {
+        val eng = engine
+        eng.onStateChanged = { p, b -> mainHandler.post { playing = p; buffering = b } }
+        eng.onVideoSize = { w, h, par, rot ->
+            mainHandler.post {
+                // 实际尺寸校正预判：宽高比与方向都跟随（双内核都回调，
+                // mpv 报的是含旋转的显示尺寸 dwidth/dheight）
+                PlayerOrientationLogic.displayAspect(w, h, rot, par)
+                    ?.let { videoAspect = it }
+            }
+        }
+        eng.onEnded = {
+            mainHandler.post {
+                val pos = eng.positionMs(); val dur = eng.durationMs()
+                PlaybackLog.log("ended pos=$pos dur=$dur")
+                if (eng === engine) handleEnded(pos, dur)
+            }
+        }
+        eng.onError = { msg ->
+            mainHandler.post {
+                PlaybackLog.log("error shown: $msg"); error = msg; buffering = false
+            }
+        }
+        eng.onSubtitleCues = { cues -> mainHandler.post { subtitleView?.setCues(cues) } }
+    }
+    LaunchedEffect(Unit) {
         // 控制栏显示时焦点在按钮区，不抢回根节点
         if (!controlsVisible) runCatching { rootFocus.requestFocus() }
-        // 对照原版：先 PlaybackInfo 协商拿服务器 PlaySessionId，再直连+上报
-        val negotiation = if (retryCount == 0)
-            api.negotiatePlayback(item.id, source?.id) else null
-        val url = api.directStreamUrl(item.id,
-            negotiation?.mediaSourceId ?: source?.id, negotiation?.playSessionId)
-        if (retryCount == 0) {
-            PlaybackLog.start(context, engineKind, url)
-            PlaybackLog.log("negotiation=" +
-                if (negotiation != null) "ok" else "fallback-no-session")
-        } else PlaybackLog.log("retry #$retryCount")
-        error = null; buffering = true
-        engine.load(PlayRequest(
-            url = url,
-            headers = api.streamHeaders(),
-            title = item.displayTitle,
-            startPositionMs = if (retryCount == 0)
-                Ticks.ticksToMs(item.playbackPositionTicks) else positionMs,
-        ))
-        if (retryCount == 0) {
-            val r = PlaybackReporter(api, item.id,
-                negotiation?.mediaSourceId ?: source?.id, scope,
-                negotiation?.playSessionId)
-            reporter = r
-            r.start(engine)
+        startPlayback(currentItem, currentSource,
+            Ticks.ticksToMs(currentItem.playbackPositionTicks))
+        // 剧集后台拉全季集列表，供播完连播与选集面板用（不阻断播放）
+        if (currentItem.type == "Episode") {
+            scope.launch { ensureEpisodes(currentItem.seriesId) }
         }
         while (true) {
             positionMs = engine.positionMs()
@@ -229,24 +360,47 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             delay(500)
         }
     }
+    LaunchedEffect(retryCount) {
+        if (retryCount > 0) {
+            endedItemId = null
+            startPlayback(currentItem, currentSource, positionMs, isRetry = true)
+        }
+    }
+    // 「下一集」卡片倒计时：到时自动切集；TV 焦点落在「立即播放」
+    LaunchedEffect(nextPrompt) {
+        val next = nextPrompt ?: return@LaunchedEffect
+        if (isTv) {
+            delay(50)
+            runCatching { nextPlayButtonFocus.requestFocus() }
+        }
+        while (nextCountdown > 0) {
+            delay(1000)
+            if (nextPrompt?.id != next.id) return@LaunchedEffect
+            nextCountdown--
+        }
+        if (nextPrompt?.id == next.id) switchToEpisode(next)
+    }
     // 无操作 5 秒自动隐藏控制栏；按键/点击都会重置倒计时，
     // 对话框打开期间不隐藏（选完轨道回来控制栏还在）
-    LaunchedEffect(controlsVisible, playing, controlsInteraction, trackDialog) {
+    LaunchedEffect(controlsVisible, playing, controlsInteraction, trackDialog,
+                   episodeDialog, nextPrompt) {
         if (PlayerRemoteLogic.shouldAutoHide(
-                controlsVisible, playing, trackDialog != null)) {
+                controlsVisible, playing,
+                trackDialog != null || episodeDialog || nextPrompt != null)) {
             delay(5000)
             controlsVisible = false
         }
     }
     // 焦点进出按钮区：遥控器呼出控制栏时聚焦播放/暂停按钮，
     // 控制栏隐藏后焦点交还根节点（左右键恢复快进退）
-    LaunchedEffect(controlsVisible, focusButtonsOnShow, error) {
+    LaunchedEffect(controlsVisible, focusButtonsOnShow, error, nextPrompt) {
         when {
             controlsVisible && focusButtonsOnShow -> {
                 runCatching { playButtonFocus.requestFocus() }
                 focusButtonsOnShow = false
             }
-            !controlsVisible && error == null ->
+            // 下一集卡片显示时焦点在卡片按钮上，不抢回根节点
+            !controlsVisible && error == null && nextPrompt == null ->
                 runCatching { rootFocus.requestFocus() }
         }
     }
@@ -259,6 +413,15 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 if (lastTrackDialogKind == "audio") audioButtonFocus.requestFocus()
                 else subtitleButtonFocus.requestFocus()
             }
+        }
+    }
+    // 选集面板关闭后，焦点回到「选集」按钮
+    LaunchedEffect(episodeDialog) {
+        if (!episodeDialog && episodeDialogOpened) {
+            episodeDialogOpened = false
+            controlsInteraction++
+            delay(50)
+            runCatching { episodeButtonFocus.requestFocus() }
         }
     }
     // 播放失败时 TV 焦点落到「重试」，遥控器可直接确认
@@ -290,7 +453,9 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 // 分工判定在 PlayerRemoteLogic：控制栏显示时方向键/确认键
                 // 放行给按钮区做焦点移动与触发，根节点不再拦截
                 when (PlayerRemoteLogic.decide(
-                    controlsVisible, trackDialog != null, remoteKey)) {
+                    controlsVisible,
+                    trackDialog != null || episodeDialog || nextPrompt != null,
+                    remoteKey)) {
                     PlayerKeyAction.SeekBack -> {
                         engine.seekTo(positionMs - 10_000)
                         showControls(focusButtons = true); true
@@ -320,8 +485,11 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             .pointerInput(Unit) {
                 // 手机触摸不变：点按显隐控制栏（不抢按钮焦点）
                 detectTapGestures(onTap = {
-                    if (controlsVisible) controlsVisible = false
-                    else showControls(focusButtons = false)
+                    // 下一集卡片显示时点按不呼出控制栏，避免盖住卡片
+                    if (nextPrompt == null) {
+                        if (controlsVisible) controlsVisible = false
+                        else showControls(focusButtons = false)
+                    }
                 })
             }
     ) {
@@ -341,7 +509,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             } else Modifier.fillMaxSize()
             AndroidView(
                 factory = { ctx ->
-                    SurfaceView(ctx).also { engine.attach(it) }
+                    SurfaceView(ctx).also { surfaceView = it; engine.attach(it) }
                 },
                 modifier = videoModifier,
             )
@@ -370,6 +538,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                         subtitleView = this
                     }
                 },
+                onRelease = { if (subtitleView === it) subtitleView = null },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -399,7 +568,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PlayerControlButton("‹ 返回") { onBack() }
                     Spacer(Modifier.width(10.dp))
-                    Text(item.displayTitle, color = Color.White, fontSize = 17.sp,
+                    Text(currentItem.displayTitle, color = Color.White, fontSize = 17.sp,
                         fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Text(if (engineKind == EngineKind.DV) "DV 内核" else "mpv 内核",
                         color = Accent, fontSize = 13.sp)
@@ -437,10 +606,62 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     PlayerControlButton("字幕", requester = subtitleButtonFocus) {
                         lastTrackDialogKind = "subtitle"; trackDialog = "subtitle"
                     }
+                    if (currentItem.type == "Episode") {
+                        PlayerControlButton("选集", requester = episodeButtonFocus) {
+                            episodeDialogOpened = true; episodeDialog = true
+                            controlsInteraction++
+                            if (episodes.isEmpty()) scope.launch {
+                                ensureEpisodes(currentItem.seriesId)
+                            }
+                        }
+                    }
                     PlayerControlButton("${speed}x") {
                         speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; else -> 1f }
                         engine.setSpeed(speed)
                         controlsInteraction++
+                    }
+                }
+            }
+        }
+        nextPrompt?.let { next ->
+            // 下一集卡片：倒计时自动切集，可立即播放或取消（取消=播完返回）
+            Column(
+                Modifier.align(Alignment.BottomEnd).padding(20.dp)
+                    .width(if (isTv) 380.dp else 320.dp)
+                    .background(Surface1.copy(alpha = 0.95f), RoundedCornerShape(16.dp))
+                    .padding(16.dp)
+            ) {
+                Text("下一集 · ${nextCountdown} 秒后自动播放",
+                    color = Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.width(128.dp).aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(8.dp)).background(Surface2)) {
+                        api.imageUrl(next, "Primary", 480)?.let {
+                            SafeAsyncImage(it, next.name, Modifier.matchParentSize())
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(next.displayTitle, color = Color.White, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis)
+                        next.overview?.let {
+                            Spacer(Modifier.height(4.dp))
+                            Text(it, color = TextDim, fontSize = 12.sp, lineHeight = 16.sp,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PlayerControlButton("▶ 立即播放（${nextCountdown}s）",
+                        requester = nextPlayButtonFocus, primary = true) {
+                        switchToEpisode(next)
+                    }
+                    PlayerControlButton("取消") {
+                        nextPrompt = null
+                        onBack()
                     }
                 }
             }
@@ -494,6 +715,84 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             },
             confirmButton = {
                 TextButton(onClick = { trackDialog = null }) { Text("关闭") }
+            },
+        )
+    }
+
+    if (episodeDialog) {
+        // 选集面板：季切换（跨季可选）+ 集列表，当前集标 ▶ 并初始聚焦，
+        // 点选直接换集（不退出播放页）；遥控器上下移动、确认选择
+        val seasonNumbers = episodes.map { it.parentIndexNumber }
+            .distinct().sortedWith(compareBy { it ?: Int.MAX_VALUE })
+        var selectedSeason by remember(currentItem.id) {
+            mutableStateOf(currentItem.parentIndexNumber)
+        }
+        val seasonEpisodes = episodes.filter { it.parentIndexNumber == selectedSeason }
+        val listState = rememberLazyListState()
+        val currentRowFocus = remember { FocusRequester() }
+        LaunchedEffect(episodeDialog, selectedSeason, episodes) {
+            if (selectedSeason == currentItem.parentIndexNumber) {
+                val index = seasonEpisodes.indexOfFirst { it.id == currentItem.id }
+                if (index >= 0) {
+                    listState.scrollToItem(index)
+                    delay(50)
+                    runCatching { currentRowFocus.requestFocus() }
+                }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { episodeDialog = false },
+            title = { Text("选集") },
+            text = {
+                Column {
+                    if (seasonNumbers.size > 1) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(seasonNumbers) { season ->
+                                val label = episodes.firstOrNull {
+                                    it.parentIndexNumber == season
+                                }?.seasonName ?: when (season) {
+                                    null -> "其他"
+                                    0 -> "特别篇"
+                                    else -> "第 $season 季"
+                                }
+                                Chip(label, season == selectedSeason) {
+                                    selectedSeason = season
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    if (episodes.isEmpty()) {
+                        Text("正在加载选集…", color = TextDim)
+                    } else if (seasonEpisodes.isEmpty()) {
+                        Text("这一季还没有集", color = TextDim)
+                    } else {
+                        LazyColumn(state = listState,
+                            modifier = Modifier.heightIn(max = 420.dp)) {
+                            items(seasonEpisodes) { ep ->
+                                val isCurrent = ep.id == currentItem.id
+                                val label = listOfNotNull(
+                                    if (isCurrent) "▶ 正在播放" else null,
+                                    ep.indexNumber?.let { "第 $it 集" },
+                                    ep.name.ifBlank { null },
+                                    if (ep.played) "✓ 已看" else null,
+                                    if (!ep.played && ep.progressFraction > 0f)
+                                        "看到 ${(ep.progressFraction * 100).toInt()}%"
+                                    else null,
+                                ).joinToString(" · ")
+                                DialogChoiceRow(label, selected = isCurrent,
+                                    requester = if (isCurrent) currentRowFocus else null,
+                                ) {
+                                    if (isCurrent) episodeDialog = false
+                                    else switchToEpisode(ep)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { episodeDialog = false }) { Text("关闭") }
             },
         )
     }
