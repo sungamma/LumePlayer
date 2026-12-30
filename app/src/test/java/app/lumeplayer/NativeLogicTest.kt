@@ -55,6 +55,8 @@ import app.lumeplayer.ui.PipLogic
 import app.lumeplayer.player.PlaybackTuningLogic
 import app.lumeplayer.ui.PlayerOrientation
 import app.lumeplayer.ui.PlayerOrientationLogic
+import app.lumeplayer.ui.SeedColorLogic
+import app.lumeplayer.ui.ThemeMode
 import app.lumeplayer.ui.PlayerRemoteLogic
 import app.lumeplayer.ui.RemoteKey
 import org.junit.Assert.assertEquals
@@ -1147,6 +1149,51 @@ class NativeLogicTest {
             0, 1000f, 1000f, 90_000))
         // 片长未知不乱跳
         assertEquals(5_000L, PlayerGestureLogic.seekTargetMs(5_000, 500f, 1000f, 0))
+    }
+
+    @Test fun gestureSeekVelocitySensitive() {
+        val twoHours = 7_200_000L
+        // 慢滑精细：2 小时长片整屏慢滑 90 秒，1/20 屏约 4.5 秒
+        assertEquals(90_000L, PlayerGestureLogic.seekDeltaMs(
+            1000f, 1000f, twoHours, velocityPxPerSec = 100f))
+        assertEquals(4_500L, PlayerGestureLogic.seekDeltaMs(
+            50f, 1000f, twoHours, velocityPxPerSec = 100f))
+        // 快滑大跨度：2.5 屏/秒增益 8，整屏一甩 12 分钟
+        assertEquals(720_000L, PlayerGestureLogic.seekDeltaMs(
+            1000f, 1000f, twoHours, velocityPxPerSec = 2500f))
+        // 中速增益介于两者之间且单调
+        val mid = PlayerGestureLogic.seekDeltaMs(
+            1000f, 1000f, twoHours, velocityPxPerSec = 1000f)
+        assertTrue(mid in 90_001L until 720_000L)
+        // 短片灵敏度按片长缩放：10 分钟片整屏慢滑 20 秒
+        assertEquals(20_000L, PlayerGestureLogic.seekDeltaMs(
+            1000f, 1000f, 600_000, velocityPxPerSec = 100f))
+        // 方向与无效输入
+        assertEquals(-90_000L, PlayerGestureLogic.seekDeltaMs(
+            -1000f, 1000f, twoHours, velocityPxPerSec = -100f))
+        assertEquals(0L, PlayerGestureLogic.seekDeltaMs(
+            100f, 1000f, 0, velocityPxPerSec = 100f))
+    }
+
+    @Test fun seedColorPaletteAndThemeMigration() {
+        // 种子色派生：暗色背景深、亮色背景浅，强调色色相跟随种子
+        fun lum(argb: Int) = ((argb shr 16) and 0xFF) +
+            ((argb shr 8) and 0xFF) + (argb and 0xFF)
+        val dark = SeedColorLogic.paletteArgb(0xFFF472B6.toInt(), true)
+        val light = SeedColorLogic.paletteArgb(0xFFF472B6.toInt(), false)
+        assertTrue(lum(dark[0]) < 150)
+        assertTrue(lum(light[0]) > 600)
+        assertTrue(lum(dark[4]) > 600)
+        assertTrue(lum(light[4]) < 250)
+        // 自定义色相往返
+        val seed = SeedColorLogic.seedFromHue(120f)
+        assertEquals(120f, SeedColorLogic.hueOf(seed), 2f)
+        assertTrue(SeedColorLogic.PRESETS.size >= 6)
+        // 旧主题值迁移
+        assertEquals(ThemeMode.System, ThemeMode.fromStorage("Dynamic"))
+        assertEquals(ThemeMode.Dark, ThemeMode.fromStorage("Brand"))
+        assertEquals(ThemeMode.Light, ThemeMode.fromStorage("Light"))
+        assertEquals(ThemeMode.System, ThemeMode.fromStorage(null))
     }
 
     @Test fun gestureBrightnessVolumeFraction() {

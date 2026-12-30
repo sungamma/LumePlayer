@@ -636,8 +636,13 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
      * 一集播完：先以结束位置停止上报/标已看；自动连播开且有下一集时
      * 弹「下一集」卡片倒计时（跨季），否则正常退出（最后一集/电影/关连播）。
      */
-    fun handleEnded(pos: Long, dur: Long) {
+    fun handleEnded(rawPos: Long, rawDur: Long) {
         if (endedItemId == currentItem.id) return
+        // 引擎结束回调时位置可能已归零（mpv EOF）或时长不可用，
+        // 用界面轮询的最后已知位置/时长兜底，避免误判「提前结束」
+        // 把自动连播拦下（真机反馈：播完不自动下一集）。
+        val dur = if (rawDur > 0) rawDur else durationMs
+        val pos = maxOf(rawPos, positionMs)
         if (dur > 0 && pos < dur - 30_000) {
             // 远未播完就结束：不当作播完退出，提示重试
             error = "播放提前结束（${Ticks.formatMs(pos)} / ${Ticks.formatMs(dur)}），可点重试"
@@ -699,6 +704,46 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     val activeSkip = if (error == null && nextPrompt == null && !locked &&
         !isInPip)
         SkipLogic.activeAt(skipSegments, positionMs) else null
+    // 自动跳过片头/片尾：进入标记时段且正在播放就自动跳（此前只有
+    // 跳过按钮、从不自动跳，真机反馈标记后不能自动跳过）。
+    // 每集每种只自动跳一次，用户手动倒回片头不会被再次拽走；
+    // 片尾自动跳直接走播完流程（自动连播下一集/退出），
+    // 不依赖引擎结束回调。按钮保留作兜底（暂停时不自动跳）。
+    var autoSkipped by remember(currentItem.id) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    // 本集刚手动标记的种类不立即自动跳（记片尾时正站在片尾起点，
+    // 立即跳走会让标记动作本身把人送走）；下一集起正常自动跳。
+    var justMarked by remember(currentItem.id) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    LaunchedEffect(activeSkip?.kind, activeSkip?.startMs, playing,
+        currentItem.id) {
+        val skip = activeSkip ?: return@LaunchedEffect
+        if (!playing || skip.kind in autoSkipped ||
+            skip.kind in justMarked) return@LaunchedEffect
+        autoSkipped = autoSkipped + skip.kind
+        PlaybackLog.log("auto skip ${skip.kind} " +
+            "${skip.startMs}->${skip.endMs} pos=$positionMs")
+        gestureHint = if (skip.kind == "intro") "已自动跳过片头"
+            else "已自动跳过片尾"
+        if (skip.kind == "outro") {
+            handleEnded(durationMs, durationMs)
+        } else {
+            engine.seekTo(skip.endMs)
+            positionMs = skip.endMs
+        }
+    }
+    // 集尾兜底检测：mpv keep-open 下结束回调不一定触发、DV 结束
+    // 位置也可能异常；轮询到接近片尾（最后 1 秒）且在播就走播完
+    // 流程，保证自动连播。handleEnded 有 endedItemId 防重入。
+    LaunchedEffect(positionMs, durationMs, playing, currentItem.id) {
+        if (playing && durationMs > 0 &&
+            positionMs >= durationMs - 1_000 &&
+            currentItem.type == "Episode") {
+            handleEnded(positionMs, durationMs)
+        }
+    }
     // TV：跳过按钮出现时焦点落上去（确认键即跳），消失后交还根节点/控制栏
     LaunchedEffect(activeSkip?.kind, isTv) {
         if (!isTv) return@LaunchedEffect
@@ -1158,12 +1203,14 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 var startPositionMs = 0L
                 var startFraction = 0f
                 var seekTargetMs = 0L
+                var lastDragUptimeMs = 0L
                 detectDragGestures(
                     onDragStart = { offset ->
                         kind = GestureKind.None
                         totalDx = 0f; totalDy = 0f; startX = offset.x
                         startPositionMs = positionState.value
                         seekTargetMs = startPositionMs
+                        lastDragUptimeMs = 0L
                     },
                     onDragEnd = {
                         if (kind == GestureKind.Seek) {
@@ -1194,9 +1241,20 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     }
                     when (kind) {
                         GestureKind.Seek -> {
-                            seekTargetMs = PlayerGestureLogic.seekTargetMs(
-                                startPositionMs, totalDx,
-                                size.width.toFloat(), durationState.value)
+                            // 速度感应增量 seek：按本次滑动速度算增益，
+                            // 慢滑精细、快滑大跨度（见 PlayerGestureLogic）
+                            val nowMs = change.uptimeMillis
+                            val dtMs = if (lastDragUptimeMs > 0)
+                                (nowMs - lastDragUptimeMs).coerceAtLeast(1)
+                                else 16L
+                            lastDragUptimeMs = nowMs
+                            val velocity = dragAmount.x / dtMs * 1000f
+                            seekTargetMs = (seekTargetMs +
+                                PlayerGestureLogic.seekDeltaMs(
+                                    dragAmount.x, size.width.toFloat(),
+                                    durationState.value, velocity))
+                                .coerceIn(0L,
+                                    durationState.value.coerceAtLeast(0L))
                             val deltaSec =
                                 (seekTargetMs - startPositionMs) / 1000
                             val sign = if (deltaSec >= 0) "+" else ""
@@ -1481,7 +1539,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                                 currentItem.seriesId,
                                 currentItem.parentIndexNumber, sec)
                             seasonIntroSec = sec
-                            gestureHint = "已记住本季片头 ${sec} 秒"
+                            justMarked = justMarked + "intro"
+                            gestureHint = "已记住本季片头 ${sec} 秒，下一集自动跳过"
                             controlsInteraction++
                         }
                         PlayerIconButton(Icons.Filled.SkipPrevious,
@@ -1492,7 +1551,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                                 currentItem.seriesId,
                                 currentItem.parentIndexNumber, sec)
                             seasonOutroSec = sec
-                            gestureHint = "已记住本季片尾 ${sec} 秒"
+                            justMarked = justMarked + "outro"
+                            gestureHint = "已记住本季片尾 ${sec} 秒，下一集自动跳过"
                             controlsInteraction++
                         }
                     }

@@ -39,8 +39,7 @@ object PlayerGestureLogic {
     }
 
     /**
-     * 横滑 seek 目标位置：整屏宽度滑动约对应 2 分钟（长片也够快），
-     * 短片按片长比例封顶，避免一滑就到片尾。结果夹在 [0, 片长]。
+     * 横滑 seek 目标位置（旧版固定灵敏度，保留兼容）：整屏约 2 分钟。
      */
     fun seekTargetMs(startPositionMs: Long, totalDxPx: Float, widthPx: Float,
                      durationMs: Long): Long {
@@ -48,6 +47,24 @@ object PlayerGestureLogic {
         val fullSwipeMs = minOf(120_000L, durationMs / 2).coerceAtLeast(10_000L)
         val deltaMs = (totalDxPx / widthPx * fullSwipeMs).toLong()
         return (startPositionMs + deltaMs).coerceIn(0L, durationMs)
+    }
+
+    /**
+     * 速度感应横滑 seek（增量式）：慢滑精细、快滑大跨度。
+     * 基础灵敏度按片长缩放：整屏慢滑对应 片长/30（夹在 20~90 秒），
+     * 长片一屏约 90 秒、短片约 20 秒；滑动速度越快增益越大
+     * （0.3 屏/秒以下增益 1，2.5 屏/秒以上增益 8，中间平方曲线），
+     * 快速一甩可达数分钟，慢拖则秒级精细定位。调用方逐事件累加。
+     */
+    fun seekDeltaMs(dxPx: Float, widthPx: Float, durationMs: Long,
+                    velocityPxPerSec: Float): Long {
+        if (widthPx <= 0f || durationMs <= 0 || dxPx == 0f) return 0L
+        val baseFullSwipeMs = (durationMs / 30)
+            .coerceIn(20_000L, 90_000L)
+        val screensPerSec = abs(velocityPxPerSec) / widthPx
+        val t = ((screensPerSec - 0.3f) / 2.2f).coerceIn(0f, 1f)
+        val gain = 1f + 7f * t * t
+        return (dxPx / widthPx * baseFullSwipeMs * gain).toLong()
     }
 
     /** 上下滑调节量：上滑增大、下滑减小，整屏高度对应满量程。 */
