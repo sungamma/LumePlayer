@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -307,14 +308,18 @@ fun Modifier.focusableClickable(onClick: () -> Unit): Modifier {
     var focused by remember { mutableStateOf(false) }
     val enhanced = LocalAnimationEnhanced.current
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
+        targetValue = if (focused) 1.08f else 1f,
         animationSpec = tween(if (enhanced) 160 else 0),
         label = "focusScale",
     )
+    // 焦点必须远距离一眼可见（真机反馈选歌曲/文件夹没明显反馈）：
+    // 3dp 粗边框 + 放大 + 阴影，动画增强关时瞬时切换同样醒目
     return this
         .scale(scale)
+        .then(if (focused) Modifier.shadow(12.dp, RoundedCornerShape(12.dp))
+            else Modifier)
         .clip(RoundedCornerShape(12.dp))
-        .then(if (focused) Modifier.border(2.dp, Accent, RoundedCornerShape(12.dp)) else Modifier)
+        .then(if (focused) Modifier.border(3.dp, Accent, RoundedCornerShape(12.dp)) else Modifier)
         .onFocusChanged { focused = it.isFocused || it.hasFocus }
         .clickable(role = Role.Button) { onClick() }
 }
@@ -339,12 +344,13 @@ fun Modifier.tvFocusHighlight(
     var focused by remember { mutableStateOf(false) }
     val enhanced = LocalAnimationEnhanced.current
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.04f else 1f,
+        targetValue = if (focused) 1.06f else 1f,
         animationSpec = tween(if (enhanced) 160 else 0),
         label = "tvFocusScale",
     )
     return this
         .scale(scale)
+        .then(if (focused) Modifier.shadow(12.dp, shape) else Modifier)
         .then(if (focused) Modifier.border(3.dp, Accent, shape)
             else Modifier)
         .onFocusChanged { focused = it.isFocused || it.hasFocus }

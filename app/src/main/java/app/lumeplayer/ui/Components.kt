@@ -1,6 +1,8 @@
 package app.lumeplayer.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
@@ -11,11 +13,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -182,15 +191,34 @@ fun DialogChoiceRow(label: String, selected: Boolean,
     }
 }
 
+/**
+ * 页签/筛选 Chip：选中态=强调色填充+白字加粗，焦点态=主文字色
+ * 粗边框+放大+阴影，两者一眼分清（真机反馈焦点在「歌曲」却
+ * 看着像「艺术家」选中——此前焦点边框与选中填充同为强调色）。
+ */
 @Composable
-fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
+fun Chip(text: String, selected: Boolean,
+         requester: FocusRequester? = null, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
     Box(
-        Modifier.clip(RoundedCornerShape(20.dp))
+        Modifier
+            .scale(if (focused) 1.1f else 1f)
+            .then(if (focused) Modifier.shadow(10.dp, RoundedCornerShape(20.dp))
+                else Modifier)
+            .clip(RoundedCornerShape(20.dp))
             .background(if (selected) Accent else Surface2)
-            .focusableClickable(onClick)
+            .then(if (focused) Modifier.border(
+                3.dp, TextMain, RoundedCornerShape(20.dp)) else Modifier)
+            .then(if (requester != null) Modifier.focusRequester(requester)
+                else Modifier)
+            .onFocusChanged { focused = it.isFocused || it.hasFocus }
+            .clickable(role = Role.Button) { onClick() }
             .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
-        Text(text, color = if (selected) Color.White else TextMain, fontSize = 13.sp)
+        Text(text, color = if (selected) Color.White else TextMain,
+            fontSize = 13.sp,
+            fontWeight = if (selected || focused) FontWeight.Bold
+                else FontWeight.Normal)
     }
 }
 
@@ -244,12 +272,15 @@ fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
  */
 @Composable
 fun LibraryCard(name: String, subLabel: String?, imageUrl: String?,
-                isTv: Boolean, fillWidth: Boolean = false, onClick: () -> Unit) {
+                isTv: Boolean, fillWidth: Boolean = false,
+                requester: FocusRequester? = null, onClick: () -> Unit) {
     Box(
         (if (fillWidth) Modifier.fillMaxWidth()
          else Modifier.width(if (isTv) 230.dp else 180.dp))
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(16.dp)).background(Surface2)
+            .then(if (requester != null) Modifier.focusRequester(requester)
+                else Modifier)
             .focusableClickable(onClick)
     ) {
         // 占位首字垫底：无封面或封面加载失败时都不至于一片空白
