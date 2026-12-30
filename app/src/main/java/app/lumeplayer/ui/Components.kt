@@ -53,14 +53,15 @@ import androidx.compose.ui.graphics.painter.ColorPainter
  * （realme Android 17 实测）也不会因硬件位图崩溃。
  */
 @Composable
-fun SafeAsyncImage(url: String, contentDescription: String?, modifier: Modifier = Modifier) {
+fun SafeAsyncImage(url: String, contentDescription: String?, modifier: Modifier = Modifier,
+                   crossfade: Boolean = true) {
     val context = LocalContext.current
     // 海报淡入受「动画增强」开关控制；关时直接显示保流畅。
     // 占位/失败都垫 Surface2 色块，不闪白、不塌陷。
     val enhanced = LocalAnimationEnhanced.current
-    val request = androidx.compose.runtime.remember(url, enhanced) {
+    val request = androidx.compose.runtime.remember(url, enhanced, crossfade) {
         ImageRequest.Builder(context).data(url).allowHardware(false)
-            .crossfade(if (enhanced) 300 else 0)
+            .crossfade(if (enhanced && crossfade) 300 else 0)
             .build()
     }
     AsyncImage(request, contentDescription, modifier,
@@ -317,5 +318,89 @@ fun SourceBadge(label: String?, modifier: Modifier = Modifier) {
         .padding(horizontal = 6.dp, vertical = 2.dp)) {
         Text(label, color = Color.White, fontSize = 10.sp, maxLines = 1,
             overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * 设置页输入项：手机直接输入；TV 上先是按钮行（显示当前值），
+ * 焦点移动不弹输入法，按确认才弹对话框编辑（真机反馈设置页
+ * 方向键经过输入框自动弹键盘、很容易误触发）。只用于设置页。
+ */
+@Composable
+fun SettingsEditField(label: String, value: String, isTv: Boolean,
+                      isPassword: Boolean = false,
+                      requester: FocusRequester? = null,
+                      onValueChange: (String) -> Unit) {
+    if (!isTv) {
+        androidx.compose.material3.OutlinedTextField(
+            value, onValueChange, label = { Text(label) },
+            singleLine = true, colors = lumeTextFieldColors(),
+            visualTransformation = if (isPassword)
+                androidx.compose.ui.text.input.PasswordVisualTransformation()
+            else androidx.compose.ui.text.input.VisualTransformation.None,
+            modifier = Modifier.fillMaxWidth()
+                .then(if (requester != null)
+                    Modifier.focusRequester(requester) else Modifier))
+        return
+    }
+    var editing by remember { mutableStateOf(false) }
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Surface2)
+            .then(if (requester != null) Modifier.focusRequester(requester)
+                else Modifier)
+            .focusableClickable { editing = true }
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Column {
+            Text(label, color = TextDim, fontSize = 12.sp)
+            Text(
+                when {
+                    value.isEmpty() -> "未填写，按确认键输入"
+                    isPassword -> "••••••••"
+                    else -> value
+                },
+                color = if (value.isEmpty()) TextDim else TextMain,
+                fontSize = 15.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+    }
+    if (editing) {
+        var draft by remember { mutableStateOf(value) }
+        val fieldFocus = remember { FocusRequester() }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            kotlinx.coroutines.delay(80)
+            runCatching { fieldFocus.requestFocus() }
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text(label) },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    draft, { draft = it }, singleLine = true,
+                    colors = lumeTextFieldColors(),
+                    visualTransformation = if (isPassword)
+                        androidx.compose.ui.text.input
+                            .PasswordVisualTransformation()
+                    else androidx.compose.ui.text.input
+                        .VisualTransformation.None,
+                    modifier = Modifier.fillMaxWidth()
+                        .focusRequester(fieldFocus))
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    modifier = Modifier.tvFocusHighlight(),
+                    onClick = { onValueChange(draft); editing = false }) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    modifier = Modifier.tvFocusHighlight(),
+                    onClick = { editing = false }) {
+                    Text("取消")
+                }
+            })
     }
 }

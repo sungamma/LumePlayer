@@ -304,11 +304,21 @@ fun rememberIsTv(): Boolean {
  * 焦点节点，焦点落在外层时确认键到不了 clickable、高亮也对不上。
  */
 @Composable
-fun Modifier.focusableClickable(onClick: () -> Unit): Modifier {
+fun Modifier.focusableClickable(onClick: () -> Unit): Modifier =
+    focusableClickableImpl(onClick, scaleOnFocus = true)
+
+/** 不放大版（首页轮播大图用，放大易闪/跳版），只描边+阴影。 */
+@Composable
+fun Modifier.focusableClickableNoScale(onClick: () -> Unit): Modifier =
+    focusableClickableImpl(onClick, scaleOnFocus = false)
+
+@Composable
+private fun Modifier.focusableClickableImpl(onClick: () -> Unit,
+                                            scaleOnFocus: Boolean): Modifier {
     var focused by remember { mutableStateOf(false) }
     val enhanced = LocalAnimationEnhanced.current
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.08f else 1f,
+        targetValue = if (focused && scaleOnFocus) 1.08f else 1f,
         animationSpec = tween(if (enhanced) 160 else 0),
         label = "focusScale",
     )

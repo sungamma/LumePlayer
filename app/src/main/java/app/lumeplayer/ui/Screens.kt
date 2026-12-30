@@ -560,19 +560,24 @@ private fun FeaturedCarousel(hub: ServerHub, items: List<MediaItem>, isTv: Boole
     Column(Modifier.padding(horizontal = 12.dp)) {
         HorizontalPager(state = pagerState,
             pageSpacing = 12.dp,
+            // 预加载相邻页、按条目 key 稳定页面身份：焦点移动/重组时
+            // 页面不销毁重建，海报不重载闪烁（真机反馈轮播一直闪）
+            beyondViewportPageCount = 2,
+            key = { page -> items[page].serverKey + "|" + items[page].id },
             modifier = Modifier.fillMaxWidth()
-                .height(if (isTv) 300.dp else 210.dp)) { page ->
+                .height(if (isTv) 220.dp else 210.dp)) { page ->
             val item = items[page]
             Box(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
                 .background(Surface2)
                 .then(if (page == restoreIndex) Modifier.focusRequester(restoreFocus)
                       else Modifier)
-                .focusableClickable { onItem(item) }) {
+                .focusableClickableNoScale { onItem(item) }) {
                 hub.apiFor(item).wideImageUrl(item, maxWidth = 1280)?.let { url ->
-                    SafeAsyncImage(url, item.name, Modifier.matchParentSize())
+                    SafeAsyncImage(url, item.name, Modifier.matchParentSize(),
+                        crossfade = false)
                 }
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.55f))
+                    .background(Color.Black.copy(alpha = 0.68f))
                     .padding(horizontal = 16.dp, vertical = 10.dp)) {
                     Text(item.displayTitle, color = Color.White, fontSize = 20.sp,
                         fontWeight = FontWeight.Bold, maxLines = 1,
@@ -589,8 +594,9 @@ private fun FeaturedCarousel(hub: ServerHub, items: List<MediaItem>, isTv: Boole
                             overflow = TextOverflow.Ellipsis)
                     }
                     item.overview?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, color = Color.White.copy(alpha = 0.75f),
-                            fontSize = 12.sp, maxLines = 2,
+                        Text(it, color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 13.sp, lineHeight = 16.sp,
+                            maxLines = if (isTv) 1 else 2,
                             overflow = TextOverflow.Ellipsis)
                     }
                 }
