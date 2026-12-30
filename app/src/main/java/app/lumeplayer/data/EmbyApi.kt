@@ -619,7 +619,14 @@ class EmbyApi(private val session: ServerSession?) {
 
         /** Filters 响应里的 Years 数组（降序、去重）；形态不对返回空。 */
         fun parseYears(raw: Any?): List<Int> {
-            val array = (raw as? JSONObject)?.optJSONArray("Years") ?: return emptyList()
+            val obj = when (raw) {
+                is JSONObject -> raw
+                is String -> runCatching {
+                    org.json.JSONTokener(raw).nextValue() as? JSONObject
+                }.getOrNull()
+                else -> null
+            }
+            val array = obj?.optJSONArray("Years") ?: return emptyList()
             return (0 until array.length()).map { array.optInt(it) }
                 .filter { it > 0 }.distinct().sortedDescending()
         }
@@ -628,6 +635,9 @@ class EmbyApi(private val session: ServerSession?) {
             val array = when (raw) {
                 is JSONArray -> raw
                 is JSONObject -> raw.optJSONArray("Items")
+                is String -> runCatching {
+                    parseLibraries(org.json.JSONTokener(raw).nextValue())
+                }.getOrDefault(emptyList()).let { return it }
                 else -> null
             } ?: return emptyList()
             return (0 until array.length()).mapNotNull { i ->
