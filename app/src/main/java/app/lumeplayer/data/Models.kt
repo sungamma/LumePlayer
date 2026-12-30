@@ -23,6 +23,9 @@ data class MediaItem(
     val unplayedItemCount: Int? = null,
     val playedPercentage: Double? = null,
     val mediaSources: List<MediaSource> = emptyList(),
+    val genres: List<String> = emptyList(),
+    val people: List<Person> = emptyList(),
+    val officialRating: String? = null,
 ) {
     val isPlayable: Boolean get() = type in setOf("Movie", "Episode", "Video", "Audio")
     val isSeries: Boolean get() = type == "Series"
@@ -78,7 +81,29 @@ data class MediaStream(
     /** 视频旋转角度（手机竖拍常见 90/270），判竖屏/横屏时宽高互换 */
     val rotation: Int? = null,
     val channels: Int? = null,
+    /** 该流码率（bps），服务器 MediaStreams[].BitRate */
+    val bitRate: Int? = null,
 )
+
+/** 演职员（详情 People 字段）：role 是角色名，type 如 Actor/Director。 */
+data class Person(
+    val id: String,
+    val name: String,
+    val role: String? = null,
+    val type: String? = null,
+    val primaryImageTag: String? = null,
+) {
+    /** 角色优先显示；导演/编剧等无角色名时显示职务中文名。 */
+    val roleLabel: String?
+        get() = role?.ifBlank { null } ?: when (type) {
+            "Director" -> "导演"
+            "Writer" -> "编剧"
+            "Producer" -> "制片"
+            "Composer" -> "作曲"
+            "Actor", "GuestStar" -> "演员"
+            else -> type
+        }
+}
 
 data class LibraryView(val id: String, val name: String, val collectionType: String? = null)
 
@@ -232,5 +257,149 @@ object LibraryPaging {
     fun mergePage(existing: List<MediaItem>, page: List<MediaItem>): List<MediaItem> {
         val seen = existing.mapTo(mutableSetOf()) { it.id }
         return existing + page.filter { seen.add(it.id) }
+    }
+}
+
+/**
+ * 详情页纯逻辑（可单测）：收藏/已看乐观切换、从头播放、版本徽章文案、
+ * 演职员与相似推荐的去重过滤。界面只负责把结果画出来、失败时回滚到旧条目。
+ */
+object DetailLogic {
+    /** 有未看完的续播进度时才显示「继续播放 + 从头播放」双入口。 */
+    fun hasResume(item: MediaItem): Boolean =
+        item.playbackPositionTicks > 0 && !item.played
+
+    /** 收藏切换的乐观新状态（请求失败时界面回滚到切换前的条目）。 */
+    fun applyFavorite(item: MediaItem, favorite: Boolean): MediaItem =
+        item.copy(isFavorite = favorite)
+
+    /**
+     * 已看切换的乐观新状态：标已看同时清掉续播进度（与服务器行为一致，
+     * 避免标完已看还显示「继续播放」）；取消已看不动进度。
+     */
+    fun applyPlayed(item: MediaItem, played: Boolean): MediaItem =
+        if (played) item.copy(played = true, playbackPositionTicks = 0,
+            playedPercentage = null)
+        else item.copy(played = false)
+
+    /** 从头播放：清零续播位置，播放页按位置 0 起播，其余信息原样保留。 */
+    fun restartItem(item: MediaItem): MediaItem =
+        item.copy(playbackPositionTicks = 0, playedPercentage = null)
+
+    fun favoriteLabel(isFavorite: Boolean): String =
+        if (isFavorite) "★ 已收藏" else "☆ 收藏"
+
+    fun playedLabel(played: Boolean): String =
+        if (played) "✓ 已看" else "标记已看"
+
+    /** 演职员展示：按服务器顺序，按 id+角色去重，上限 30 人。 */
+    fun displayPeople(people: List<Person>, limit: Int = 30): List<Person> {
+        val seen = mutableSetOf<String>()
+        return people.filter { it.name.isNotBlank() }
+            .filter { seen.add(it.id + "|" + (it.role ?: it.type ?: "")) }
+            .take(limit.coerceAtLeast(0))
+    }
+
+    /** 相似推荐：去掉自己、按 id 去重，上限 20 部。 */
+    fun filterSimilar(items: List<MediaItem>, selfId: String,
+                      limit: Int = 20): List<MediaItem> {
+        val seen = mutableSetOf(selfId)
+        return items.filter { it.id.isNotBlank() && seen.add(it.id) }
+            .take(limit.coerceAtLeast(0))
+    }
+
+    /** 文件大小：B/KB/MB/GB/TB，保留一位小数（整数不带 .0）。 */
+    fun formatFileSize(bytes: Long?): String {
+        if (bytes == null || bytes <= 0) return ""
+        val units = listOf("B", "KB", "MB", "GB", "TB")
+        var value = bytes.toDouble()
+        var unit = 0
+        while (value >= 1024 && unit < units.lastIndex) {
+            value /= 1024; unit++
+        }
+        val text = if (value >= 100 || value % 1.0 == 0.0) "%.0f".format(value)
+            else "%.1f".format(value)
+        return "$text ${units[unit]}"
+    }
+
+    /** 码率（bps）：>=1Mbps 显示 Mbps，否则 kbps。 */
+    fun formatBitrate(bps: Int?): String {
+        if (bps == null || bps <= 0) return ""
+        return if (bps >= 1_000_000) "%.1f Mbps".format(bps / 1_000_000.0)
+        else "%d kbps".format(bps / 1000)
+    }
+
+    /** 分辨率档位（按宽判，裁切过的电影高度不准）：4K/1080p/720p/480p。 */
+    fun resolutionLabel(width: Int?, height: Int?): String? {
+        val w = width ?: return null
+        return when {
+            w >= 3500 -> "4K"
+            w >= 1800 -> "1080p"
+            w >= 1100 -> "720p"
+            w >= 600 -> "480p"
+            height != null -> "${w}×${height}"
+            else -> null
+        }
+    }
+
+    /** 动态范围徽章：杜比视界/HDR10+/HDR10/HLG/SDR，判定不到返回 null。 */
+    fun dynamicRangeLabel(stream: MediaStream?): String? {
+        if (stream == null) return null
+        val range = ((stream.videoRangeType ?: "") + (stream.videoRange ?: ""))
+            .uppercase().replace(Regex("[^A-Z0-9]"), "")
+        return when {
+            range.contains("DOVI") || range.contains("DOLBYVISION") ||
+                (stream.dvProfile ?: 0) > 0 -> "杜比视界"
+            range.contains("HDR10PLUS") || range.contains("HDR10P") -> "HDR10+"
+            range.contains("HDR10") -> "HDR10"
+            range.contains("HLG") -> "HLG"
+            range.contains("SDR") -> "SDR"
+            range.isNotBlank() -> stream.videoRangeType ?: stream.videoRange
+            else -> null
+        }
+    }
+
+    /** 音频徽章：编码友好名 + 声道布局（如 TrueHD 7.1、E-AC-3 5.1、AAC 2.0）。 */
+    fun audioLabel(stream: MediaStream?): String? {
+        if (stream == null) return null
+        val codec = when (stream.codec?.lowercase()) {
+            "truehd" -> "TrueHD"
+            "dts" -> "DTS"
+            "eac3" -> "E-AC-3"
+            "ac3" -> "AC-3"
+            "aac" -> "AAC"
+            "flac" -> "FLAC"
+            "opus" -> "Opus"
+            "mp3" -> "MP3"
+            null, "" -> null
+            else -> stream.codec.uppercase()
+        } ?: return stream.displayTitle
+        val layout = when (stream.channels) {
+            8 -> "7.1"; 6 -> "5.1"; 2 -> "2.0"; 1 -> "1.0"
+            null -> null
+            else -> "${stream.channels} 声道"
+        }
+        return listOfNotNull(codec, layout).joinToString(" ")
+    }
+
+    /**
+     * 资源版本徽章行：分辨率档位、实际尺寸、动态范围、视频编码、
+     * 首选音频、容器、大小、总码率。缺哪项就不显示哪项，不留空徽章。
+     */
+    fun sourceBadges(source: MediaSource): List<String> {
+        val video = source.videoStream
+        val audio = source.audioStreams.firstOrNull { it.isDefault }
+            ?: source.audioStreams.firstOrNull()
+        return listOfNotNull(
+            resolutionLabel(video?.width, video?.height),
+            if (video?.width != null && video.height != null)
+                "${video.width}×${video.height}" else null,
+            dynamicRangeLabel(video),
+            video?.codec?.uppercase()?.ifBlank { null },
+            audioLabel(audio),
+            source.container?.uppercase()?.ifBlank { null },
+            formatFileSize(source.sizeBytes).ifBlank { null },
+            formatBitrate(source.bitrate).ifBlank { null },
+        ).distinct()
     }
 }

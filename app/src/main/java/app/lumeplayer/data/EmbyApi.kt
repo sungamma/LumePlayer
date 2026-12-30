@@ -150,7 +150,9 @@ class EmbyApi(private val session: ServerSession?) {
 
     suspend fun itemDetail(itemId: String): MediaItem {
         val s = requireSession()
-        val json = request("GET", "/Users/${s.userId}/Items/$itemId?Fields=Overview,MediaSources")
+        val json = request("GET",
+            "/Users/${s.userId}/Items/$itemId" +
+            "?Fields=Overview,MediaSources,People,Genres&EnableUserData=true")
         return parseItem(json)
     }
 
@@ -185,11 +187,49 @@ class EmbyApi(private val session: ServerSession?) {
         return Parser.parseItems(raw)
     }
 
+    /**
+     * 相似推荐：Emby/Jellyfin 均为 GET /Items/{id}/Similar（UserId 走查询参数）。
+     * 失败由调用方兜底为空列表，不阻断详情页。
+     */
+    suspend fun similarItems(itemId: String, limit: Int = 20): List<MediaItem> {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Items/$itemId/Similar?UserId=${s.userId}&Limit=$limit" +
+            "&Fields=Overview&EnableUserData=true&ImageTypeLimit=1")
+        return DetailLogic.filterSimilar(Parser.parseItems(raw), itemId, limit)
+    }
+
+    /** 收藏切换：POST 收藏 / DELETE 取消，返回服务器确认后的收藏状态。 */
+    suspend fun setFavorite(itemId: String, favorite: Boolean): Boolean {
+        val s = requireSession()
+        val json = request(if (favorite) "POST" else "DELETE",
+            "/Users/${s.userId}/FavoriteItems/$itemId")
+        // 响应是 UserDataDto；字段缺失时以请求目标为准
+        return if (json.has("IsFavorite")) json.optBoolean("IsFavorite") else favorite
+    }
+
+    /** 已看切换：POST 标已看 / DELETE 取消，返回服务器确认后的已看状态。 */
+    suspend fun setPlayed(itemId: String, played: Boolean): Boolean {
+        val s = requireSession()
+        val json = request(if (played) "POST" else "DELETE",
+            "/Users/${s.userId}/PlayedItems/$itemId")
+        return if (json.has("Played")) json.optBoolean("Played") else played
+    }
+
     fun imageUrl(item: MediaItem, type: String = "Primary", maxWidth: Int = 600): String? {
         val s = session ?: return null
         val tag = if (type == "Backdrop") item.backdropImageTag else item.primaryImageTag
         val tagPart = if (tag != null) "&tag=$tag" else ""
         return "${s.serverUrl}/Items/${item.id}/Images/$type?maxWidth=$maxWidth&quality=90$tagPart"
+    }
+
+    /** 演职员头像地址；无头像 tag 时也给地址，服务器无图则加载失败显示占位。 */
+    fun personImageUrl(person: Person, maxWidth: Int = 240): String? {
+        val s = session ?: return null
+        if (person.id.isBlank()) return null
+        val tagPart = person.primaryImageTag?.let { "&tag=$it" } ?: ""
+        return "${s.serverUrl}/Items/${person.id}/Images/Primary" +
+            "?maxWidth=$maxWidth&quality=90$tagPart"
     }
 
     /** 直连（Direct Play）地址：原文件，不转码。带 api_key 供投屏/外部设备使用。 */
@@ -275,8 +315,7 @@ class EmbyApi(private val session: ServerSession?) {
     }
 
     suspend fun markPlayed(itemId: String) {
-        val s = requireSession()
-        request("POST", "/Users/${s.userId}/PlayedItems/$itemId")
+        setPlayed(itemId, true)
     }
 
     private fun playbackBody(itemId: String, mediaSourceId: String?, positionTicks: Long,
@@ -388,8 +427,26 @@ class EmbyApi(private val session: ServerSession?) {
             playedPercentage = userData?.optDouble("PlayedPercentage")
                 ?.takeIf { !it.isNaN() && it > 0 },
             mediaSources = j.optJSONArray("MediaSources").toList().map(::parseSource),
+            genres = parseGenres(j.optJSONArray("Genres")),
+            people = j.optJSONArray("People").toList().map(::parsePerson)
+                .filter { it.name.isNotBlank() },
+            officialRating = j.optString("OfficialRating").ifBlank { null },
         )
     }
+
+    private fun parseGenres(array: JSONArray?): List<String> =
+        if (array == null) emptyList()
+        else (0 until array.length()).mapNotNull {
+            array.optString(it).ifBlank { null }
+        }.distinct()
+
+    private fun parsePerson(j: JSONObject): Person = Person(
+        id = j.optString("Id"),
+        name = j.optString("Name"),
+        role = j.optString("Role").ifBlank { null },
+        type = j.optString("Type").ifBlank { null },
+        primaryImageTag = j.optString("PrimaryImageTag").ifBlank { null },
+    )
 
     private fun parseSource(j: JSONObject): MediaSource = MediaSource(
         id = j.optString("Id"),
@@ -423,5 +480,6 @@ class EmbyApi(private val session: ServerSession?) {
         height = j.optInt("Height").takeIf { it > 0 },
         rotation = j.optInt("Rotation").takeIf { it != 0 },
         channels = j.optInt("Channels").takeIf { it > 0 },
+        bitRate = j.optInt("BitRate").takeIf { it > 0 },
     )
 }

@@ -1,6 +1,8 @@
 package app.lumeplayer
 
+import app.lumeplayer.data.DetailLogic
 import app.lumeplayer.data.DolbyVision
+import app.lumeplayer.data.Person
 import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.MediaItem
@@ -555,5 +557,98 @@ class NativeLogicTest {
         assertEquals(emptyList<Int>(), EmbyApi.Parser.parseYears(null))
         assertEquals(emptyList<Int>(),
             EmbyApi.Parser.parseYears(org.json.JSONObject("""{}""")))
+    }
+
+    // ---- P1-1 详情页：收藏/已看/演职员/相似/从头播放/版本徽章 ----
+
+    @Test fun detailPeopleAndGenresParse() {
+        val json = """{"Id":"m1","Name":"片名","Type":"Movie",
+            "Genres":["剧情","犯罪","剧情"],
+            "OfficialRating":"PG-13",
+            "People":[
+              {"Id":"p1","Name":"演员甲","Role":"主角","Type":"Actor","PrimaryImageTag":"t1"},
+              {"Id":"p2","Name":"导演乙","Type":"Director"},
+              {"Id":"p3","Name":"","Type":"Actor"}],
+            "UserData":{"IsFavorite":true,"Played":false,"PlaybackPositionTicks":500}}"""
+        val item = EmbyApi.Parser.parseItems("[$json]")[0]
+        assertEquals(listOf("剧情", "犯罪"), item.genres)
+        assertEquals("PG-13", item.officialRating)
+        assertEquals(2, item.people.size)
+        assertEquals("主角", item.people[0].roleLabel)
+        assertEquals("导演", item.people[1].roleLabel)
+        assertTrue(item.isFavorite)
+    }
+
+    @Test fun favoriteAndPlayedToggleLogic() {
+        val item = MediaItem(id = "m1", name = "片", type = "Movie",
+            playbackPositionTicks = 12345, playedPercentage = 40.0)
+        assertTrue(DetailLogic.hasResume(item))
+        assertTrue(DetailLogic.applyFavorite(item, true).isFavorite)
+        assertFalse(DetailLogic.applyFavorite(item.copy(isFavorite = true), false).isFavorite)
+        // 标已看清进度，不再显示继续播放；取消已看不动
+        val played = DetailLogic.applyPlayed(item, true)
+        assertTrue(played.played)
+        assertEquals(0L, played.playbackPositionTicks)
+        assertFalse(DetailLogic.hasResume(played))
+        assertFalse(DetailLogic.applyPlayed(played, false).played)
+        // 从头播放清零位置但不改已看/收藏状态
+        val restart = DetailLogic.restartItem(item.copy(isFavorite = true))
+        assertEquals(0L, restart.playbackPositionTicks)
+        assertTrue(restart.isFavorite)
+        assertEquals("★ 已收藏", DetailLogic.favoriteLabel(true))
+        assertEquals("☆ 收藏", DetailLogic.favoriteLabel(false))
+        assertEquals("✓ 已看", DetailLogic.playedLabel(true))
+        assertEquals("标记已看", DetailLogic.playedLabel(false))
+    }
+
+    @Test fun peopleAndSimilarDedupe() {
+        val people = listOf(
+            Person("p1", "甲", role = "主角", type = "Actor"),
+            Person("p1", "甲", role = "主角", type = "Actor"),
+            Person("p1", "甲", role = "配角", type = "Actor"),
+            Person("p2", "", type = "Actor"),
+        )
+        assertEquals(2, DetailLogic.displayPeople(people).size)
+        val similar = listOf(
+            MediaItem(id = "m1", name = "自己", type = "Movie"),
+            MediaItem(id = "m2", name = "乙", type = "Movie"),
+            MediaItem(id = "m2", name = "乙重复", type = "Movie"),
+            MediaItem(id = "m3", name = "丙", type = "Series"),
+        )
+        assertEquals(listOf("m2", "m3"),
+            DetailLogic.filterSimilar(similar, "m1").map { it.id })
+    }
+
+    @Test fun sourceBadgesFormat() {
+        assertEquals("", DetailLogic.formatFileSize(null))
+        assertEquals("500 B", DetailLogic.formatFileSize(500))
+        assertEquals("1.5 KB", DetailLogic.formatFileSize(1536))
+        assertEquals("12.5 GB", DetailLogic.formatFileSize(13_421_772_800L))
+        assertEquals("", DetailLogic.formatBitrate(null))
+        assertEquals("25.0 Mbps", DetailLogic.formatBitrate(25_000_000))
+        assertEquals("640 kbps", DetailLogic.formatBitrate(640_000))
+        assertEquals("4K", DetailLogic.resolutionLabel(3840, 1608))
+        assertEquals("1080p", DetailLogic.resolutionLabel(1920, 1080))
+        assertEquals("720p", DetailLogic.resolutionLabel(1280, 720))
+        assertEquals(null, DetailLogic.resolutionLabel(null, null))
+        val source = MediaSource(id = "s1", container = "mkv",
+            sizeBytes = 13_421_772_800L, bitrate = 25_000_000,
+            streams = listOf(
+                MediaStream(index = 0, type = "Video", codec = "hevc",
+                    width = 3840, height = 2160, videoRangeType = "DOVIWithHDR10"),
+                MediaStream(index = 1, type = "Audio", codec = "truehd",
+                    channels = 8, isDefault = true),
+                MediaStream(index = 2, type = "Audio", codec = "aac", channels = 2),
+            ))
+        assertEquals(
+            listOf("4K", "3840×2160", "杜比视界", "HEVC", "TrueHD 7.1",
+                "MKV", "12.5 GB", "25.0 Mbps"),
+            DetailLogic.sourceBadges(source))
+        // 无元数据时不产生空徽章
+        assertTrue(DetailLogic.sourceBadges(MediaSource(id = "s2")).isEmpty())
+        assertEquals("HDR10+", DetailLogic.dynamicRangeLabel(
+            MediaStream(index = 0, type = "Video", videoRangeType = "HDR10Plus")))
+        assertEquals("E-AC-3 5.1", DetailLogic.audioLabel(
+            MediaStream(index = 1, type = "Audio", codec = "eac3", channels = 6)))
     }
 }
