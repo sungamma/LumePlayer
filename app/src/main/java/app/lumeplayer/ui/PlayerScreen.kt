@@ -103,6 +103,7 @@ import app.lumeplayer.data.AudioTrackCandidate
 import app.lumeplayer.data.PlaybackPreferenceLogic
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.Ticks
+import app.lumeplayer.player.CastLogic
 import app.lumeplayer.player.DlnaCast
 import app.lumeplayer.player.DlnaDevice
 import app.lumeplayer.player.EngineKind
@@ -1810,7 +1811,9 @@ private fun PlayerControlButton(text: String, requester: FocusRequester? = null,
     }
 }
 
-/** 投屏界面：发现 DLNA 设备 → 推送直连地址 → 播放/暂停/停止/拖动/状态同步。 */
+/** 投屏界面：发现 DLNA 设备 → 从续播位置推送 → 播放/暂停/停止/拖动/音量，
+ *  投屏进度每 10 秒上报回服务器，停止/退出时上报最终位置。
+ *  Apple TV 只认 AirPlay、无 DLNA 接收，不在此列（见 README 说明）。 */
 @Composable
 fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolean,
                onBack: () -> Unit) {
@@ -1821,28 +1824,63 @@ fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolea
     var castPosition by remember { mutableLongStateOf(0) }
     var castDuration by remember { mutableLongStateOf(0) }
     var transportState by remember { mutableStateOf("") }
+    var volume by remember { mutableStateOf<Int?>(null) }
+    var muted by remember { mutableStateOf(false) }
+    var scrubbing by remember { mutableStateOf<Float?>(null) }
+    val playSessionId = remember { java.util.UUID.randomUUID().toString() }
+    var lastReportMs by remember { mutableLongStateOf(0) }
+    var casting by remember { mutableStateOf(false) }
+    val resumeMs = remember(item.id) {
+        CastLogic.resumePositionMs(item.playbackPositionTicks, item.runTimeTicks)
+    }
+
+    fun reportStopped() {
+        if (!casting) return
+        casting = false
+        val pos = castPosition
+        scope.launch {
+            runCatching {
+                api.reportStopped(item.id, source?.id, Ticks.msToTicks(pos),
+                    playSessionId)
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         status = "正在搜索局域网投屏设备…"
         devices = runCatching { DlnaCast.discover() }.getOrElse { emptyList() }
         status = if (devices.isNullOrEmpty()) "没找到投屏设备，确认电视/盒子已开机且在同一局域网"
-                 else "选择要投屏的设备"
+                 else "选择要投屏的设备" +
+                     if (resumeMs > 0) "（将从 ${Ticks.formatMs(resumeMs)} 续播）" else ""
     }
     LaunchedEffect(selected) {
         val device = selected ?: return@LaunchedEffect
+        volume = runCatching { DlnaCast.volume(device) }.getOrNull()
         while (true) {
             runCatching { DlnaCast.state(device) }.onSuccess { state ->
                 transportState = state.transportState
-                castPosition = state.positionMs
+                if (scrubbing == null) castPosition = state.positionMs
                 castDuration = state.durationMs
+                val now = System.currentTimeMillis()
+                if (casting && CastLogic.shouldReport(now, lastReportMs, state.positionMs)) {
+                    lastReportMs = now
+                    runCatching {
+                        api.reportProgress(item.id, source?.id,
+                            Ticks.msToTicks(state.positionMs), playSessionId,
+                            isPaused = state.transportState == "PAUSED_PLAYBACK")
+                    }
+                }
             }
             delay(2000)
         }
     }
+    DisposableEffect(Unit) { onDispose { reportStopped() } }
 
     Column(Modifier.fillMaxSize().background(Bg).padding(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("‹ 返回", color = Accent, fontSize = 16.sp) }
+            TextButton(onClick = { reportStopped(); onBack() }) {
+                Text("‹ 返回", color = Accent, fontSize = 16.sp)
+            }
             Text("投屏", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         }
         Text(item.displayTitle, color = TextDim, fontSize = 15.sp)
@@ -1860,9 +1898,17 @@ fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolea
                         scope.launch {
                             runCatching {
                                 DlnaCast.cast(device, api.directStreamUrl(item.id, source?.id),
-                                    item.displayTitle)
-                            }.onSuccess { status = "已投屏到 ${device.name}" }
-                             .onFailure { status = "投屏失败，请确认电视与手机在同一局域网后重试" }
+                                    item.displayTitle, startPositionMs = resumeMs)
+                                casting = true
+                                lastReportMs = System.currentTimeMillis()
+                                runCatching {
+                                    api.reportPlaying(item.id, source?.id,
+                                        Ticks.msToTicks(resumeMs), playSessionId)
+                                }
+                            }.onSuccess {
+                                status = "已投屏到 ${device.name}" +
+                                    if (resumeMs > 0) "，从 ${Ticks.formatMs(resumeMs)} 续播" else ""
+                            }.onFailure { status = "投屏失败，请确认电视与手机在同一局域网后重试" }
                         }
                     }) {
                         Column(Modifier.fillMaxWidth().padding(18.dp)) {
@@ -1876,14 +1922,25 @@ fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolea
         }
         selected?.let { device ->
             Spacer(Modifier.height(24.dp))
-            Text("状态：$transportState", color = TextMain, fontSize = 15.sp)
+            Text("状态：" + when (transportState) {
+                "PLAYING" -> "播放中"; "PAUSED_PLAYBACK" -> "已暂停"
+                "STOPPED" -> "已停止"; "TRANSITIONING" -> "加载中"
+                else -> transportState.ifBlank { "…" }
+            }, color = TextMain, fontSize = 15.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(Ticks.formatMs(castPosition), color = TextDim, fontSize = 13.sp)
+                Text(Ticks.formatMs(
+                    scrubbing?.let { (it * castDuration).toLong() } ?: castPosition),
+                    color = TextDim, fontSize = 13.sp)
                 Slider(
-                    value = if (castDuration > 0) castPosition.toFloat() / castDuration else 0f,
-                    onValueChange = { fraction ->
-                        if (castDuration > 0) scope.launch {
-                            runCatching { DlnaCast.seek(device, (fraction * castDuration).toLong()) }
+                    value = scrubbing
+                        ?: if (castDuration > 0) castPosition.toFloat() / castDuration else 0f,
+                    onValueChange = { scrubbing = it },
+                    onValueChangeFinished = {
+                        val fraction = scrubbing; scrubbing = null
+                        if (fraction != null && castDuration > 0) scope.launch {
+                            runCatching {
+                                DlnaCast.seek(device, (fraction * castDuration).toLong())
+                            }
                         }
                     },
                     modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
@@ -1891,16 +1948,41 @@ fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolea
                 Text(Ticks.formatMs(castDuration), color = TextDim, fontSize = 13.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(onClick = { scope.launch { runCatching { DlnaCast.play(device) } } }) {
-                    Text("▶ 播放")
-                }
-                Button(onClick = { scope.launch { runCatching { DlnaCast.pause(device) } } }) {
-                    Text("⏸ 暂停")
+                if (transportState == "PAUSED_PLAYBACK") {
+                    Button(onClick = { scope.launch { runCatching { DlnaCast.play(device) } } }) {
+                        Text("▶ 播放")
+                    }
+                } else {
+                    Button(onClick = { scope.launch { runCatching { DlnaCast.pause(device) } } }) {
+                        Text("⏸ 暂停")
+                    }
                 }
                 Button(onClick = {
+                    reportStopped()
                     scope.launch { runCatching { DlnaCast.stop(device) } }
-                    selected = null; status = "已停止投屏"
+                    selected = null; status = "已停止投屏，进度已上报"
                 }) { Text("停止") }
+            }
+            volume?.let { vol ->
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (muted) "🔇" else "🔊", fontSize = 15.sp)
+                    Slider(
+                        value = vol.toFloat(),
+                        valueRange = 0f..100f,
+                        onValueChange = { volume = it.toInt() },
+                        onValueChangeFinished = {
+                            val v = volume ?: return@Slider
+                            scope.launch { runCatching { DlnaCast.setVolume(device, v) } }
+                        },
+                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                    )
+                    Text("$vol", color = TextDim, fontSize = 13.sp)
+                    TextButton(onClick = {
+                        muted = !muted
+                        scope.launch { runCatching { DlnaCast.setMute(device, muted) } }
+                    }) { Text(if (muted) "取消静音" else "静音", color = Accent) }
+                }
             }
         }
     }
