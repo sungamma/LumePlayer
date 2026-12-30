@@ -94,7 +94,7 @@ class EmbyApi(private val session: ServerSession?) {
     suspend fun resumeItems(limit: Int = 20): List<MediaItem> {
         val s = requireSession()
         val raw = requestRaw("GET",
-            "/Users/${s.userId}/Items/Resume?Limit=$limit&Recursive=true&Fields=Overview,MediaSources&MediaTypes=Video")
+            "/Users/${s.userId}/Items/Resume?Limit=$limit&Recursive=true&Fields=Overview,MediaSources&MediaTypes=Video&EnableImageTypes=Primary,Backdrop,Thumb")
         return Parser.parseItems(raw)
     }
 
@@ -106,7 +106,7 @@ class EmbyApi(private val session: ServerSession?) {
         val s = requireSession()
         val raw = requestRaw("GET",
             "/Shows/NextUp?UserId=${s.userId}&Limit=$limit" +
-            "&Fields=Overview,MediaSources&EnableUserData=true&ImageTypeLimit=1")
+            "&Fields=Overview,MediaSources&EnableUserData=true&EnableImageTypes=Primary,Backdrop,Thumb")
         return Parser.parseItems(raw)
     }
 
@@ -114,8 +114,50 @@ class EmbyApi(private val session: ServerSession?) {
         val s = requireSession()
         val parent = if (parentId != null) "&ParentId=$parentId" else ""
         // Latest 在 Emby 返回顶层数组 [{...}]，不是 {Items:[...]}
-        val raw = requestRaw("GET", "/Users/${s.userId}/Items/Latest?Limit=$limit$parent&Fields=Overview")
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items/Latest?Limit=$limit$parent" +
+            "&Fields=Overview&EnableUserData=true&EnableImageTypes=Primary,Backdrop,Thumb")
         return Parser.parseItems(raw)
+    }
+
+    /** 首页收藏行：已收藏的电影/剧集/视频（单集收藏不单独成行）。 */
+    suspend fun favoriteItems(limit: Int = 20): List<MediaItem> {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items?Recursive=true&IsFavorite=true" +
+            "&IncludeItemTypes=Movie,Series,Video&SortBy=SortName&SortOrder=Ascending" +
+            "&Limit=$limit&Fields=Overview&EnableUserData=true" +
+            "&EnableImageTypes=Primary,Backdrop,Thumb")
+        return Parser.parseItems(raw)
+    }
+
+    /**
+     * 首页随机推荐 / 精选轮播池：服务器 SortBy=Random 随机排序，
+     * 每次进首页换一批。服务器不支持该排序时由调用方兜底隐藏板块。
+     */
+    suspend fun randomItems(limit: Int = 24): List<MediaItem> {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items?Recursive=true" +
+            "&IncludeItemTypes=Movie,Series,Video&SortBy=Random" +
+            "&Limit=$limit&Fields=Overview&EnableUserData=true" +
+            "&EnableImageTypes=Primary,Backdrop,Thumb")
+        return Parser.parseItems(raw)
+    }
+
+    /**
+     * 某媒体库未看数：Recursive 计数（电影/视频 + 未看单集），
+     * 只取 TotalRecordCount、Limit=1 不拉条目。响应没给总数时返回 null，
+     * 界面就不显示未看数，不拿本页条数冒充。
+     */
+    suspend fun libraryUnplayedCount(parentId: String): Int? {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items?ParentId=$parentId&Recursive=true" +
+            "&IncludeItemTypes=Movie,Episode,Video&IsPlayed=false" +
+            "&Limit=1&EnableTotalRecordCount=true&EnableUserData=true")
+        val obj = raw as? JSONObject ?: return null
+        return if (obj.has("TotalRecordCount")) obj.optInt("TotalRecordCount") else null
     }
 
     suspend fun items(parentId: String, limit: Int = 100, startIndex: Int = 0): List<MediaItem> =
@@ -218,9 +260,23 @@ class EmbyApi(private val session: ServerSession?) {
 
     fun imageUrl(item: MediaItem, type: String = "Primary", maxWidth: Int = 600): String? {
         val s = session ?: return null
-        val tag = if (type == "Backdrop") item.backdropImageTag else item.primaryImageTag
+        val tag = when (type) {
+            "Backdrop" -> item.backdropImageTag
+            "Primary" -> item.primaryImageTag
+            else -> null // Thumb 等没有对应 tag，不乱带 Primary 的 tag
+        }
         val tagPart = if (tag != null) "&tag=$tag" else ""
         return "${s.serverUrl}/Items/${item.id}/Images/$type?maxWidth=$maxWidth&quality=90$tagPart"
+    }
+
+    /**
+     * 横版图地址（继续观看/接下来/轮播用）：单集用剧照 Thumb，
+     * 电影/剧集用 Backdrop，没背景图时回退竖海报 Primary 裁切。
+     */
+    fun wideImageUrl(item: MediaItem, maxWidth: Int = 900): String? = when {
+        item.type == "Episode" -> imageUrl(item, "Thumb", maxWidth)
+        item.backdropImageTag != null -> imageUrl(item, "Backdrop", maxWidth)
+        else -> imageUrl(item, "Primary", maxWidth)
     }
 
     /** 演职员头像地址；无头像 tag 时也给地址，服务器无图则加载失败显示占位。 */

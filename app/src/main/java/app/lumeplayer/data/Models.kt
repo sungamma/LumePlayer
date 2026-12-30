@@ -403,3 +403,95 @@ object DetailLogic {
         ).distinct()
     }
 }
+
+/** 首页一个板块（继续观看/收藏/某库最新等）；key 同时用作焦点恢复键前缀。 */
+data class HomeSection(
+    val key: String,
+    val title: String,
+    val items: List<MediaItem>,
+    val unplayedCount: Int? = null,
+)
+
+/**
+ * 首页板块组装纯逻辑（可单测）：板块顺序、空板块隐藏、行内去重、
+ * 精选轮播选片、按库最新行数上限、未看数文案。
+ * 界面只负责把各接口结果喂进来、把返回的板块画出来。
+ */
+object HomeLogic {
+    /** 按库最新最多显示几行（库很多时首页不无限拉长，全部库仍可在媒体库页进）。 */
+    const val MAX_LIBRARY_ROWS = 6
+    const val FEATURED_LIMIT = 5
+
+    private val visibleTypes = setOf("Movie", "Series", "Episode", "Video")
+
+    /** 行内去重（保序）、过滤非影视条目与 excludeIds、上限 limit。 */
+    fun dedupe(items: List<MediaItem>, excludeIds: Set<String> = emptySet(),
+               limit: Int = Int.MAX_VALUE): List<MediaItem> {
+        val seen = excludeIds.toMutableSet()
+        return items.filter { it.id.isNotBlank() && it.type in visibleTypes }
+            .filter { seen.add(it.id) }
+            .take(limit.coerceAtLeast(0))
+    }
+
+    /**
+     * 精选轮播选片：优先随机池，其次收藏、最新补位；有横版背景图的排前面
+     * （轮播是大横图，没背景图的竖海报裁出来不好看），同组保原序。
+     * 只选电影/剧集/视频，单集不进轮播（点进去应是整部剧的详情）。
+     */
+    fun featuredItems(random: List<MediaItem>, favorites: List<MediaItem>,
+                      latest: List<MediaItem>,
+                      limit: Int = FEATURED_LIMIT): List<MediaItem> {
+        val pool = dedupe(random + favorites + latest)
+            .filter { it.type != "Episode" }
+        val (withBackdrop, without) = pool.partition { it.backdropImageTag != null }
+        return (withBackdrop + without).take(limit.coerceAtLeast(0))
+    }
+
+    /** 某媒体库最新板块的 key（焦点恢复键形如 "library:<库id>:<条目id>"）。 */
+    fun librarySectionKey(libraryId: String): String = "library:$libraryId"
+
+    /** 未看数文案：拿不到（null）或为 0 时不显示，不硬凑。 */
+    fun unplayedLabel(count: Int?): String? =
+        count?.takeIf { it > 0 }?.let { "未看 $it" }
+
+    /** 板块标题带未看数，如「电影 · 未看 12」；没未看数就只有标题。 */
+    fun sectionTitle(title: String, unplayedCount: Int?): String =
+        unplayedLabel(unplayedCount)?.let { "$title · $it" } ?: title
+
+    /**
+     * 组装首页板块，顺序：继续观看、接下来、收藏、随机推荐、各库最新添加。
+     * 空板块不显示；随机行去掉已进轮播/收藏的条目，避免同一部片连着出现三次；
+     * 按库最新为空（无库或接口全失败）时回退到全局最新一行，不让首页没新片行。
+     */
+    fun assemble(resume: List<MediaItem>, nextUp: List<MediaItem>,
+                 favorites: List<MediaItem>, random: List<MediaItem>,
+                 featured: List<MediaItem>,
+                 libraryRows: List<HomeSection>,
+                 globalLatest: List<MediaItem>): List<HomeSection> {
+        val sections = mutableListOf<HomeSection>()
+        fun add(key: String, title: String, items: List<MediaItem>,
+                unplayedCount: Int? = null) {
+            val cleaned = dedupe(items)
+            if (cleaned.isNotEmpty()) {
+                sections += HomeSection(key, title, cleaned, unplayedCount)
+            }
+        }
+        add("resume", "继续观看", resume)
+        add("nextup", "接下来", nextUp)
+        add("favorites", "我的收藏", favorites)
+        val randomCleaned = dedupe(random,
+            excludeIds = (featured + favorites).mapTo(mutableSetOf()) { it.id })
+        if (randomCleaned.isNotEmpty()) {
+            sections += HomeSection("random", "随机推荐", randomCleaned)
+        }
+        var libraryRowCount = 0
+        for (row in libraryRows) {
+            if (libraryRowCount >= MAX_LIBRARY_ROWS) break
+            val before = sections.size
+            add(row.key, row.title, row.items, row.unplayedCount)
+            if (sections.size > before) libraryRowCount++
+        }
+        if (libraryRowCount == 0) add("latest", "最新添加", globalLatest)
+        return sections
+    }
+}

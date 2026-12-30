@@ -10,6 +10,9 @@ import app.lumeplayer.data.MediaStream
 import app.lumeplayer.data.LibraryFilter
 import app.lumeplayer.data.LibraryPaging
 import app.lumeplayer.data.LibraryQuery
+import app.lumeplayer.data.HomeLogic
+import app.lumeplayer.data.HomeSection
+import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.LibrarySort
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.Ticks
@@ -650,5 +653,78 @@ class NativeLogicTest {
             MediaStream(index = 0, type = "Video", videoRangeType = "HDR10Plus")))
         assertEquals("E-AC-3 5.1", DetailLogic.audioLabel(
             MediaStream(index = 1, type = "Audio", codec = "eac3", channels = 6)))
+    }
+
+    @Test fun homeSectionsAssembleOrderAndEmptyHidden() {
+        fun item(id: String, type: String = "Movie") =
+            MediaItem(id = id, name = id, type = type)
+        val featured = listOf(item("f1"))
+        val sections = HomeLogic.assemble(
+            resume = listOf(item("r1", "Episode"), item("r1", "Episode")),
+            nextUp = emptyList(),
+            favorites = listOf(item("fav1", "Series")),
+            // 随机里混着已进轮播/收藏的，应被去掉；音频条目不进首页
+            random = listOf(item("f1"), item("fav1", "Series"), item("x1"),
+                item("a1", "Audio")),
+            featured = featured,
+            libraryRows = listOf(
+                HomeSection(HomeLogic.librarySectionKey("lib1"), "电影最新添加",
+                    listOf(item("m1")), unplayedCount = 12),
+                HomeSection(HomeLogic.librarySectionKey("lib2"), "空库最新添加",
+                    emptyList()),
+            ),
+            globalLatest = listOf(item("g1")),
+        )
+        assertEquals(listOf("resume", "favorites", "random", "library:lib1"),
+            sections.map { it.key })
+        assertEquals(listOf("r1"), sections[0].items.map { it.id })
+        assertEquals(listOf("x1"), sections[2].items.map { it.id })
+        // 有按库最新时不再显示全局最新，避免重复
+        assertTrue(sections.none { it.key == "latest" })
+        assertEquals("电影最新添加 · 未看 12",
+            HomeLogic.sectionTitle(sections[3].title, sections[3].unplayedCount))
+    }
+
+    @Test fun homeLibraryRowsCappedAndLatestFallback() {
+        fun item(id: String) = MediaItem(id = id, name = id, type = "Movie")
+        val rows = (1..10).map {
+            HomeSection(HomeLogic.librarySectionKey("lib$it"), "库$it 最新添加",
+                listOf(item("m$it")))
+        }
+        val capped = HomeLogic.assemble(emptyList(), emptyList(), emptyList(),
+            emptyList(), emptyList(), rows, listOf(item("g1")))
+        assertEquals(HomeLogic.MAX_LIBRARY_ROWS, capped.size)
+        // 按库最新全空时回退全局最新一行
+        val fallback = HomeLogic.assemble(emptyList(), emptyList(), emptyList(),
+            emptyList(), emptyList(),
+            listOf(HomeSection("library:lib1", "空", emptyList())),
+            listOf(item("g1"), item("g1")))
+        assertEquals(listOf("latest"), fallback.map { it.key })
+        assertEquals(listOf("g1"), fallback[0].items.map { it.id })
+        // 全空则首页无板块（界面只剩媒体库行）
+        assertTrue(HomeLogic.assemble(emptyList(), emptyList(), emptyList(),
+            emptyList(), emptyList(), emptyList(), emptyList()).isEmpty())
+    }
+
+    @Test fun homeFeaturedPickPrefersBackdropAndDedupes() {
+        fun item(id: String, type: String = "Movie", backdrop: Boolean = false) =
+            MediaItem(id = id, name = id, type = type,
+                backdropImageTag = if (backdrop) "tag-$id" else null)
+        val featured = HomeLogic.featuredItems(
+            random = listOf(item("r1"), item("r2", backdrop = true),
+                item("e1", "Episode", backdrop = true)),
+            favorites = listOf(item("r2", backdrop = true),
+                item("fav1", "Series", backdrop = true)),
+            latest = listOf(item("l1")),
+            limit = 3,
+        )
+        // 有背景图优先、去重、单集不进轮播
+        assertEquals(listOf("r2", "fav1", "r1"), featured.map { it.id })
+        assertEquals(null, HomeLogic.unplayedLabel(null))
+        assertEquals(null, HomeLogic.unplayedLabel(0))
+        assertEquals("未看 3", HomeLogic.unplayedLabel(3))
+        assertEquals("电影", HomeLogic.sectionTitle("电影", null))
+        // LibraryView 未看数由界面按 id 对照，不进模型
+        assertEquals("lib1", LibraryView("lib1", "电影", "movies").id)
     }
 }
