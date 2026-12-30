@@ -498,6 +498,51 @@ class EmbyApi(private val session: ServerSession?) {
             "&DeviceId=$deviceId&api_key=${s.accessToken}$apiKey"
     }
 
+    /**
+     * 服务器外挂字幕下载地址（Emby/Jellyfin 同路径）：
+     * /Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}
+     * 格式由 codec 决定（srt/ass/vtt/smi），图形字幕返回 null。
+     * 带 api_key，mpv sub-add 与 DV 下载解析都能直接用。
+     */
+    fun externalSubtitleUrl(itemId: String, mediaSourceId: String?,
+                            stream: MediaStream): String? {
+        val s = session ?: return null
+        val format = ExternalSubtitleLogic.streamFormat(stream.codec) ?: return null
+        val sourceId = mediaSourceId ?: return null
+        return "${s.serverUrl}/Videos/$itemId/$sourceId/Subtitles/" +
+            "${stream.index}/Stream.$format?api_key=${s.accessToken}"
+    }
+
+    /** 下载文本（外挂字幕解析用，带鉴权头）；失败返回 null 不阻断播放。 */
+    suspend fun downloadText(url: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val s = session
+            val builder = Request.Builder().url(url)
+                .header("User-Agent", "$CLIENT_NAME/$VERSION")
+            if (s != null) {
+                builder.header("X-Emby-Token", s.accessToken)
+                builder.header("X-Emby-Authorization", authHeader(s.accessToken))
+                builder.header("Authorization", authHeader(s.accessToken))
+            }
+            http.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) null
+                else response.body?.bytes()?.let { decodeSubtitleBytes(it) }
+            }
+        }.getOrNull()
+    }
+
+    /** 字幕文件常见 UTF-8/GBK 混杂：UTF-8 严格解码失败回退 GBK。 */
+    fun decodeSubtitleBytes(bytes: ByteArray): String {
+        val utf8 = runCatching {
+                java.nio.charset.Charset.forName("UTF-8").newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+            }.getOrNull()
+        if (utf8 != null) return utf8.removePrefix("\uFEFF")
+        return runCatching { String(bytes, charset("GBK")) }
+                .getOrDefault(String(bytes, Charsets.UTF_8))
+    }
+
     data class PlaybackNegotiation(val playSessionId: String, val mediaSourceId: String?)
 
     /**

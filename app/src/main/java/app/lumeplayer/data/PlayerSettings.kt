@@ -65,6 +65,41 @@ class PlayerSettings(context: Context) {
     private fun seasonKey(kind: String, seriesId: String?, season: Int?): String =
         "skip_${kind}_${seriesId.orEmpty()}_${season ?: -1}"
 
+    /** 字幕样式（字号/颜色/背景/位置），双内核共用，播放中改即时生效。 */
+    var subtitleStyle: SubtitleStyle
+        get() = SubtitleStyleLogic.normalize(SubtitleStyle(
+            sizeIndex = prefs.getInt(KEY_SUB_SIZE, 1),
+            colorIndex = prefs.getInt(KEY_SUB_COLOR, 0),
+            backgroundIndex = prefs.getInt(KEY_SUB_BG, 1),
+            positionIndex = prefs.getInt(KEY_SUB_POS, 0),
+        ))
+        set(value) {
+            val s = SubtitleStyleLogic.normalize(value)
+            prefs.edit()
+                .putInt(KEY_SUB_SIZE, s.sizeIndex)
+                .putInt(KEY_SUB_COLOR, s.colorIndex)
+                .putInt(KEY_SUB_BG, s.backgroundIndex)
+                .putInt(KEY_SUB_POS, s.positionIndex)
+                .apply()
+        }
+
+    /** 字幕延迟（毫秒，正=晚出），记住上次调整。 */
+    var subtitleDelayMs: Long
+        get() = SubtitleStyleLogic.clampDelayMs(prefs.getLong(KEY_SUB_DELAY, 0))
+        set(value) {
+            prefs.edit().putLong(KEY_SUB_DELAY,
+                SubtitleStyleLogic.clampDelayMs(value)).apply()
+        }
+
+    /** 整季记住的字幕选择（见 SubtitleChoiceLogic.memoryKey）。 */
+    fun subtitleChoice(memoryKey: String): SubtitleChoice? =
+        SubtitleChoiceLogic.decode(prefs.getString("sub_choice_$memoryKey", null))
+
+    fun setSubtitleChoice(memoryKey: String, choice: SubtitleChoice) {
+        prefs.edit().putString("sub_choice_$memoryKey",
+            SubtitleChoiceLogic.encode(choice)).apply()
+    }
+
     private companion object {
         const val PREFS = "player_settings"
         const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
@@ -74,5 +109,10 @@ class PlayerSettings(context: Context) {
         const val KEY_SKIP = "skip_intro_outro"
         const val KEY_MANUAL_INTRO = "manual_intro_sec"
         const val KEY_MANUAL_OUTRO = "manual_outro_sec"
+        const val KEY_SUB_SIZE = "subtitle_size"
+        const val KEY_SUB_COLOR = "subtitle_color"
+        const val KEY_SUB_BG = "subtitle_background"
+        const val KEY_SUB_POS = "subtitle_position"
+        const val KEY_SUB_DELAY = "subtitle_delay_ms"
     }
 }

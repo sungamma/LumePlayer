@@ -1109,4 +1109,82 @@ class NativeLogicTest {
         assertEquals(2, items[0].chapters.size)
         assertEquals("IntroEnd", items[0].chapters[1].markerType)
     }
+
+    @Test fun subtitleStyleLogic() {
+        assertEquals(1, app.lumeplayer.data.SubtitleStyleLogic.nextIndex(0, 4))
+        assertEquals(0, app.lumeplayer.data.SubtitleStyleLogic.nextIndex(3, 4))
+        assertEquals("#FFFFFFFF",
+            app.lumeplayer.data.SubtitleStyleLogic.mpvColor(0xFFFFFFFF.toInt()))
+        assertEquals("#66000000",
+            app.lumeplayer.data.SubtitleStyleLogic.mpvBackgroundColor(1))
+        assertEquals(55, app.lumeplayer.data.SubtitleStyleLogic.mpvFontSize(1))
+        assertEquals(10_000L,
+            app.lumeplayer.data.SubtitleStyleLogic.clampDelayMs(99_000))
+        assertEquals("+1.5 秒（晚出）",
+            app.lumeplayer.data.SubtitleStyleLogic.formatDelay(1500))
+        assertEquals("-2 秒（提前）",
+            app.lumeplayer.data.SubtitleStyleLogic.formatDelay(-2000))
+        val normalized = app.lumeplayer.data.SubtitleStyleLogic.normalize(
+            app.lumeplayer.data.SubtitleStyle(99, -1, 1, 0))
+        assertEquals(3, normalized.sizeIndex)
+        assertEquals(0, normalized.colorIndex)
+    }
+
+    @Test fun externalSubtitleAndChoiceLogic() {
+        assertEquals("srt",
+            app.lumeplayer.data.ExternalSubtitleLogic.streamFormat("subrip"))
+        assertEquals("ass",
+            app.lumeplayer.data.ExternalSubtitleLogic.streamFormat("ASS"))
+        assertEquals(null,
+            app.lumeplayer.data.ExternalSubtitleLogic.streamFormat("pgssub"))
+        assertEquals("vtt",
+            app.lumeplayer.data.ExternalSubtitleLogic.localFormat("a.b.VTT"))
+        val choice = app.lumeplayer.data.SubtitleChoice.ServerExternal("chi")
+        assertEquals(choice, app.lumeplayer.data.SubtitleChoiceLogic.decode(
+            app.lumeplayer.data.SubtitleChoiceLogic.encode(choice)))
+        assertEquals(app.lumeplayer.data.SubtitleChoice.Off,
+            app.lumeplayer.data.SubtitleChoiceLogic.decode("off"))
+        assertEquals("series_s1_2",
+            app.lumeplayer.data.SubtitleChoiceLogic.memoryKey("s1", 2, "e1"))
+        assertEquals("item_m1",
+            app.lumeplayer.data.SubtitleChoiceLogic.memoryKey(null, null, "m1"))
+        val streams = listOf(
+            app.lumeplayer.data.MediaStream(2, "Subtitle", codec = "srt",
+                language = "eng", isExternal = true),
+            app.lumeplayer.data.MediaStream(3, "Subtitle", codec = "ass",
+                language = "chi", isExternal = true),
+            app.lumeplayer.data.MediaStream(4, "Subtitle", codec = "srt",
+                language = "chi", isExternal = false),
+        )
+        assertEquals(3, app.lumeplayer.data.SubtitleChoiceLogic
+            .matchServerExternal(streams, "chi")?.index)
+        assertEquals(2, app.lumeplayer.data.SubtitleChoiceLogic
+            .matchServerExternal(streams, null)?.index)
+        assertEquals(null, app.lumeplayer.data.SubtitleChoiceLogic
+            .matchServerExternal(streams, "jpn"))
+    }
+
+    @Test fun subtitleParserSrtVttAss() {
+        val srt = app.lumeplayer.data.SubtitleParser.parse(
+            "1\n00:00:01,000 --> 00:00:03,500\n你好\n世界\n\n" +
+            "2\n00:00:04,000 --> 00:00:05,000\n<i>第二句</i>\n", "srt")
+        assertEquals(2, srt.size)
+        assertEquals(1000L, srt[0].startMs)
+        assertEquals("你好\n世界", srt[0].text)
+        assertEquals("第二句",
+            app.lumeplayer.data.SubtitleParser.textAt(srt, 4500))
+        assertEquals(null, app.lumeplayer.data.SubtitleParser.textAt(srt, 9000))
+        val vtt = app.lumeplayer.data.SubtitleParser.parse(
+            "WEBVTT\n\n00:01.000 --> 00:02.000\nVTT句\n", "vtt")
+        assertEquals(1, vtt.size)
+        assertEquals(1000L, vtt[0].startMs)
+        val ass = app.lumeplayer.data.SubtitleParser.parse(
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, " +
+            "MarginR, MarginV, Effect, Text\n" +
+            "Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,," +
+            "{\\pos(10,10)}你好,世界\\N第二行\n", "ass")
+        assertEquals(1, ass.size)
+        assertEquals(1500L, ass[0].startMs)
+        assertEquals("你好,世界\n第二行", ass[0].text)
+    }
 }
