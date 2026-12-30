@@ -59,6 +59,14 @@ class PlayerSettings(context: Context) {
             prefs.edit().putInt(KEY_SEED_COLOR, value).apply()
         }
 
+    /** 启动时自动检查更新（默认开）：关后启动不再自动检查/弹窗，
+     *  设置页手动检查保留。随配置同步导出/导入。 */
+    var autoCheckUpdate: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CHECK_UPDATE, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATE, value).apply()
+        }
+
     var gesturesEnabled: Boolean
         get() = prefs.getBoolean(KEY_GESTURES, true)
         set(value) { prefs.edit().putBoolean(KEY_GESTURES, value).apply() }
@@ -258,6 +266,7 @@ class PlayerSettings(context: Context) {
         private const val KEY_SPEED = "playback_speed"
         private const val KEY_LONG_PRESS_SPEED = "long_press_speed"
         private const val KEY_SKIP = "skip_intro_outro"
+        private const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
         private const val KEY_MANUAL_INTRO = "manual_intro_sec"
         private const val KEY_MANUAL_OUTRO = "manual_outro_sec"
         private const val KEY_SUB_SIZE = "subtitle_size"

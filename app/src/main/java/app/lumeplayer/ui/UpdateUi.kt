@@ -9,6 +9,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -27,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.UpdateManager
 import kotlinx.coroutines.launch
 
@@ -50,6 +52,9 @@ fun AutoUpdateHost() {
     var state by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
 
     LaunchedEffect(Unit) {
+        // 设置里关了「启动时自动检查更新」则启动不查不弹窗，
+        // 手动检查在设置页保留
+        if (!PlayerSettings(context).autoCheckUpdate) return@LaunchedEffect
         if (!UpdateManager.shouldAutoCheck(context)) return@LaunchedEffect
         UpdateManager.markChecked(context)
         runCatching { UpdateManager.checkForUpdate(context) }
@@ -205,6 +210,27 @@ fun UpdateSettingsCard() {
             Text("版本与更新", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             Text("当前版本 v$currentVersion", color = TextDim, fontSize = 13.sp)
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("启动时自动检查更新", color = TextMain,
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("关后启动不再自动检查和弹窗，" +
+                        "仍可在这里手动检查。",
+                        color = TextDim, fontSize = 13.sp)
+                }
+                Spacer(Modifier.width(16.dp))
+                var autoCheck by remember {
+                    mutableStateOf(
+                        PlayerSettings(context).autoCheckUpdate)
+                }
+                LumeSwitch(checked = autoCheck, onCheckedChange = {
+                    autoCheck = it
+                    PlayerSettings(context).autoCheckUpdate = it
+                })
+            }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
