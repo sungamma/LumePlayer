@@ -196,6 +196,19 @@ class EmbyApi(private val session: ServerSession?) {
         return if (obj.has("TotalRecordCount")) obj.optInt("TotalRecordCount") else null
     }
 
+    /** 同类型条目（详情页类型标签点按）：Genres 参数 Emby/Jellyfin 同义。 */
+    suspend fun genreItems(genre: String, limit: Int = 100): List<MediaItem> {
+        val s = requireSession()
+        val g = URLEncoder.encode(genre.trim(), "UTF-8")
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items?Recursive=true&Genres=$g" +
+            "&IncludeItemTypes=Movie,Series,Video" +
+            "&SortBy=CommunityRating,SortName&SortOrder=Descending,Ascending" +
+            "&Limit=$limit&Fields=Overview&EnableUserData=true" +
+            "&EnableImageTypes=Primary,Backdrop,Thumb")
+        return tagItems(Parser.parseItems(raw))
+    }
+
     suspend fun items(parentId: String, limit: Int = 100, startIndex: Int = 0): List<MediaItem> =
         itemsPage(parentId, LibraryQuery(), startIndex, limit).items
 

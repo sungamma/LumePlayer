@@ -69,6 +69,9 @@ sealed interface Screen {
     data class Detail(val itemId: String,
                       val serverKey: String = "") : Screen
     data class PersonWorks(val person: Person) : Screen
+    data class GenreItems(val genre: String, val serverKey: String) : Screen
+    data class SectionItems(val title: String,
+                            val items: List<MediaItem>) : Screen
     data class Player(val item: MediaItem, val source: MediaSource?) : Screen
     data class Cast(val item: MediaItem, val source: MediaSource?) : Screen
 }
@@ -201,6 +204,8 @@ fun LumePlayerApp() {
                                             item.serverKey))
                                 }
                             },
+                            onSectionAll = { title, items ->
+                                navigate(Screen.SectionItems(title, items)) },
                             onLibrary = { if (MusicLogic.isMusicLibrary(it.collectionType)) switchTab(Screen.Music) else navigate(Screen.LibraryItems(it)) })
                         Screen.Libraries -> LibrariesScreen(hub, isTv,
                             onLibrary = { if (MusicLogic.isMusicLibrary(it.collectionType)) switchTab(Screen.Music) else navigate(Screen.LibraryItems(it)) })
@@ -269,6 +274,16 @@ fun LumePlayerApp() {
                                 homeRestoreKey = null
                                 libraryRestoreIds = emptyMap()
                             })
+                        is Screen.GenreItems -> GenreItemsScreen(
+                            hub, screen.genre, screen.serverKey, isTv,
+                            onItem = { navigate(
+                                Screen.Detail(it.id, it.serverKey)) },
+                            onBack = ::goBack)
+                        is Screen.SectionItems -> ItemGridScreen(
+                            hub, screen.title, screen.items, isTv,
+                            onItem = { navigate(
+                                Screen.Detail(it.id, it.serverKey)) },
+                            onBack = ::goBack)
                         is Screen.LibraryItems -> LibraryItemsScreen(
                             hub.apiFor(screen.library), screen.library, isTv,
                             restoreItemId = libraryRestoreIds[screen.library.id],
@@ -291,6 +306,8 @@ fun LumePlayerApp() {
                             onPerson = { person ->
                                 navigate(Screen.PersonWorks(person))
                             },
+                            onGenre = { genre, serverKey -> navigate(
+                                Screen.GenreItems(genre, serverKey)) },
                             onBack = ::goBack)
                         is Screen.PersonWorks -> PersonWorksScreen(
                             hub.apiFor(screen.person), screen.person, isTv,

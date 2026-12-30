@@ -339,6 +339,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                onFocusRestored: () -> Unit = {},
                onItem: (section: String, item: MediaItem) -> Unit,
                onPlayNextUp: (MediaItem) -> Unit = { onItem("nextup", it) },
+               onSectionAll: (String, List<MediaItem>) -> Unit = { _, _ -> },
                onLibrary: (LibraryView) -> Unit) {
     var featured by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var sections by remember { mutableStateOf<List<HomeSection>>(emptyList()) }
@@ -499,7 +500,10 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             sections.forEach { section ->
                 item(key = "title-${section.key}") {
                     SectionTitle(HomeLogic.sectionTitle(section.title,
-                        section.unplayedCount))
+                        section.unplayedCount),
+                        onViewAll = if (section.items.size > 4) {
+                            { onSectionAll(section.title, section.items) }
+                        } else null)
                 }
                 item(key = "row-${section.key}") {
                     val restoreId = PlayerRemoteLogic
@@ -1024,12 +1028,91 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
     }
 }
 
+/**
+ * 板块「查看全部」/类型筛选共用海报网格页：条目快照直接展示，
+ * TV 初始焦点落第一张，返回由导航层恢复上一页焦点。
+ */
+@Composable
+fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
+                   isTv: Boolean, onItem: (MediaItem) -> Unit,
+                   onBack: () -> Unit) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(isTv, items) {
+        if (isTv && items.isNotEmpty()) {
+            delay(80)
+            runCatching { firstFocus.requestFocus() }
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) {
+                Text("‹ 返回", color = Accent, fontSize = 16.sp) }
+            Text(title, color = TextMain, fontSize = 24.sp,
+                fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(12.dp))
+            Text("共 ${items.size} 部", color = TextDim, fontSize = 13.sp)
+        }
+        Spacer(Modifier.height(12.dp))
+        if (items.isEmpty()) {
+            Text("这里暂时没有内容", color = TextDim)
+        } else {
+            LazyVerticalGrid(
+                GridCells.Adaptive(if (isTv) 170.dp else 104.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.weight(1f)) {
+                items(items, key = { it.serverKey + "|" + it.id }) { item ->
+                    PosterCard(item, hub.apiFor(item).imageUrl(item), isTv,
+                        fillWidth = true,
+                        sourceLabel = if (hub.isAggregating)
+                            hub.sourceLabel(item),
+                        requester = if (item == items.firstOrNull())
+                            firstFocus else null,
+                    ) { onItem(item) }
+                }
+            }
+        }
+    }
+}
+
+/** 详情页类型标签：可点进同类型列表（参照 Plex/Infuse 类型筛选）。 */
+@Composable
+private fun GenreChips(genres: List<String>, onGenre: (String) -> Unit) {
+    if (genres.isEmpty()) return
+    Spacer(Modifier.height(10.dp))
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(genres) { genre -> Chip(genre, selected = false) { onGenre(genre) } }
+    }
+}
+
+/** 同类型列表页：按条目所属服务器查 Genres，聚合时不跨服混查。 */
+@Composable
+fun GenreItemsScreen(hub: ServerHub, genre: String, serverKey: String,
+                     isTv: Boolean, onItem: (MediaItem) -> Unit,
+                     onBack: () -> Unit) {
+    var items by remember(genre, serverKey) {
+        mutableStateOf<List<MediaItem>?>(null) }
+    var error by remember(genre, serverKey) { mutableStateOf<String?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    LaunchedEffect(genre, serverKey, reload) {
+        error = null
+        runCatching { items = hub.apiFor(serverKey).genreItems(genre) }
+            .onFailure { error = friendlyError(it) }
+    }
+    when {
+        error != null -> ErrorBox(error!!) { reload++ }
+        items == null -> LoadingBox()
+        else -> ItemGridScreen(hub, genre, items!!, isTv, onItem, onBack)
+    }
+}
+
 @Composable
 fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                  onPlay: (MediaItem, MediaSource?) -> Unit,
                  onCast: (MediaItem, MediaSource?) -> Unit,
                  onItem: (MediaItem) -> Unit,
                  onPerson: (Person) -> Unit,
+                 onGenre: (String, String) -> Unit = { _, _ -> },
                  onBack: () -> Unit) {
     var item by remember(itemId) { mutableStateOf<MediaItem?>(null) }
     var similar by remember(itemId) { mutableStateOf<List<MediaItem>>(emptyList()) }
@@ -1061,7 +1144,7 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
         error != null -> ErrorBox(error!!) { reload++ }
         current == null -> LoadingBox()
         current.isSeries -> SeriesDetailScreen(api, current, similar, isTv,
-            onPlay, onCast, onItem, onPerson, onBack)
+            onPlay, onCast, onItem, onPerson, onGenre, onBack)
         else -> {
             val source = current.mediaSources.getOrNull(selectedSource)
             val isDv = DolbyVision.isDolbyVision(source)
@@ -1085,13 +1168,13 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                         current.communityRating?.let { "★ %.1f".format(it) },
                         Ticks.formatDuration(current.runTimeTicks).ifBlank { null },
                         current.officialRating,
-                        current.genres.joinToString(" / ").ifBlank { null },
                         if (isDv) "杜比视界" else source?.videoStream?.videoRangeType,
                     ).joinToString("  ·  ")
                     if (meta.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
                         Text(meta, color = TextDim, fontSize = 14.sp)
                     }
+                    GenreChips(current.genres) { onGenre(it, current.serverKey) }
                     Spacer(Modifier.height(20.dp))
                     // 有续播进度时双入口：继续播放 + 从头播放
                     val playFocus = remember { FocusRequester() }
@@ -1442,6 +1525,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                                onCast: (MediaItem, MediaSource?) -> Unit,
                                onItem: (MediaItem) -> Unit,
                                onPerson: (Person) -> Unit,
+                               onGenre: (String, String) -> Unit,
                                onBack: () -> Unit) {
     // 收藏/已看状态本地乐观更新，不等整页重拉
     var seriesState by remember(series.id) { mutableStateOf(series) }
@@ -1524,12 +1608,13 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                         if (eps.isNotEmpty()) "共 ${eps.size} 集" else null,
                         seriesState.unplayedItemCount?.takeIf { it > 0 }?.let { "未看 $it 集" },
                         seriesState.officialRating,
-                        seriesState.genres.joinToString(" / ").ifBlank { null },
                     ).joinToString("  ·  ")
                     if (meta.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
                         Text(meta, color = TextDim, fontSize = 14.sp)
                     }
+                    GenreChips(seriesState.genres) {
+                        onGenre(it, seriesState.serverKey) }
                     if (continueEp != null) {
                         Spacer(Modifier.height(18.dp))
                         // 继续观看集有进度时双入口：继续观看 + 从头播放该集

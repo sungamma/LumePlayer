@@ -176,9 +176,21 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
 }
 
 @Composable
-fun SectionTitle(text: String) {
-    Text(text, color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 8.dp))
+fun SectionTitle(text: String, onViewAll: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp,
+            top = 14.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(text, color = TextMain, fontSize = 19.sp,
+            fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        if (onViewAll != null) {
+            // 板块「查看全部」（参照 Infuse/Plex 行尾入口）：TV 可聚焦
+            Box(Modifier.clip(RoundedCornerShape(16.dp))
+                .focusableClickable(onViewAll)
+                .padding(horizontal = 10.dp, vertical = 5.dp)) {
+                Text("查看全部 ›", color = Accent, fontSize = 13.sp)
+            }
+        }
+    }
 }
 
 /**
