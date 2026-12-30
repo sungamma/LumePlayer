@@ -288,7 +288,7 @@ private fun MusicCard(hub: ServerHub, item: MediaItem, isTv: Boolean,
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)
             .clip(RoundedCornerShape(16.dp)).background(Surface2)
-            .focusableClickable(onClick)) {
+            .focusableClickable(onClick = onClick)) {
             val url = hub.apiFor(item).imageUrl(item, "Primary", 400)
             if (url != null && item.primaryImageTag != null) {
                 SafeAsyncImage(url, item.name, Modifier.matchParentSize())
@@ -323,7 +323,7 @@ fun TrackRow(hub: ServerHub, track: MediaItem, isTv: Boolean,
     Row(Modifier.fillMaxWidth()
         .background(if (playing) Accent.copy(alpha = 0.14f) else Color.Transparent,
             RoundedCornerShape(12.dp))
-        .focusableClickable(onClick)
+        .focusableClickable(onClick = onClick)
         .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (indexLabel != null) {
@@ -702,7 +702,7 @@ private fun ControlButton(icon: ImageVector, label: String,
     Box(Modifier.size(52.dp)
         .background(if (active) Accent.copy(alpha = 0.16f)
             else Color.Transparent, RoundedCornerShape(26.dp))
-        .focusableClickable(onClick),
+        .focusableClickable(onClick = onClick),
         contentAlignment = Alignment.Center) {
         Icon(icon, label, tint = if (active) Accent else TextMain,
             modifier = Modifier.size(28.dp))
@@ -745,7 +745,7 @@ fun MusicMiniBar(hub: ServerHub, onOpen: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(Surface1)
         .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).focusableClickable(onOpen),
+        Row(Modifier.weight(1f).focusableClickable(onClick = onOpen),
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp))
                 .background(Surface2)) {

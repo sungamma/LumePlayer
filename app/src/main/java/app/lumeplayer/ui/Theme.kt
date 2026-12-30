@@ -9,7 +9,14 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -304,17 +311,21 @@ fun rememberIsTv(): Boolean {
  * 焦点节点，焦点落在外层时确认键到不了 clickable、高亮也对不上。
  */
 @Composable
-fun Modifier.focusableClickable(onClick: () -> Unit): Modifier =
-    focusableClickableImpl(onClick, scaleOnFocus = true)
+fun Modifier.focusableClickable(onLongClick: (() -> Unit)? = null,
+                                onClick: () -> Unit): Modifier =
+    focusableClickableImpl(onClick, scaleOnFocus = true,
+        onLongClick = onLongClick)
 
 /** 不放大版（首页轮播大图用，放大易闪/跳版），只描边+阴影。 */
 @Composable
 fun Modifier.focusableClickableNoScale(onClick: () -> Unit): Modifier =
     focusableClickableImpl(onClick, scaleOnFocus = false)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Modifier.focusableClickableImpl(onClick: () -> Unit,
-                                            scaleOnFocus: Boolean): Modifier {
+                                            scaleOnFocus: Boolean,
+                                            onLongClick: (() -> Unit)? = null): Modifier {
     var focused by remember { mutableStateOf(false) }
     val enhanced = LocalAnimationEnhanced.current
     val scale by animateFloatAsState(
@@ -331,13 +342,41 @@ private fun Modifier.focusableClickableImpl(onClick: () -> Unit,
         .clip(RoundedCornerShape(12.dp))
         .then(if (focused) Modifier.border(3.dp, Accent, RoundedCornerShape(12.dp)) else Modifier)
         .onFocusChanged { focused = it.isFocused || it.hasFocus }
-        .clickable(role = Role.Button) { onClick() }
+        .then(if (onLongClick != null) {
+            // 长按快捷菜单：手机长按走 combinedClickable；TV 长按确认键
+            // 靠按键重复事件判定（repeatCount>=1），触发后吞掉松开事件，
+            // 避免长按松手又误触发普通点击。菜单键也可直接打开。
+            var longFired by remember { mutableStateOf(false) }
+            Modifier.onPreviewKeyEvent { event ->
+                val isConfirm = event.key == Key.DirectionCenter ||
+                    event.key == Key.Enter || event.key == Key.NumPadEnter
+                when {
+                    event.key == Key.Menu &&
+                        event.type == KeyEventType.KeyDown -> {
+                        onLongClick(); true
+                    }
+                    isConfirm && event.type == KeyEventType.KeyDown &&
+                        event.nativeKeyEvent.repeatCount >= 1 -> {
+                        if (!longFired) { longFired = true; onLongClick() }
+                        true
+                    }
+                    isConfirm && event.type == KeyEventType.KeyUp &&
+                        longFired -> { longFired = false; true }
+                    else -> false
+                }
+            }.combinedClickable(role = Role.Button,
+                onLongClick = onLongClick) { onClick() }
+        } else {
+            Modifier.clickable(role = Role.Button) { onClick() }
+        })
 }
 
 @Composable
 fun FocusableCard(modifier: Modifier = Modifier, onClick: () -> Unit,
+                  onLongClick: (() -> Unit)? = null,
                   content: @Composable () -> Unit) {
-    Box(modifier.background(Surface1, RoundedCornerShape(16.dp)).focusableClickable(onClick)) {
+    Box(modifier.background(Surface1, RoundedCornerShape(16.dp))
+        .focusableClickable(onLongClick, onClick)) {
         content()
     }
 }

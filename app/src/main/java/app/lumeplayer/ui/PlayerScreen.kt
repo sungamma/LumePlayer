@@ -2100,7 +2100,7 @@ private fun PlayerIconButton(icon: ImageVector, label: String,
                 if (primary) Accent.copy(alpha = 0.85f)
                 else Color.Black.copy(alpha = 0.45f),
                 androidx.compose.foundation.shape.CircleShape)
-            .focusableClickable(onClick),
+            .focusableClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, label, tint = Color.White,
@@ -2120,7 +2120,7 @@ private fun PlayerControlButton(text: String, requester: FocusRequester? = null,
             .then(if (requester != null) Modifier.focusRequester(requester)
                   else Modifier)
             .background(if (primary) Accent else Surface2, RoundedCornerShape(12.dp))
-            .focusableClickable(onClick)
+            .focusableClickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 9.dp)
     ) {
         Text(text, color = Color.White, fontSize = 14.sp,

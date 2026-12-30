@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.TextButton
@@ -1197,27 +1198,28 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                             runCatching { playFocus.requestFocus() }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Button(onClick = { onPlay(current, source) },
-                            modifier = Modifier.weight(1f).height(52.dp)
-                                .focusRequester(playFocus)
-                                .tvFocusHighlight()) {
-                            Text(
-                                if (DetailLogic.hasResume(current))
-                                    "▶ 继续播放 ${Ticks.formatDuration(current.playbackPositionTicks)}"
-                                else "▶ 播放",
-                                fontSize = 16.sp)
-                        }
-                        if (DetailLogic.hasResume(current)) {
-                            Button(
-                                onClick = { onPlay(DetailLogic.restartItem(current), source) },
-                                modifier = Modifier.height(52.dp)) {
-                                Text("↺ 从头播放", fontSize = 16.sp)
-                            }
-                        }
+                    // 继续播放独占一行（真机反馈：与从头播放并排时
+                    // 标题+时间被挤压换行）；从头播放改为下方图标行
+                    // 的纯图标按钮，点击有按压/焦点反馈。
+                    Button(onClick = { onPlay(current, source) },
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                            .focusRequester(playFocus)
+                            .tvFocusHighlight()) {
+                        Text(
+                            if (DetailLogic.hasResume(current))
+                                "▶ 继续播放 ${Ticks.formatDuration(current.playbackPositionTicks)}"
+                            else "▶ 播放",
+                            fontSize = 16.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
                     }
                     Spacer(Modifier.height(12.dp))
                     DetailToggleRow(api, current, onItemChanged = { item = it }) {
+                        if (DetailLogic.hasResume(current)) {
+                            DetailIconButton(Icons.Filled.Replay, "从头播放",
+                                selected = false) {
+                                onPlay(DetailLogic.restartItem(current), source)
+                            }
+                        }
                         DetailIconButton(Icons.Filled.Cast, "投屏", selected = false) { onCast(current, source) }
                         val downloadEntry = DownloadManager.entryFor(
                             current.serverKey, current.id, source?.id)
@@ -1426,7 +1428,7 @@ private fun VersionCard(source: MediaSource, index: Int, selected: Boolean,
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) Accent.copy(alpha = 0.15f) else Surface1)
             // 单版本不可点：不抢遥控器焦点；多版本可聚焦切换
-            .then(if (selectable) Modifier.focusableClickable(onClick) else Modifier)
+            .then(if (selectable) Modifier.focusableClickable(onClick = onClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         Column {
@@ -1498,7 +1500,7 @@ private fun PersonCard(api: EmbyApi, person: Person,
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)
             .clip(RoundedCornerShape(10.dp)).background(Surface2)
-            .focusableClickable(onClick),
+            .focusableClickable(onClick = onClick),
             contentAlignment = Alignment.Center) {
             val url = api.personImageUrl(person)
             if (url != null) {
@@ -1638,28 +1640,19 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                                 runCatching { playFocus.requestFocus() }
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            Button(onClick = { playEpisode(continueEp, cast = false) },
-                                modifier = Modifier.weight(1f).height(52.dp)
-                                    .focusRequester(playFocus)
-                                    .tvFocusHighlight()) {
-                                val label = episodeLabel(continueEp)
-                                Text(
-                                    if (DetailLogic.hasResume(continueEp))
-                                        "▶ 继续观看 $label ${Ticks.formatDuration(continueEp.playbackPositionTicks)}"
-                                    else "▶ 播放 $label",
-                                    fontSize = 16.sp)
-                            }
-                            if (DetailLogic.hasResume(continueEp)) {
-                                Button(
-                                    onClick = {
-                                        playEpisode(DetailLogic.restartItem(continueEp),
-                                            cast = false)
-                                    },
-                                    modifier = Modifier.height(52.dp)) {
-                                    Text("↺ 从头播放", fontSize = 16.sp)
-                                }
-                            }
+                        // 继续观看独占一行：集名+时间不再被从头播放
+                        // 按钮挤压换行；从头播放移入下方图标行。
+                        Button(onClick = { playEpisode(continueEp, cast = false) },
+                            modifier = Modifier.fillMaxWidth().height(52.dp)
+                                .focusRequester(playFocus)
+                                .tvFocusHighlight()) {
+                            val label = episodeLabel(continueEp)
+                            Text(
+                                if (DetailLogic.hasResume(continueEp))
+                                    "▶ 继续观看 $label ${Ticks.formatDuration(continueEp.playbackPositionTicks)}"
+                                else "▶ 播放 $label",
+                                fontSize = 16.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -1667,8 +1660,18 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                         onItemChanged = { seriesState = it },
                         // 整剧标已看/取消后重拉集列表，集的已看标记同步刷新
                         onPlayedChanged = { reload++ }) {
+                        if (continueEp != null &&
+                            DetailLogic.hasResume(continueEp)) {
+                            DetailIconButton(Icons.Filled.Replay, "从头播放",
+                                selected = false) {
+                                playEpisode(
+                                    DetailLogic.restartItem(continueEp),
+                                    cast = false)
+                            }
+                        }
                         if (continueEp != null) {
-DetailIconButton(Icons.Filled.Cast, "投屏", selected = false) {
+                            DetailIconButton(Icons.Filled.Cast, "投屏",
+                                selected = false) {
                                 playEpisode(continueEp, cast = true)
                             }
                         }
@@ -1694,7 +1697,12 @@ DetailIconButton(Icons.Filled.Cast, "投屏", selected = false) {
                         Text("这一季还没有集", color = TextDim, fontSize = 14.sp)
                     }
                     seasonEpisodes.forEach { ep ->
-                        EpisodeRow(api, ep, isTv) { playEpisode(ep, cast = false) }
+                        EpisodeRow(api, ep, isTv,
+                            onClick = { playEpisode(ep, cast = false) },
+                            onRestart = {
+                                playEpisode(DetailLogic.restartItem(ep),
+                                    cast = false)
+                            })
                         Spacer(Modifier.height(10.dp))
                     }
                     SimilarRow(api, similar, isTv, onItem)
@@ -1744,84 +1752,140 @@ private fun episodeLabel(ep: MediaItem): String {
     return listOf(s + e, ep.name).filter { it.isNotBlank() }.joinToString(" ")
 }
 
+/**
+ * 单集行：剧照 + 集名/时长/进度 + 简介（两行）。
+ * 下载不再常驻右侧挤压简介（真机反馈），改长按本行弹快捷菜单
+ * （手机长按 / TV 长按确认键或菜单键），下载入口保留在菜单里；
+ * 下载中/已下载状态以剧照角标显示，不占文字宽度。
+ */
 @Composable
-private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean, onClick: () -> Unit) {
-    val epSettingsContext = androidx.compose.ui.platform.LocalContext.current
+private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
+                       onClick: () -> Unit, onRestart: () -> Unit) {
+    val epContext = androidx.compose.ui.platform.LocalContext.current
     val hideSpoiler = remember(ep.id) {
-        PlayerSettings(epSettingsContext).hideSpoilers &&
+        PlayerSettings(epContext).hideSpoilers &&
             !ep.played && ep.progressFraction <= 0f
     }
-    FocusableCard(onClick = onClick) {
-        Row(Modifier.fillMaxWidth().padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(if (isTv) 190.dp else 140.dp).aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(8.dp)).background(Surface2)) {
-                api.imageUrl(ep, "Primary", 360)?.let {
-                    SafeAsyncImage(it, ep.name,
-                        Modifier.matchParentSize()
-                            .then(if (hideSpoiler) Modifier.blur(18.dp)
-                                  else Modifier))
-                }
-                if (ep.progressFraction > 0f && !ep.played) {
-                    LinearProgressIndicator(
-                        progress = { ep.progressFraction },
-                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
-                        color = Accent, trackColor = Color.Black.copy(alpha = 0.5f),
-                    )
-                }
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    listOfNotNull(
-                        ep.indexNumber?.let { "第 $it 集" },
-                        ep.name.ifBlank { null },
-                    ).joinToString(" · "),
-                    color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val meta = listOfNotNull(
-                    Ticks.formatDuration(ep.runTimeTicks).ifBlank { null },
-                    if (ep.played) "✓ 已看" else null,
-                    if (!ep.played && ep.progressFraction > 0f)
-                        "看到 ${(ep.progressFraction * 100).toInt()}%" else null,
-                    ep.communityRating?.let { "★ %.1f".format(it) },
-                ).joinToString("  ·  ")
-                if (meta.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(meta, color = if (ep.played) Accent else TextDim, fontSize = 13.sp)
-                }
-                if (hideSpoiler) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("防剧透已开启，看完解锁简介", color = TextDim,
-                        fontSize = 13.sp)
-                } else ep.overview?.let {
-                    Spacer(Modifier.height(6.dp))
-                    Text(it, color = TextDim, fontSize = 13.sp, lineHeight = 18.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            // 单集下载（离线）：状态随 DownloadManager 变化刷新
-            val epContext = androidx.compose.ui.platform
-                .LocalContext.current
-            val epSource = ep.mediaSources.firstOrNull()
-            val epDownload = DownloadManager.entryFor(
-                ep.serverKey, ep.id, epSource?.id)
-            TextButton(onClick = {
-                DownloadManager.init(epContext)
-                DownloadManager.enqueue(api, ep, epSource)
-            }) {
-                Text(
+    var showMenu by remember(ep.id) { mutableStateOf(false) }
+    var menuHint by remember(ep.id) { mutableStateOf<String?>(null) }
+    val epSource = ep.mediaSources.firstOrNull()
+    val epDownload = DownloadManager.entryFor(ep.serverKey, ep.id, epSource?.id)
+    Column {
+        FocusableCard(onClick = onClick, onLongClick = { showMenu = true }) {
+            Row(Modifier.fillMaxWidth().padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.width(if (isTv) 190.dp else 140.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(8.dp)).background(Surface2)) {
+                    api.imageUrl(ep, "Primary", 360)?.let {
+                        SafeAsyncImage(it, ep.name,
+                            Modifier.matchParentSize()
+                                .then(if (hideSpoiler) Modifier.blur(18.dp)
+                                      else Modifier))
+                    }
+                    if (ep.progressFraction > 0f && !ep.played) {
+                        LinearProgressIndicator(
+                            progress = { ep.progressFraction },
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                                .fillMaxWidth(),
+                            color = Accent,
+                            trackColor = Color.Black.copy(alpha = 0.5f),
+                        )
+                    }
+                    // 下载状态角标：只在下载中/已下载时出现
                     when (epDownload?.status) {
-                        DownloadStatus.Done -> "已下载"
-                        DownloadStatus.Downloading ->
-                            "${(epDownload.progress * 100).toInt()}%"
-                        DownloadStatus.Paused -> "继续下载"
-                        DownloadStatus.Failed -> "重试"
-                        else -> "⬇ 下载"
-                    },
-                    color = Accent, fontSize = 13.sp)
+                        DownloadStatus.Downloading -> PosterBadge(
+                            "⬇ ${(epDownload.progress * 100).toInt()}%",
+                            Modifier.align(Alignment.TopEnd).padding(4.dp))
+                        DownloadStatus.Done -> PosterBadge("⬇ 已下载",
+                            Modifier.align(Alignment.TopEnd).padding(4.dp))
+                        else -> Unit
+                    }
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        listOfNotNull(
+                            ep.indexNumber?.let { "第 $it 集" },
+                            ep.name.ifBlank { null },
+                        ).joinToString(" · "),
+                        color = TextMain, fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val meta = listOfNotNull(
+                        Ticks.formatDuration(ep.runTimeTicks).ifBlank { null },
+                        if (ep.played) "✓ 已看" else null,
+                        if (!ep.played && ep.progressFraction > 0f)
+                            "看到 ${(ep.progressFraction * 100).toInt()}%"
+                            else null,
+                        ep.communityRating?.let { "★ %.1f".format(it) },
+                    ).joinToString("  ·  ")
+                    if (meta.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(meta, color = if (ep.played) Accent else TextDim,
+                            fontSize = 13.sp)
+                    }
+                    if (hideSpoiler) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("防剧透已开启，看完解锁简介", color = TextDim,
+                            fontSize = 13.sp)
+                    } else ep.overview?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(it, color = TextDim, fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
+        menuHint?.let {
+            Spacer(Modifier.height(4.dp))
+            Text(it, color = Accent, fontSize = 13.sp,
+                modifier = Modifier.padding(start = 4.dp))
+        }
+    }
+    if (showMenu) {
+        val firstFocus = remember(ep.id) { FocusRequester() }
+        AlertDialog(
+            onDismissRequest = { showMenu = false },
+            title = { Text(episodeLabel(ep).ifBlank { ep.name }) },
+            text = {
+                LaunchedEffect(ep.id) {
+                    runCatching { firstFocus.requestFocus() }
+                }
+                Column {
+                    DialogChoiceRow(
+                        if (DetailLogic.hasResume(ep)) "继续观看" else "播放",
+                        selected = false, requester = firstFocus) {
+                        showMenu = false; onClick()
+                    }
+                    if (DetailLogic.hasResume(ep)) {
+                        DialogChoiceRow("从头播放", selected = false) {
+                            showMenu = false; onRestart()
+                        }
+                    }
+                    DialogChoiceRow(
+                        when (epDownload?.status) {
+                            DownloadStatus.Done -> "已下载（离线可看）"
+                            DownloadStatus.Downloading ->
+                                "下载中 ${(epDownload.progress * 100).toInt()}%"
+                            DownloadStatus.Paused -> "继续下载"
+                            DownloadStatus.Failed -> "重试下载"
+                            else -> "下载本集"
+                        },
+                        selected = epDownload?.status == DownloadStatus.Done) {
+                        showMenu = false
+                        DownloadManager.init(epContext)
+                        DownloadManager.enqueue(api, ep, epSource)
+                        menuHint = "已加入下载，可在「下载」页查看进度"
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showMenu = false }) { Text("取消") }
+            },
+        )
     }
 }
 

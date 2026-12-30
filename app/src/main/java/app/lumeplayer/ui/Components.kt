@@ -134,7 +134,7 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
                 // requester 只挂在要恢复焦点的那张海报上（从详情返回列表时）
                 .then(if (requester != null) Modifier.focusRequester(requester)
                       else Modifier)
-                .focusableClickable(onClick)
+                .focusableClickable(onClick = onClick)
         ) {
             if (imageUrl != null) {
                 SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize())
@@ -185,7 +185,7 @@ fun SectionTitle(text: String, onViewAll: (() -> Unit)? = null) {
         if (onViewAll != null) {
             // 板块「查看全部」（参照 Infuse/Plex 行尾入口）：TV 可聚焦
             Box(Modifier.clip(RoundedCornerShape(16.dp))
-                .focusableClickable(onViewAll)
+                .focusableClickable(onClick = onViewAll)
                 .padding(horizontal = 10.dp, vertical = 5.dp)) {
                 Text("查看全部 ›", color = Accent, fontSize = 13.sp)
             }
@@ -208,7 +208,7 @@ fun DialogChoiceRow(label: String, selected: Boolean,
                 RoundedCornerShape(8.dp))
             .then(if (requester != null) Modifier.focusRequester(requester)
                   else Modifier)
-            .focusableClickable(onClick)
+            .focusableClickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 12.dp)
     ) {
         Text(label, fontSize = 16.sp,
@@ -262,7 +262,7 @@ fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
                 .clip(RoundedCornerShape(16.dp)).background(Surface2)
                 .then(if (requester != null) Modifier.focusRequester(requester)
                       else Modifier)
-                .focusableClickable(onClick)
+                .focusableClickable(onClick = onClick)
         ) {
             if (imageUrl != null) {
                 SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize())
@@ -314,7 +314,7 @@ fun LibraryCard(name: String, subLabel: String?, imageUrl: String?,
             .clip(RoundedCornerShape(16.dp)).background(Surface2)
             .then(if (requester != null) Modifier.focusRequester(requester)
                 else Modifier)
-            .focusableClickable(onClick)
+            .focusableClickable(onClick = onClick)
     ) {
         // 占位首字垫底：无封面或封面加载失败时都不至于一片空白
         Text(name.take(1), color = TextDim, fontSize = 34.sp,
