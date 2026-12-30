@@ -64,7 +64,7 @@ configurations.configureEach {
 }
 
 // 版本号可由 CI 注入：gradle -PlumeVersionName=0.2.6 -PlumeVersionCode=206
-// （重新触发 v0.2.6 发布：修复单测编译错误后）
+// （重新触发 v0.2.6 发布：修复单测与界面编译错误后）
 val lumeVersionName = (project.findProperty("lumeVersionName") as String?) ?: "0.2.6"
 val lumeVersionCode = (project.findProperty("lumeVersionCode") as String?)?.toIntOrNull() ?: 206
 // 正式签名可由 CI 环境变量注入（GitHub Secrets），未配置时 release 包用 debug 签名
