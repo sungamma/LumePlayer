@@ -1,6 +1,13 @@
 package app.lumeplayer.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,6 +83,9 @@ fun LumePlayerApp() {
         var aggregate by remember {
             mutableStateOf(playerSettings.aggregateServers)
         }
+        var animationEnhanced by remember {
+            mutableStateOf(resolveAnimationEnhanced(context, playerSettings))
+        }
         var addingServer by remember { mutableStateOf(false) }
         val hub = remember(accounts, currentKey, aggregate) {
             ServerHub(accounts, currentKey, aggregate)
@@ -130,6 +140,8 @@ fun LumePlayerApp() {
         }
         val inPlayer = current is Screen.Player || current is Screen.Cast
 
+        CompositionLocalProvider(
+            LocalAnimationEnhanced provides animationEnhanced) {
         Row(Modifier.fillMaxSize().background(Bg)) {
             if (isTv && !inPlayer) {
                 TvSideNav(current, onSelect = ::switchTab)
@@ -140,7 +152,8 @@ fun LumePlayerApp() {
                 Box(Modifier.weight(1f).fillMaxWidth()
                     .then(if (inPlayer) Modifier else Modifier.statusBarsPadding())
                     .then(if (isTv && !inPlayer) Modifier.padding(horizontal = 20.dp, vertical = 10.dp) else Modifier)) {
-                    when (val screen = current) {
+                    val screenContent: @Composable (Screen) -> Unit = { screen ->
+                    when (screen) {
                         Screen.Home -> HomeScreen(hub, isTv,
                             restoreFocusKey = homeRestoreKey,
                             onFocusRestored = { homeRestoreKey = null },
@@ -205,7 +218,8 @@ fun LumePlayerApp() {
                                 homeRestoreKey = null
                                 libraryRestoreIds = emptyMap()
                                 switchTab(Screen.Home)
-                            })
+                            },
+                            onAnimationChange = { animationEnhanced = it })
                         is Screen.LibraryItems -> LibraryItemsScreen(
                             hub.apiFor(screen.library), screen.library, isTv,
                             restoreItemId = libraryRestoreIds[screen.library.id],
@@ -241,11 +255,26 @@ fun LumePlayerApp() {
                             screen.item, screen.source, isTv,
                             onBack = ::goBack)
                     }
+                    }
+                    if (inPlayer || !animationEnhanced) {
+                        screenContent(current)
+                    } else {
+                        AnimatedContent(
+                            targetState = current,
+                            transitionSpec = {
+                                (fadeIn(tween(220)) +
+                                    slideInHorizontally(tween(220)) { it / 24 })
+                                    .togetherWith(fadeOut(tween(160)))
+                            },
+                            label = "pageTransition",
+                        ) { screen -> screenContent(screen) }
+                    }
                 }
                 if (!isTv && !inPlayer) {
                     PhoneBottomNav(current, onSelect = ::switchTab)
                 }
             }
+        }
         }
     }
 }
@@ -272,7 +301,10 @@ private fun TvSideNav(current: Screen, onSelect: (Screen) -> Unit) {
             val selected = current == entry.screen
             Row(
                 Modifier.fillMaxWidth()
-                    .background(if (selected) Surface2 else Color.Transparent)
+                    .background(
+                        if (selected) Accent.copy(alpha = 0.16f)
+                        else Color.Transparent,
+                        androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     .focusableClickable { onSelect(entry.screen) }
                     .padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -295,7 +327,12 @@ private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
         navEntries.forEach { entry ->
             val selected = current == entry.screen
             Column(
-                Modifier.weight(1f).focusableClickable { onSelect(entry.screen) }
+                Modifier.weight(1f)
+                    .background(
+                        if (selected) Accent.copy(alpha = 0.16f)
+                        else Color.Transparent,
+                        androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                    .focusableClickable { onSelect(entry.screen) }
                     .padding(vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
