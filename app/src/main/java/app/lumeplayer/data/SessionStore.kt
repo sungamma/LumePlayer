@@ -109,6 +109,16 @@ class SessionStore(context: Context) {
         return updated to currentKey
     }
 
+    /** 勾选/取消某账号参与聚合（至少保留一个），返回 (列表, 当前键)。 */
+    fun setIncludeInAggregate(key: String,
+                              include: Boolean): Pair<List<SavedServer>, String?> {
+        val (accounts, currentKey) = loadAccounts()
+        val updated = ServerAccountsLogic.setIncludeInAggregate(
+            accounts, key, include)
+        persist(updated, currentKey)
+        return updated to currentKey
+    }
+
     // ---- 旧单会话接口（兼容保留） ----
 
     fun save(session: ServerSession) { addOrUpdate(session) }

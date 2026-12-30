@@ -12,6 +12,8 @@ import org.json.JSONObject
 data class SavedServer(
     val session: ServerSession,
     val displayName: String? = null,
+    /** 是否参与聚合：聚合模式只汇总勾选的服务器（可只选其中两三个）。 */
+    val includeInAggregate: Boolean = true,
 ) {
     /** 唯一键：服务器地址（归一化）+ 用户 id；同服同账号重复登录视为同一个。 */
     val key: String get() = ServerAccountsLogic.keyFor(session)
@@ -55,7 +57,8 @@ object ServerAccountsLogic {
         return if (index >= 0) {
             accounts.mapIndexed { i, old ->
                 if (i == index) SavedServer(session,
-                    displayName?.takeIf { it.isNotBlank() } ?: old.displayName)
+                    displayName?.takeIf { it.isNotBlank() } ?: old.displayName,
+                    old.includeInAggregate)
                 else old
             }
         } else {
@@ -66,6 +69,25 @@ object ServerAccountsLogic {
 
     fun remove(accounts: List<SavedServer>, key: String): List<SavedServer> =
         accounts.filterNot { it.key == key }
+
+    /** 聚合模式实际汇总的账号：只含勾选参与聚合的。 */
+    fun aggregateAccounts(accounts: List<SavedServer>): List<SavedServer> =
+        accounts.filter { it.includeInAggregate }
+
+    /**
+     * 勾选/取消某账号参与聚合。至少保留一个参与聚合：
+     * 取消最后一个勾选时不生效（原样返回），避免聚合模式一片空白。
+     */
+    fun setIncludeInAggregate(accounts: List<SavedServer>, key: String,
+                              include: Boolean): List<SavedServer> {
+        if (!include && aggregateAccounts(accounts)
+                .let { it.size == 1 && it.first().key == key }) {
+            return accounts
+        }
+        return accounts.map {
+            if (it.key == key) it.copy(includeInAggregate = include) else it
+        }
+    }
 
     /** 改备注名（编辑服务器）：空白备注名视为清除备注，回退服务器名显示。 */
     fun rename(accounts: List<SavedServer>, key: String,
@@ -110,7 +132,8 @@ object ServerAccountsLogic {
                 .put("accessToken", s.accessToken)
                 .put("serverName", s.serverName ?: JSONObject.NULL)
                 .put("serverKind", s.kind.name)
-                .put("displayName", account.displayName ?: JSONObject.NULL))
+                .put("displayName", account.displayName ?: JSONObject.NULL)
+                .put("includeInAggregate", account.includeInAggregate))
         }
         return array.toString()
     }
@@ -141,7 +164,9 @@ object ServerAccountsLogic {
             )
             val account = SavedServer(session,
                 obj.optString("displayName")
-                    .takeIf { it.isNotBlank() && it != "null" })
+                    .takeIf { it.isNotBlank() && it != "null" },
+                // 旧版存储没有这个字段，默认参与聚合（兼容现有体验）
+                obj.optBoolean("includeInAggregate", true))
             if (seen.add(account.key)) result += account
         }
         return result
@@ -214,6 +239,7 @@ object AggregateLogic {
     }
 
     /** 来源标识文案：只有一个服务器时不显示（单服务器体验不退化）。 */
+    // accounts 传聚合实际汇总的账号列表（勾选子集），子集只有一台时不显示
     fun sourceLabel(serverKey: String, accounts: List<SavedServer>): String? {
         if (accounts.size <= 1 || serverKey.isBlank()) return null
         return accounts.firstOrNull { it.key == serverKey }?.title
