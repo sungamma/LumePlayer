@@ -178,5 +178,5 @@ dependencies {
     implementation("io.github.anilbeesetti:nextlib-media3ext:1.12.0-rc02-0.21.0")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240403") // 单元测试用真实 org.json 实现
+    testImplementation("org.json:json:20240303") // 单元测试用真实 org.json 实现
 }
