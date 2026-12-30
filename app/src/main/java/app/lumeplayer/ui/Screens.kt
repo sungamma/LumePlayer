@@ -127,7 +127,7 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("LumePlayer", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Text("连接你的 Emby 服务器", color = TextDim, fontSize = 14.sp)
+        Text("连接你的 Emby / Jellyfin 服务器", color = TextDim, fontSize = 14.sp)
         Spacer(Modifier.height(36.dp))
         Column(Modifier.fillMaxWidth().width(420.dp)) {
             OutlinedTextField(server, { server = it }, label = { Text("服务器地址") },
@@ -1758,6 +1758,9 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
             Column(Modifier.fillMaxWidth().padding(18.dp)) {
                 Text("服务器", color = TextDim, fontSize = 13.sp)
                 Text(session.serverUrl, color = TextMain, fontSize = 16.sp)
+                Spacer(Modifier.height(8.dp))
+                Text("服务器类型", color = TextDim, fontSize = 13.sp)
+                Text(session.serverLabel, color = TextMain, fontSize = 16.sp)
                 Spacer(Modifier.height(8.dp))
                 Text("账号", color = TextDim, fontSize = 13.sp)
                 Text(session.userName, color = TextMain, fontSize = 16.sp)

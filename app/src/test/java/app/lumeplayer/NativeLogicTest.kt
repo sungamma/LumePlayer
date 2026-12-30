@@ -16,6 +16,8 @@ import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.SearchHint
 import app.lumeplayer.data.SearchHistoryLogic
 import app.lumeplayer.data.SearchLogic
+import app.lumeplayer.data.ServerKind
+import app.lumeplayer.data.ServerSession
 import app.lumeplayer.data.LibrarySort
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.Ticks
@@ -834,5 +836,57 @@ class NativeLogicTest {
         assertEquals("电视剧", HomeLogic.libraryTypeLabel("tvshows"))
         assertEquals(null, HomeLogic.libraryTypeLabel("mixed"))
         assertEquals(null, HomeLogic.libraryTypeLabel(null))
+    }
+
+    @Test fun jellyfinDetectAndPublicInfoParse() {
+        assertEquals(ServerKind.JELLYFIN, ServerKind.detect("Jellyfin Server"))
+        assertEquals(ServerKind.EMBY, ServerKind.detect("Emby Server"))
+        assertEquals(ServerKind.EMBY, ServerKind.detect(null))
+        assertEquals(ServerKind.EMBY, ServerKind.detect(""))
+        assertEquals(ServerKind.JELLYFIN, ServerKind.fromStorage("JELLYFIN"))
+        assertEquals(ServerKind.EMBY, ServerKind.fromStorage("unknown"))
+        assertEquals(ServerKind.EMBY, ServerKind.fromStorage(null))
+
+        val jellyfin = EmbyApi.Parser.parsePublicInfo(
+            """{"ServerName":"家里影院","Version":"10.9.11","ProductName":"Jellyfin Server"}""")
+        assertEquals(ServerKind.JELLYFIN, jellyfin.kind)
+        assertEquals("家里影院", jellyfin.serverName)
+        assertEquals("10.9.11", jellyfin.version)
+        val emby = EmbyApi.Parser.parsePublicInfo(
+            """{"ServerName":"NAS","Version":"4.8.10.0"}""")
+        assertEquals(ServerKind.EMBY, emby.kind)
+        // 坏数据不抛错，按 Emby 处理
+        assertEquals(ServerKind.EMBY,
+            EmbyApi.Parser.parsePublicInfo("not json").kind)
+        assertEquals(ServerKind.EMBY, EmbyApi.Parser.parsePublicInfo(null).kind)
+    }
+
+    @Test fun jellyfinAuthHeaderAndStreamUrl() {
+        val withToken = EmbyApi.authHeaderValue(
+            "LumePlayer", "Android", "dev1", "0.2.5", "tok123")
+        assertTrue(withToken.startsWith("MediaBrowser "))
+        assertTrue(withToken.contains("Client=\"LumePlayer\""))
+        assertTrue(withToken.contains("Token=\"tok123\""))
+        val noToken = EmbyApi.authHeaderValue(
+            "LumePlayer", "Android", "dev1", "0.2.5", null)
+        assertFalse(noToken.contains("Token="))
+
+        fun session(kind: ServerKind) = ServerSession(
+            "http://192.168.1.10:8096", "u1", "wei", "tok123",
+            serverName = "家里影院", kind = kind)
+        val jellyfinUrl = EmbyApi(session(ServerKind.JELLYFIN))
+            .directStreamUrl("item1", "src1")
+        assertTrue(jellyfinUrl.contains("api_key=tok123"))
+        assertTrue(jellyfinUrl.contains("ApiKey=tok123"))
+        val embyUrl = EmbyApi(session(ServerKind.EMBY))
+            .directStreamUrl("item1", "src1")
+        assertTrue(embyUrl.contains("api_key=tok123"))
+        assertFalse(embyUrl.contains("ApiKey="))
+        // 设置页文案：有名字带名字，旧版 GUID 不上屏
+        assertEquals("Jellyfin · 家里影院",
+            session(ServerKind.JELLYFIN).serverLabel)
+        assertEquals("Emby", session(ServerKind.EMBY)
+            .copy(serverName = "0123456789abcdef0123456789abcdef")
+            .serverLabel)
     }
 }

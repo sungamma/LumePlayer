@@ -13,7 +13,16 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
- * Emby API 客户端（预留 Jellyfin 兼容：两者接口大体一致，差异点集中在此类）。
+ * Emby / Jellyfin API 客户端：登录时用 /System/Info/Public 的
+ * ProductName 自动识别服务器类型，差异点集中在此类：
+ * - 鉴权头双发：X-Emby-Authorization（Emby）与
+ *   Authorization: MediaBrowser ...（Jellyfin 官方方式），值相同，
+ *   两边各认一个、互不干扰；token 另走 X-Emby-Token 头。
+ * - 直连地址：api_key 两边都认，Jellyfin 再加 ApiKey 参数保险。
+ * - 其余已用接口（Views/Resume/NextUp/Latest/Items 查询与分页筛选/
+ *   Seasons/Episodes/Similar/收藏/已看/Persons/Search Hints/
+ *   PlaybackInfo/Sessions Playing 进度上报/图片）两边同路径同参数，
+ *   按 Jellyfin 官方 API 文档逐项核对一致。
  * 保留服务器反向代理路径前缀；token 只走请求头/直连参数，不打日志。
  */
 class EmbyApi(private val session: ServerSession?) {
@@ -22,6 +31,14 @@ class EmbyApi(private val session: ServerSession?) {
         const val VERSION = "0.1.0"
         private val JSON = "application/json; charset=utf-8".toMediaType()
         val deviceId: String = UUID.randomUUID().toString().replace("-", "").take(16)
+
+        /** MediaBrowser 鉴权头值（纯函数，可单测）；无 token 时不带 Token 段。 */
+        fun authHeaderValue(client: String, device: String, deviceId: String,
+                            version: String, token: String?): String {
+            val base = "MediaBrowser Client=\"$client\", Device=\"$device\", " +
+                "DeviceId=\"$deviceId\", Version=\"$version\""
+            return if (token.isNullOrBlank()) base else "$base, Token=\"$token\""
+        }
 
         fun normalizeServerUrl(raw: String): String {
             var url = raw.trim().trimEnd('/')
@@ -35,11 +52,8 @@ class EmbyApi(private val session: ServerSession?) {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private fun authHeader(token: String?): String {
-        val base = "MediaBrowser Client=\"$CLIENT_NAME\", Device=\"Android\", " +
-            "DeviceId=\"$deviceId\", Version=\"$VERSION\""
-        return if (token.isNullOrBlank()) base else "$base, Token=\"$token\""
-    }
+    private fun authHeader(token: String?): String =
+        authHeaderValue(CLIENT_NAME, "Android", deviceId, VERSION, token)
 
     private suspend fun request(
         method: String, path: String, body: JSONObject? = null,
@@ -57,6 +71,8 @@ class EmbyApi(private val session: ServerSession?) {
         val builder = Request.Builder()
             .url(baseUrl.trimEnd('/') + path)
             .header("X-Emby-Authorization", authHeader(token))
+            // Jellyfin 官方鉴权头（值与上面相同）；Emby 忽略多余的头
+            .header("Authorization", authHeader(token))
             .header("Accept", "application/json")
         if (!token.isNullOrBlank()) builder.header("X-Emby-Token", token)
         when (method) {
@@ -71,8 +87,16 @@ class EmbyApi(private val session: ServerSession?) {
         }
     }
 
+    /**
+     * 登录：先取 /System/Info/Public 识别 Emby/Jellyfin（失败不阻断，
+     * 按 Emby 兼容处理），再 AuthenticateByName（两边同接口同响应）。
+     */
     suspend fun login(serverUrlRaw: String, userName: String, password: String): ServerSession {
         val base = normalizeServerUrl(serverUrlRaw)
+        val publicInfo = runCatching {
+            Parser.parsePublicInfo(
+                requestRaw("GET", "/System/Info/Public", null, base, null))
+        }.getOrNull()
         val body = JSONObject().put("Username", userName).put("Pw", password)
         val json = request("POST", "/Users/AuthenticateByName", body, base, null)
         val user = json.optJSONObject("User") ?: throw ApiException(0, "登录响应缺少用户信息")
@@ -81,7 +105,9 @@ class EmbyApi(private val session: ServerSession?) {
             userId = user.optString("Id"),
             userName = user.optString("Name", userName),
             accessToken = json.optString("AccessToken"),
-            serverName = json.optString("ServerId").ifBlank { null },
+            serverName = publicInfo?.serverName
+                ?: json.optString("ServerId").ifBlank { null },
+            kind = publicInfo?.kind ?: ServerKind.EMBY,
         )
     }
 
@@ -380,8 +406,11 @@ class EmbyApi(private val session: ServerSession?) {
         val s = requireSession()
         val ms = if (mediaSourceId != null) "&MediaSourceId=$mediaSourceId" else ""
         val ps = if (playSessionId != null) "&PlaySessionId=$playSessionId" else ""
+        // api_key 两边都认；Jellyfin 再带 ApiKey 保险（投屏/外部设备用）
+        val apiKey = if (s.kind == ServerKind.JELLYFIN)
+            "&ApiKey=${s.accessToken}" else ""
         return "${s.serverUrl}/Videos/$itemId/stream?Static=true$ms$ps" +
-            "&DeviceId=$deviceId&api_key=${s.accessToken}"
+            "&DeviceId=$deviceId&api_key=${s.accessToken}$apiKey"
     }
 
     data class PlaybackNegotiation(val playSessionId: String, val mediaSourceId: String?)
@@ -434,6 +463,7 @@ class EmbyApi(private val session: ServerSession?) {
         return mapOf(
             "X-Emby-Token" to s.accessToken,
             "X-Emby-Authorization" to authHeader(s.accessToken),
+            "Authorization" to authHeader(s.accessToken),
             "User-Agent" to "$CLIENT_NAME/$VERSION",
         )
     }
@@ -545,6 +575,27 @@ class EmbyApi(private val session: ServerSession?) {
         }
 
         fun parseItem(j: JSONObject): MediaItem = EmbyApi(null).parseItemInternal(j)
+
+        /**
+         * /System/Info/Public 响应：{ServerName, Version, ProductName}。
+         * Jellyfin 的 ProductName 是 "Jellyfin Server"；Emby 是
+         * "Emby Server" 或缺失。形态不对时按 Emby 处理，不抛错。
+         */
+        fun parsePublicInfo(raw: Any?): PublicServerInfo {
+            val obj = when (raw) {
+                is JSONObject -> raw
+                is String -> runCatching {
+                    org.json.JSONTokener(raw).nextValue() as? JSONObject
+                }.getOrNull()
+                else -> null
+            } ?: return PublicServerInfo(ServerKind.EMBY)
+            return PublicServerInfo(
+                kind = ServerKind.detect(
+                    obj.optString("ProductName").ifBlank { null }),
+                serverName = obj.optString("ServerName").ifBlank { null },
+                version = obj.optString("Version").ifBlank { null },
+            )
+        }
 
         /**
          * 人物搜索响应：{Items:[{Id,Name,Type:"Person",ImageTags:{Primary}}]}，

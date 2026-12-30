@@ -26,6 +26,7 @@ class SessionStore(context: Context) {
             .putString("userName", session.userName)
             .putString("accessToken", session.accessToken)
             .putString("serverName", session.serverName)
+            .putString("serverKind", session.kind.name)
             .apply()
     }
 
@@ -34,7 +35,8 @@ class SessionStore(context: Context) {
         val userId = prefs.getString("userId", null) ?: return@runCatching null
         val token = prefs.getString("accessToken", null) ?: return@runCatching null
         ServerSession(url, userId, prefs.getString("userName", "") ?: "", token,
-            prefs.getString("serverName", null))
+            prefs.getString("serverName", null),
+            ServerKind.fromStorage(prefs.getString("serverKind", null)))
     }.getOrNull()
 
     fun clear() { prefs.edit().clear().apply() }

@@ -120,13 +120,52 @@ data class LibraryView(
     val hasCover: Boolean get() = primaryImageTag != null || backdropImageTag != null
 }
 
+/** 服务器类型：登录时用 /System/Info/Public 的 ProductName 自动识别。 */
+enum class ServerKind(val label: String) {
+    EMBY("Emby"),
+    JELLYFIN("Jellyfin"),
+    ;
+
+    companion object {
+        /**
+         * 按 ProductName 识别：Jellyfin 返回 "Jellyfin Server"，
+         * Emby 返回 "Emby Server" 或不带该字段；识别不到按 Emby 兼容
+         * 方式处理（两边接口大体一致，鉴权头双发，见 EmbyApi）。
+         */
+        fun detect(productName: String?): ServerKind = when {
+            productName?.contains("Jellyfin", ignoreCase = true) == true -> JELLYFIN
+            else -> EMBY
+        }
+
+        fun fromStorage(raw: String?): ServerKind =
+            entries.firstOrNull { it.name == raw } ?: EMBY
+    }
+}
+
+/** /System/Info/Public 的公开信息（登录前可取，用于识别服务器类型）。 */
+data class PublicServerInfo(
+    val kind: ServerKind,
+    val serverName: String? = null,
+    val version: String? = null,
+)
+
 data class ServerSession(
     val serverUrl: String,
     val userId: String,
     val userName: String,
     val accessToken: String,
     val serverName: String? = null,
-)
+    val kind: ServerKind = ServerKind.EMBY,
+) {
+    /** 设置页服务器类型文案；serverName 是 GUID（旧版存的 ServerId）时不显示。 */
+    val serverLabel: String
+        get() {
+            val name = serverName?.takeIf {
+                it.isNotBlank() && !it.matches(Regex("[0-9a-fA-F-]{32,}"))
+            }
+            return if (name != null) "${kind.label} · $name" else kind.label
+        }
+}
 
 /**
  * 电视剧续播集选择（纯逻辑，可单测）：
