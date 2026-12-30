@@ -91,6 +91,8 @@ import app.lumeplayer.data.SubtitleStyleLogic
 import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.OnlineSubtitleClient
 import app.lumeplayer.data.OnlineSubtitleLogic
+import app.lumeplayer.data.AudioTrackCandidate
+import app.lumeplayer.data.PlaybackPreferenceLogic
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.Ticks
 import app.lumeplayer.player.DlnaCast
@@ -196,6 +198,12 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     }
     var videoAspect by remember { mutableStateOf(metadataAspect ?: 0f) }
     var retryCount by remember { mutableStateOf(0) }
+    // 整剧音轨记忆只自动套用一次；用户手动选过后不再被轮询覆盖
+    var manualAudioItemId by remember { mutableStateOf<String?>(null) }
+    // 当前条目是否已切到服务器转码；直连失败只自动回退一次，防死循环
+    var transcodingItemId by remember { mutableStateOf<String?>(null) }
+    var transcodeFallbackItemId by remember { mutableStateOf<String?>(null) }
+    var playerDisposed by remember { mutableStateOf(false) }
     // DV 内核字幕叠加层（mpv 自渲染，不建此层）；引擎回调 cue 后直接喂给它
     var subtitleView by remember { mutableStateOf<SubtitleView?>(null) }
     val rootFocus = remember { FocusRequester() }
@@ -361,22 +369,38 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
      * 旧协商晚到覆盖新集。重试时不重新协商、不新建上报。
      */
     fun startPlayback(target: MediaItem, targetSource: MediaSource?,
-                      startPositionMs: Long, isRetry: Boolean = false) {
+                      startPositionMs: Long, isRetry: Boolean = false,
+                      forceTranscode: Boolean = false) {
         loadGeneration++
         val generation = loadGeneration
         val eng = engine
         scope.launch {
-            val negotiation = if (!isRetry)
-                api.negotiatePlayback(target.id, targetSource?.id) else null
+            val negotiation = if (!isRetry || forceTranscode)
+                api.negotiatePlayback(target.id, targetSource?.id,
+                    forceTranscode = forceTranscode) else null
             if (generation != loadGeneration) return@launch
-            val url = api.directStreamUrl(target.id,
-                negotiation?.mediaSourceId ?: targetSource?.id,
-                negotiation?.playSessionId)
+            val url = if (forceTranscode) {
+                negotiation?.transcodingUrl
+            } else {
+                api.directStreamUrl(target.id,
+                    negotiation?.mediaSourceId ?: targetSource?.id,
+                    negotiation?.playSessionId)
+            }
+            if (url.isNullOrBlank()) {
+                PlaybackLog.log("transcode unavailable ${target.id}")
+                error = "直连失败，服务器转码也不可用，可点重试"
+                buffering = false
+                return@launch
+            }
+            if (forceTranscode) transcodingItemId = target.id
             if (!isRetry) {
                 PlaybackLog.start(context, eng.kind, url)
-                PlaybackLog.log("play ${target.id} negotiation=" +
+                PlaybackLog.log("play ${target.id} mode=" +
+                    (if (forceTranscode) "transcode" else "direct") +
+                    " negotiation=" +
                     if (negotiation != null) "ok" else "fallback-no-session")
-            } else PlaybackLog.log("retry ${target.id}")
+            } else PlaybackLog.log("retry ${target.id} mode=" +
+                if (forceTranscode) "transcode" else "direct")
             error = null; buffering = true
             // 整季记住的字幕选择：本地文件按条目、其余按整季（电影按条目）
             val itemKey = SubtitleChoiceLogic.memoryKey(null, null, target.id)
@@ -418,6 +442,10 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             }
             positionMs = startPositionMs
             durationMs = target.runTimeTicks?.let { Ticks.ticksToMs(it) } ?: 0
+            // 整剧倍速优先；没记过的剧沿用全局上次倍速
+            speed = PlayerGestureLogic.normalizeSpeed(
+                playerSettings.seriesPlaybackSpeed(target.seriesId)
+                    ?: playerSettings.playbackSpeed)
             eng.load(PlayRequest(
                 url = url,
                 headers = api.streamHeaders(),
@@ -476,11 +504,44 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     }
                 }
             }
-            if (speed != 1f) eng.setSpeed(speed)
-            if (!isRetry) {
+            // 整剧音轨记忆：轨道就绪后按语言/编码/声道匹配；
+            // 用户已手动选过本集音轨时不覆盖
+            val rememberedAudio =
+                playerSettings.seriesAudioChoice(target.seriesId)
+            if (rememberedAudio != null && manualAudioItemId != target.id) {
+                scope.launch {
+                    repeat(12) {
+                        delay(500)
+                        if (generation != loadGeneration ||
+                            manualAudioItemId == target.id) return@launch
+                        val tracks = eng.audioTracks()
+                        if (tracks.isNotEmpty()) {
+                            val pick = PlaybackPreferenceLogic.pickAudioIndex(
+                                rememberedAudio,
+                                tracks.map {
+                                    AudioTrackCandidate(
+                                        it.language, it.codec, it.channels)
+                                })
+                            if (pick >= 0 && !tracks[pick].selected) {
+                                eng.selectAudioTrack(tracks[pick].id)
+                                PlaybackLog.log(
+                                    "series audio preference applied index=$pick")
+                            }
+                            return@launch
+                        }
+                    }
+                }
+            }
+            eng.setSpeed(speed)
+            if (!isRetry || forceTranscode) {
+                if (forceTranscode) {
+                    reporter?.stopForTranscodeFallback(startPositionMs)
+                }
                 val r = PlaybackReporter(api, target.id,
                     negotiation?.mediaSourceId ?: targetSource?.id, scope,
-                    negotiation?.playSessionId)
+                    negotiation?.playSessionId,
+                    playMethod = if (forceTranscode) "Transcode"
+                    else "DirectPlay")
                 reporter = r
                 r.start(eng)
             }
@@ -498,6 +559,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         reporter?.stop(engine); reporter = null
         nextPrompt = null; episodeDialog = false; trackDialog = null
         endedItemId = null; error = null
+        manualAudioItemId = null
+        transcodingItemId = null; transcodeFallbackItemId = null
         val neededKind = EngineSelector.select(nextSource)
         if (neededKind != engine.kind) {
             engine.release()
@@ -657,6 +720,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
+            playerDisposed = true
             PlaybackLog.log("player dispose")
             if (!isTv && prevOrientation != null)
                 activity?.requestedOrientation = prevOrientation
@@ -696,7 +760,33 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         }
         eng.onError = { msg ->
             mainHandler.post {
-                PlaybackLog.log("error shown: $msg"); error = msg; buffering = false
+                if (eng !== engine || playerDisposed) return@post
+                // 直连失败自动转码回退一次：从当前进度续播；
+                // DV 内核不支持 HLS 转码流，切 mpv（该次无杜比效果）
+                if (transcodingItemId != currentItem.id &&
+                    transcodeFallbackItemId != currentItem.id) {
+                    transcodeFallbackItemId = currentItem.id
+                    val pos = eng.positionMs().takeIf { it > 0 }
+                        ?: positionMs
+                    PlaybackLog.log(
+                        "direct failed, transcode fallback pos=$pos: $msg")
+                    error = null; buffering = true
+                    gestureHint = "直连失败，正在切换服务器转码…"
+                    if (engine.kind != EngineKind.MPV) {
+                        reporter?.stopForTranscodeFallback(pos); reporter = null
+                        engine.release()
+                        val newEngine = EngineSelector.create(
+                            context, EngineKind.MPV)
+                        engine = newEngine
+                        surfaceView?.let { newEngine.attach(it) }
+                        subtitleView?.setCues(emptyList())
+                    }
+                    startPlayback(currentItem, currentSource, pos,
+                        isRetry = true, forceTranscode = true)
+                } else {
+                    PlaybackLog.log("error shown: $msg")
+                    error = msg; buffering = false
+                }
             }
         }
         eng.onSubtitleCues = { cues ->
@@ -728,7 +818,9 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     LaunchedEffect(retryCount) {
         if (retryCount > 0) {
             endedItemId = null
-            startPlayback(currentItem, currentSource, positionMs, isRetry = true)
+            startPlayback(currentItem, currentSource, positionMs,
+                isRetry = true,
+                forceTranscode = transcodingItemId == currentItem.id)
         }
     }
     // 「下一集」卡片倒计时：到时自动切集；TV 焦点落在「立即播放」
@@ -1151,6 +1243,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     PlayerControlButton(PlayerGestureLogic.formatSpeed(speed)) {
                         speed = PlayerGestureLogic.nextSpeed(speed)
                         playerSettings.playbackSpeed = speed
+                        playerSettings.setSeriesPlaybackSpeed(
+                            currentItem.seriesId, speed)
                         engine.setSpeed(speed)
                         controlsInteraction++
                     }
@@ -1291,8 +1385,16 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                                 index == firstSelectedIndex)
                                 selectedRowFocus else null,
                         ) {
-                            if (kind == "audio") engine.selectAudioTrack(track.id)
-                            else {
+                            if (kind == "audio") {
+                                engine.selectAudioTrack(track.id)
+                                manualAudioItemId = currentItem.id
+                                playerSettings.setSeriesAudioChoice(
+                                    currentItem.seriesId,
+                                    PlaybackPreferenceLogic.preferenceOf(
+                                        AudioTrackCandidate(track.language,
+                                            track.codec, track.channels),
+                                        index))
+                            } else {
                                 engine.selectSubtitleTrack(track.id)
                                 saveSubtitleChoice(
                                     SubtitleChoice.Internal(track.language))
