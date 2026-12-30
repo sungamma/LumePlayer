@@ -2289,10 +2289,86 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         mutableStateOf(PlayerGestureLogic.normalizeLongPressSpeed(
             playerSettings.longPressSpeed))
     }
+    // 设置分类入口（参考同类播放器设置思路）：先选分类再进子页，
+    // 不再一长页滚动；返回恢复焦点到刚才的分类卡片
+    var category by remember { mutableStateOf<String?>(null) }
+    var pendingCategoryFocus by remember { mutableStateOf<String?>(null) }
+    val categoryFocus = remember {
+        List(5) { FocusRequester() }
+    }
+    androidx.activity.compose.BackHandler(enabled = category != null) {
+        val backTo = category
+        category = null
+        // 焦点恢复在入口页组合后处理（见下方 LaunchedEffect）
+        pendingCategoryFocus = backTo
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Text("设置", color = TextMain, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        Text("服务器、播放、字幕与外观", color = TextDim, fontSize = 13.sp,
-            modifier = Modifier.padding(top = 4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (category != null) {
+                TextButton(onClick = {
+                    pendingCategoryFocus = category
+                    category = null
+                }) { Text("‹ 设置", color = Accent, fontSize = 16.sp) }
+            }
+            Text(category ?: "设置", color = TextMain, fontSize = 28.sp,
+                fontWeight = FontWeight.Bold)
+        }
+        if (category == null) {
+            Text("选择分类", color = TextDim, fontSize = 13.sp,
+                modifier = Modifier.padding(top = 4.dp, bottom = 16.dp))
+            val categories = listOf(
+                Triple(Icons.Filled.Storage, "服务器与账号",
+                    "多服务器、聚合、配置同步"),
+                Triple(Icons.Filled.Palette, "外观与动画",
+                    "主题、动态取色、动画增强"),
+                Triple(Icons.Filled.PlayCircle, "播放",
+                    "连播、手势、跳过片头片尾"),
+                Triple(Icons.Filled.Subtitles, "字幕",
+                    "字号、颜色、位置、延迟"),
+                Triple(Icons.Filled.Info, "关于与更新",
+                    "版本、检查更新、退出登录"),
+            )
+            LaunchedEffect(Unit) {
+                if (isTv) {
+                    delay(80)
+                    val idx = categories.indexOfFirst {
+                        it.second == pendingCategoryFocus }
+                    runCatching {
+                        categoryFocus[idx.coerceAtLeast(0)].requestFocus()
+                    }
+                    pendingCategoryFocus = null
+                }
+            }
+            categories.forEachIndexed { index, (icon, title, desc) ->
+                Box(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Surface1)
+                        .focusRequester(categoryFocus[index])
+                        .focusableClickable { category = title }
+                        .padding(18.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.background(
+                                Accent.copy(alpha = 0.15f),
+                                RoundedCornerShape(12.dp)).padding(10.dp)) {
+                            Icon(icon, title, tint = Accent,
+                                modifier = Modifier.width(24.dp)
+                                    .height(24.dp))
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(title, color = TextMain, fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold)
+                            Text(desc, color = TextDim, fontSize = 13.sp)
+                        }
+                        Text("›", color = TextDim, fontSize = 22.sp)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+        if (category == "服务器与账号") {
         SettingsSection(Icons.Filled.Storage, "服务器与账号")
         // 多服务器管理：模式开关（聚合/单服务器）+ 账号列表切换/改名/删除/添加
         var renameTarget by remember { mutableStateOf<SavedServer?>(null) }
@@ -2446,6 +2522,8 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 },
             )
         }
+        }
+        if (category == "外观与动画") {
         SettingsSection(Icons.Filled.Palette, "外观与动画")
         StaticCard {
             var themeMode by remember {
@@ -2624,6 +2702,8 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 })
             }
         }
+        }
+        if (category == "播放") {
         SettingsSection(Icons.Filled.PlayCircle, "播放")
         StaticCard {
             Column(Modifier.fillMaxWidth().padding(18.dp)) {
@@ -2730,6 +2810,8 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 }
             }
         }
+        }
+        if (category == "字幕") {
         SettingsSection(Icons.Filled.Subtitles, "字幕")
         StaticCard {
             Column(Modifier.fillMaxWidth().padding(18.dp)) {
@@ -2827,12 +2909,15 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 }
             }
         }
+        }
+        if (category == "关于与更新") {
         SettingsSection(Icons.Filled.Info, "关于与更新")
         UpdateSettingsCard()
         Spacer(Modifier.height(24.dp))
         Button(onClick = onLogout, modifier = Modifier.height(50.dp)) {
             Text(if (hub.accounts.size > 1) "退出当前服务器账号"
                 else "退出登录", fontSize = 16.sp)
+        }
         }
     }
 }
