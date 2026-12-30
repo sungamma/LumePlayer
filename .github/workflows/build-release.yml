@@ -81,11 +81,11 @@ jobs:
 
       # 仓库里没有 gradle-wrapper.jar，这里直接安装指定版本 Gradle，
       # 后面用 gradle 命令编译，不依赖 ./gradlew
-      - name: 安装 Gradle 8.14.3
+      - name: 安装 Gradle 9.3.1
         if: steps.version.outputs.should_run == 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.14.3"
+          gradle-version: "9.3.1"
 
       # GitHub 的 ubuntu 机器自带 Android SDK，直接用它自带的 sdkmanager，
       # 不再用 android-actions/setup-android（它会去装已下架的 tools 包导致失败）
@@ -99,7 +99,7 @@ jobs:
           fi
           echo "sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0"
 
       # 可选：配置了签名 Secrets 时用正式签名，否则用 debug 签名
       # 需要的 Secrets：KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD
