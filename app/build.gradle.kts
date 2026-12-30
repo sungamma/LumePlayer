@@ -83,6 +83,9 @@ dependencies {
     implementation("androidx.media3:media3-common:$media3")
     implementation("androidx.media3:media3-datasource:$media3")
     implementation("androidx.media3:media3-ui:$media3")
+    // DV 内核 FFmpeg 音频解码（TrueHD/DTS/AC3/EAC3 等硬件不支持时软件解码，GPL-3.0，见 LICENSES.md）
+    // 版本与 Media3 锁定：<media3版本>-<nextlib版本>，升级 Media3 时同步升级
+    implementation("io.github.anilbeesetti:nextlib-media3ext:1.12.0-rc02-0.21.0")
 
     // mpv 内核：libmpv AAR（GPL-3.0-or-later，见 LICENSES.md）
     implementation("io.github.midasvo:libmpv:1.5.1")

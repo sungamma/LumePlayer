@@ -17,6 +17,7 @@ import androidx.annotation.Nullable;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
@@ -40,7 +41,10 @@ import java.util.List;
  * was played as HDR10. This restores the Media3 1.11 behaviour: decoders are ordered by functional
  * support (MIME type and profile), with the Dolby Vision decoders first.
  */
-public class DoviRenderersFactory extends DefaultRenderersFactory {
+// LumePlayer 修改：父类由 DefaultRenderersFactory 改为 NextLib 的 NextRenderersFactory，
+// 启用 FFmpeg 扩展渲染器，硬件不支持 TrueHD/DTS 等音轨时由 FFmpeg 软件解码兜底；
+// 杜比视界视频解码器选择逻辑不变。
+public class DoviRenderersFactory extends NextRenderersFactory {
 
     /** MIME type the last video decoder was configured with, for diagnostics. */
     @Nullable
@@ -65,6 +69,9 @@ public class DoviRenderersFactory extends DefaultRenderersFactory {
 
     public DoviRenderersFactory(Context context, boolean tunnelingEnabled) {
         super(context);
+        // EXTENSION_RENDERER_MODE_ON：硬件解码优先，FFmpeg 扩展仅作兜底，
+        // 不影响杜比视界视频走硬件解码器。
+        setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON);
         this.tunnelingEnabled = tunnelingEnabled;
     }
 
