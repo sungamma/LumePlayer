@@ -101,6 +101,8 @@ data class Person(
             "Producer" -> "制片"
             "Composer" -> "作曲"
             "Actor", "GuestStar" -> "演员"
+            // 人物搜索结果的 Type 是 Person，不是职务，不显示
+            "Person" -> null
             else -> type
         }
 }
@@ -494,4 +496,138 @@ object HomeLogic {
         if (libraryRowCount == 0) add("latest", "最新添加", globalLatest)
         return sections
     }
+}
+
+/** 搜索联想词（SearchHints 接口）：name 是可点选的词，type 标明它是什么。 */
+data class SearchHint(
+    val name: String,
+    val type: String? = null,
+    val productionYear: Int? = null,
+    val itemId: String? = null,
+)
+
+/** 搜索结果一个分组（电影/电视剧/单集/视频）；演职员单独走 people。 */
+data class SearchGroup(
+    val key: String,
+    val title: String,
+    val items: List<MediaItem>,
+)
+
+/** 一次搜索的分组结果：条目分组 + 演职员，空分组不出现。 */
+data class SearchResults(
+    val groups: List<SearchGroup> = emptyList(),
+    val people: List<Person> = emptyList(),
+) {
+    val isEmpty: Boolean get() = groups.isEmpty() && people.isEmpty()
+    val itemCount: Int get() = groups.sumOf { it.items.size }
+}
+
+/**
+ * 搜索纯逻辑（可单测）：结果分组组装、联想词去重、类型中文名。
+ * 分组顺序电影 → 电视剧 → 单集 → 视频，演职员由界面排在最后；
+ * 组内保服务器相关度顺序，只按 id 去重（分页追加可能重叠）。
+ */
+object SearchLogic {
+    /** 条目每页条数（分页加载更多）；人物一次最多取这么多。 */
+    const val PAGE_SIZE = 60
+    const val PEOPLE_LIMIT = 30
+    const val HINT_LIMIT = 8
+    /** 输入停顿多久后自动搜（防抖），太短费服务器、太长显得迟钝。 */
+    const val DEBOUNCE_MS = 450L
+
+    private val groupOrder = listOf(
+        "Movie" to "电影",
+        "Series" to "电视剧",
+        "Episode" to "单集",
+        "Video" to "视频",
+    )
+
+    fun typeLabel(type: String?): String? = when (type) {
+        "Movie" -> "电影"
+        "Series" -> "电视剧"
+        "Episode" -> "单集"
+        "Video" -> "视频"
+        "Person" -> "演职员"
+        "BoxSet" -> "合集"
+        else -> null
+    }
+
+    /**
+     * 组装分组结果：条目按类型分桶（未知类型不进搜索结果，避免点进去
+     * 无处可去），按 id 去重；人物按 id 去重、过滤无 id/无名（点不进作品页）。
+     */
+    fun group(items: List<MediaItem>, people: List<Person>): SearchResults {
+        val seenItems = mutableSetOf<String>()
+        val deduped = items.filter { it.id.isNotBlank() && seenItems.add(it.id) }
+        val groups = groupOrder.mapNotNull { (type, title) ->
+            val bucket = deduped.filter { it.type == type }
+            if (bucket.isEmpty()) null else SearchGroup(type, title, bucket)
+        }
+        val seenPeople = mutableSetOf<String>()
+        val cleanedPeople = people
+            .filter { it.id.isNotBlank() && it.name.isNotBlank() }
+            .filter { seenPeople.add(it.id) }
+            .take(PEOPLE_LIMIT)
+        return SearchResults(groups, cleanedPeople)
+    }
+
+    /**
+     * 联想词清理：去掉与当前输入完全相同的词（点了没变化）、按词去重
+     * （同名电影和剧集只留一个 Chip，点选都是按词重搜）、上限 8 个。
+     */
+    fun dedupeHints(hints: List<SearchHint>, query: String): List<SearchHint> {
+        val seen = mutableSetOf(query.trim().lowercase())
+        return hints.filter { it.name.isNotBlank() }
+            .filter { seen.add(it.name.trim().lowercase()) }
+            .take(HINT_LIMIT)
+    }
+
+    /** 空结果提示文案（搜过且什么都没找到时显示）。 */
+    fun emptyMessage(term: String): String =
+        "没有找到「${term.trim()}」相关的内容，换个关键词试试"
+}
+
+/**
+ * 搜索历史纯逻辑（可单测）：最近搜的排前面、重复搜的移到最前、
+ * 上限 12 条；持久化编码用单元分隔符拼接（词里的分隔符/换行先剔除）。
+ * 只在明确搜索时记录（点搜索按钮/联想词/结果），防抖自动搜的
+ * 中间词不记录，避免历史里全是半截词。
+ */
+object SearchHistoryLogic {
+    const val MAX_ENTRIES = 12
+    private const val SEPARATOR = "\u001F"
+
+    /** 清理一个搜索词：去首尾空白、剔除分隔符与换行；清理后为空返回 null。 */
+    fun clean(term: String): String? = term
+        .replace(SEPARATOR, " ")
+        .replace(Regex("[\\r\\n\\t]"), " ")
+        .trim()
+        .ifBlank { null }
+
+    /** 加入一条历史：已存在的（忽略大小写）先移除再置顶，超上限截断。 */
+    fun add(history: List<String>, term: String): List<String> {
+        val cleaned = clean(term) ?: return sanitize(history)
+        val rest = sanitize(history)
+            .filterNot { it.equals(cleaned, ignoreCase = true) }
+        return (listOf(cleaned) + rest).take(MAX_ENTRIES)
+    }
+
+    /** 删除一条历史（忽略大小写匹配）。 */
+    fun remove(history: List<String>, term: String): List<String> =
+        sanitize(history).filterNot { it.equals(term.trim(), ignoreCase = true) }
+
+    /** 整理一份历史：逐条清理、去重（忽略大小写，保首次出现）、截断上限。 */
+    fun sanitize(history: List<String>): List<String> {
+        val seen = mutableSetOf<String>()
+        return history.mapNotNull { clean(it) }
+            .filter { seen.add(it.lowercase()) }
+            .take(MAX_ENTRIES)
+    }
+
+    fun encode(history: List<String>): String =
+        sanitize(history).joinToString(SEPARATOR)
+
+    fun decode(raw: String?): List<String> =
+        if (raw.isNullOrBlank()) emptyList()
+        else sanitize(raw.split(SEPARATOR))
 }

@@ -13,6 +13,9 @@ import app.lumeplayer.data.LibraryQuery
 import app.lumeplayer.data.HomeLogic
 import app.lumeplayer.data.HomeSection
 import app.lumeplayer.data.LibraryView
+import app.lumeplayer.data.SearchHint
+import app.lumeplayer.data.SearchHistoryLogic
+import app.lumeplayer.data.SearchLogic
 import app.lumeplayer.data.LibrarySort
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.Ticks
@@ -726,5 +729,94 @@ class NativeLogicTest {
         assertEquals("电影", HomeLogic.sectionTitle("电影", null))
         // LibraryView 未看数由界面按 id 对照，不进模型
         assertEquals("lib1", LibraryView("lib1", "电影", "movies").id)
+    }
+
+    @Test fun searchHistoryAddDedupeCapAndRemove() {
+        var history = emptyList<String>()
+        history = SearchHistoryLogic.add(history, " 流浪地球 ")
+        history = SearchHistoryLogic.add(history, "三体")
+        // 重复搜（忽略大小写）移到最前，不留两条
+        history = SearchHistoryLogic.add(history, "avatar")
+        history = SearchHistoryLogic.add(history, "Avatar")
+        assertEquals(listOf("Avatar", "三体", "流浪地球"), history)
+        // 空词不记录
+        assertEquals(history, SearchHistoryLogic.add(history, "   "))
+        // 上限 12 条，最新在前、最旧被截掉
+        var capped = emptyList<String>()
+        for (i in 1..15) capped = SearchHistoryLogic.add(capped, "词$i")
+        assertEquals(SearchHistoryLogic.MAX_ENTRIES, capped.size)
+        assertEquals("词15", capped.first())
+        assertEquals("词4", capped.last())
+        // 删除一条（忽略大小写）
+        assertEquals(listOf("三体", "流浪地球"),
+            SearchHistoryLogic.remove(history, "avatar"))
+        // 编解码往返；坏数据（空/空白）解出空历史
+        assertEquals(history,
+            SearchHistoryLogic.decode(SearchHistoryLogic.encode(history)))
+        assertTrue(SearchHistoryLogic.decode(null).isEmpty())
+        assertTrue(SearchHistoryLogic.decode("  ").isEmpty())
+        // 词里的换行被清理，不破坏编码
+        assertEquals(listOf("a b"),
+            SearchHistoryLogic.add(emptyList(), "a\nb"))
+    }
+
+    @Test fun searchGroupingOrderDedupeAndPeople() {
+        fun item(id: String, type: String) = MediaItem(id = id, name = id, type = type)
+        val results = SearchLogic.group(
+            items = listOf(
+                item("e1", "Episode"), item("m1", "Movie"), item("s1", "Series"),
+                item("m1", "Movie"), item("m2", "Movie"), item("v1", "Video"),
+                item("x1", "BoxSet"), item("", "Movie"),
+            ),
+            people = listOf(
+                Person(id = "p1", name = "演员甲"),
+                Person(id = "p1", name = "演员甲"),
+                Person(id = "", name = "无名氏"),
+                Person(id = "p2", name = "导演乙", type = "Director"),
+            ),
+        )
+        // 分组顺序电影→电视剧→单集→视频，空分组不出现，未知类型不进结果
+        assertEquals(listOf("电影", "电视剧", "单集", "视频"),
+            results.groups.map { it.title })
+        assertEquals(listOf("m1", "m2"), results.groups[0].items.map { it.id })
+        assertEquals(5, results.itemCount)
+        assertEquals(listOf("p1", "p2"), results.people.map { it.id })
+        assertFalse(results.isEmpty)
+        assertTrue(SearchLogic.group(emptyList(), emptyList()).isEmpty)
+        assertEquals("演职员", SearchLogic.typeLabel("Person"))
+        assertEquals(null, SearchLogic.typeLabel("Unknown"))
+        assertTrue(SearchLogic.emptyMessage(" 不存在 ").contains("不存在"))
+    }
+
+    @Test fun searchHintsDedupeAndParse() {
+        val hints = SearchLogic.dedupeHints(listOf(
+            SearchHint("流浪地球", "Movie", 2019),
+            SearchHint("流浪地球", "Series"),
+            SearchHint("流浪", "Movie"),
+            SearchHint("", "Movie"),
+        ), query = "流浪")
+        // 与输入相同的去掉、同名只留一个、空名去掉
+        assertEquals(listOf("流浪地球"), hints.map { it.name })
+
+        val parsed = EmbyApi.Parser.parseSearchHints(
+            """{"SearchHints":[{"ItemId":"m1","Name":"流浪地球","Type":"Movie","ProductionYear":2019},{"Name":""},{"Id":"p1","Name":"吴京","Type":"Person"}]}""")
+        assertEquals(2, parsed.size)
+        assertEquals("m1", parsed[0].itemId)
+        assertEquals(2019, parsed[0].productionYear)
+        assertEquals("Person", parsed[1].type)
+        assertTrue(EmbyApi.Parser.parseSearchHints("not json").isEmpty())
+        assertTrue(EmbyApi.Parser.parseSearchHints(null).isEmpty())
+    }
+
+    @Test fun searchPeopleParseImageTagsAndType() {
+        val people = EmbyApi.Parser.parsePersons(
+            """{"Items":[{"Id":"p1","Name":"吴京","Type":"Person","ImageTags":{"Primary":"tag1"}},{"Id":"","Name":"无名"},{"Name":"无id"}]}""")
+        assertEquals(1, people.size)
+        assertEquals("吴京", people[0].name)
+        assertEquals("tag1", people[0].primaryImageTag)
+        // Type=Person 不是职务，不显示
+        assertEquals(null, people[0].type)
+        assertEquals(null, people[0].roleLabel)
+        assertTrue(EmbyApi.Parser.parsePersons(null).isEmpty())
     }
 }

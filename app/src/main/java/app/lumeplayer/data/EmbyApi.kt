@@ -220,13 +220,83 @@ class EmbyApi(private val session: ServerSession?) {
         return SeriesLogic.sortedEpisodes(Parser.parseItems(raw))
     }
 
-    suspend fun search(term: String, limit: Int = 40): List<MediaItem> {
+    /**
+     * 搜索条目（分页）：电影/电视剧/单集/视频，保服务器相关度顺序，
+     * 返回条目与总数供「加载更多」判断。分组在 SearchLogic 里做。
+     */
+    suspend fun searchPage(term: String, startIndex: Int = 0,
+                           limit: Int = SearchLogic.PAGE_SIZE): ItemsPage {
         val s = requireSession()
-        val q = URLEncoder.encode(term, "UTF-8")
+        val q = URLEncoder.encode(term.trim(), "UTF-8")
         val raw = requestRaw("GET",
             "/Users/${s.userId}/Items?SearchTerm=$q&Recursive=true" +
-            "&IncludeItemTypes=Movie,Series,Episode&Limit=$limit&ImageTypeLimit=1&Fields=Overview")
-        return Parser.parseItems(raw)
+            "&IncludeItemTypes=Movie,Series,Episode,Video" +
+            "&StartIndex=${startIndex.coerceAtLeast(0)}&Limit=${limit.coerceAtLeast(1)}" +
+            "&EnableTotalRecordCount=true&EnableUserData=true" +
+            "&ImageTypeLimit=1&Fields=Overview")
+        return Parser.parseItemsPage(raw, startIndex)
+    }
+
+    /** 搜索第一页条目（兼容旧调用）。 */
+    suspend fun search(term: String, limit: Int = SearchLogic.PAGE_SIZE): List<MediaItem> =
+        searchPage(term, 0, limit).items
+
+    /**
+     * 搜索演职员（人物）：Emby/Jellyfin 均为 GET /Persons?SearchTerm=。
+     * 与条目搜索分开请求，人物接口失败时界面只少演职员组、不整页报错。
+     */
+    suspend fun searchPeople(term: String,
+                             limit: Int = SearchLogic.PEOPLE_LIMIT): List<Person> {
+        val s = requireSession()
+        val q = URLEncoder.encode(term.trim(), "UTF-8")
+        val raw = requestRaw("GET",
+            "/Persons?SearchTerm=$q&UserId=${s.userId}" +
+            "&Limit=${limit.coerceAtLeast(1)}&EnableImageTypes=Primary&ImageTypeLimit=1")
+        return Parser.parsePersons(raw)
+    }
+
+    /**
+     * 输入联想（SearchHints）：Emby/Jellyfin 均为 GET /Search/Hints。
+     * 只取媒体与人物联想，不要类型/制片厂；失败由调用方兜底为空。
+     */
+    suspend fun searchHints(term: String,
+                            limit: Int = SearchLogic.HINT_LIMIT): List<SearchHint> {
+        val s = requireSession()
+        val q = URLEncoder.encode(term.trim(), "UTF-8")
+        val raw = requestRaw("GET",
+            "/Search/Hints?SearchTerm=$q&UserId=${s.userId}" +
+            "&Limit=${limit.coerceAtLeast(1)}" +
+            "&IncludeItemTypes=Movie,Series,Episode,Video" +
+            "&IncludePeople=true&IncludeMedia=true" +
+            "&IncludeGenres=false&IncludeStudios=false&IncludeArtists=false")
+        return SearchLogic.dedupeHints(Parser.parseSearchHints(raw), term)
+    }
+
+    /**
+     * 人物作品列表（分页）：按 PersonIds 过滤的电影/电视剧/视频，
+     * 年份降序（新作在前）；单集不单独出现，一部剧一张卡。
+     */
+    suspend fun personItems(personId: String, startIndex: Int = 0,
+                            limit: Int = LibraryPaging.PAGE_SIZE): ItemsPage {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items?PersonIds=$personId&Recursive=true" +
+            "&IncludeItemTypes=Movie,Series,Video" +
+            "&SortBy=ProductionYear,SortName&SortOrder=Descending" +
+            "&StartIndex=${startIndex.coerceAtLeast(0)}&Limit=${limit.coerceAtLeast(1)}" +
+            "&EnableTotalRecordCount=true&EnableUserData=true" +
+            "&ImageTypeLimit=1&Fields=Overview")
+        return Parser.parseItemsPage(raw, startIndex)
+    }
+
+    /** 人物详情（简介/头像）：拿不到返回 null，作品页只少简介不报错。 */
+    suspend fun personDetail(personId: String): MediaItem? {
+        val s = session ?: return null
+        return runCatching {
+            val json = request("GET",
+                "/Users/${s.userId}/Items/$personId?Fields=Overview")
+            parseItem(json).takeIf { it.id.isNotBlank() }
+        }.getOrNull()
     }
 
     /**
@@ -451,6 +521,53 @@ class EmbyApi(private val session: ServerSession?) {
         }
 
         fun parseItem(j: JSONObject): MediaItem = EmbyApi(null).parseItemInternal(j)
+
+        /**
+         * 人物搜索响应：{Items:[{Id,Name,Type:"Person",ImageTags:{Primary}}]}，
+         * 也接受顶层数组。无 id/无名的跳过（点不进作品页）。
+         */
+        fun parsePersons(raw: Any?): List<Person> {
+            val array = when (raw) {
+                is JSONArray -> raw
+                is JSONObject -> raw.optJSONArray("Items")
+                is String -> runCatching {
+                    parsePersons(org.json.JSONTokener(raw).nextValue())
+                }.getOrDefault(emptyList()).let { return it }
+                else -> null
+            } ?: return emptyList()
+            val api = EmbyApi(null)
+            return (0 until array.length()).mapNotNull { i ->
+                val obj = array.optJSONObject(i) ?: return@mapNotNull null
+                runCatching { api.parsePerson(obj) }.getOrNull()
+                    ?.takeIf { it.id.isNotBlank() && it.name.isNotBlank() }
+            }
+        }
+
+        /**
+         * 联想响应：{SearchHints:[{ItemId,Name,Type,ProductionYear}]}，
+         * 也接受顶层数组；无名的跳过。
+         */
+        fun parseSearchHints(raw: Any?): List<SearchHint> {
+            val array = when (raw) {
+                is JSONArray -> raw
+                is JSONObject -> raw.optJSONArray("SearchHints")
+                is String -> runCatching {
+                    parseSearchHints(org.json.JSONTokener(raw).nextValue())
+                }.getOrDefault(emptyList()).let { return it }
+                else -> null
+            } ?: return emptyList()
+            return (0 until array.length()).mapNotNull { i ->
+                val obj = array.optJSONObject(i) ?: return@mapNotNull null
+                val name = obj.optString("Name").trim()
+                if (name.isBlank()) null else SearchHint(
+                    name = name,
+                    type = obj.optString("Type").ifBlank { null },
+                    productionYear = obj.optInt("ProductionYear").takeIf { it > 0 },
+                    itemId = obj.optString("ItemId").ifBlank { null }
+                        ?: obj.optString("Id").ifBlank { null },
+                )
+            }
+        }
     }
 
     private fun parseItem(j: JSONObject): MediaItem = parseItemInternal(j)
@@ -500,8 +617,11 @@ class EmbyApi(private val session: ServerSession?) {
         id = j.optString("Id"),
         name = j.optString("Name"),
         role = j.optString("Role").ifBlank { null },
-        type = j.optString("Type").ifBlank { null },
-        primaryImageTag = j.optString("PrimaryImageTag").ifBlank { null },
+        // 人物搜索的 Type="Person" 不是职务，归一为 null 不显示
+        type = j.optString("Type").ifBlank { null }?.takeIf { it != "Person" },
+        // 详情 People 给 PrimaryImageTag，人物搜索给 ImageTags.Primary，两个都认
+        primaryImageTag = j.optString("PrimaryImageTag").ifBlank { null }
+            ?: j.optJSONObject("ImageTags")?.optString("Primary")?.ifBlank { null },
     )
 
     private fun parseSource(j: JSONObject): MediaSource = MediaSource(
