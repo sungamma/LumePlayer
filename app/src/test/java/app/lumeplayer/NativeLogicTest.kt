@@ -893,12 +893,12 @@ class NativeLogicTest {
 
     @Test fun searchContainsAndFuzzyScoring() {
         // wei 的验收用例：搜「虫子」能找到「爆笑虫子」（包含匹配）
-        val contains = SearchMatchLogic.score("爆笑虫子", "虫子")
-        assertTrue(contains != null && contains >= 80)
+        val contains = SearchMatchLogic.score("爆笑虫子", "虫子")!!
+        assertTrue(contains >= 80)
         // 精确 > 开头 > 包含
         val exact = SearchMatchLogic.score("爆笑虫子", "爆笑虫子")!!
         val prefix = SearchMatchLogic.score("爆笑虫子", "爆笑")!!
-        assertTrue(exact > prefix && prefix > contains!!)
+        assertTrue(exact > prefix && prefix > contains)
         // 少字/子序列：爆虫、爆子 都能模糊命中，但分低于包含
         val subseq = SearchMatchLogic.score("爆笑虫子", "爆虫")
         assertTrue(subseq != null && subseq < contains)
