@@ -109,50 +109,18 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(email, { email = it },
-                    label = { Text("邮箱") }, singleLine = true,
-                    colors = lumeTextFieldColors(),
-                    keyboardOptions = KeyboardOptions(
-                        imeAction = ImeAction.Next),
-                    keyboardActions = KeyboardActions(onNext = {
-                        runCatching { secretFocus.requestFocus() }
-                    }),
-                    modifier = Modifier.fillMaxWidth()
-                        .focusRequester(emailFocus)
-                        .focusProperties { down = secretFocus })
+                SettingsEditField("邮箱", email, rememberIsTv(),
+                    requester = emailFocus) { email = it }
                 Spacer(Modifier.height(10.dp))
                 if (useKeyLogin) {
-                    OutlinedTextField(recoveryText, { recoveryText = it },
-                        label = { Text("恢复密钥（可粘贴）") },
-                        colors = lumeTextFieldColors(),
-                        keyboardOptions = KeyboardOptions(
-                            imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = {
-                            keyboard?.hide()
-                            runCatching { loginFocus.requestFocus() }
-                        }),
-                        modifier = Modifier.fillMaxWidth()
-                            .focusRequester(secretFocus)
-                            .focusProperties {
-                                up = emailFocus; down = loginFocus
-                            })
+                    SettingsEditField("恢复密钥（可粘贴）", recoveryText,
+                        rememberIsTv(), requester = secretFocus) {
+                        recoveryText = it
+                    }
                 } else {
-                    OutlinedTextField(password, { password = it },
-                        label = { Text("密码（至少 8 位）") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        colors = lumeTextFieldColors(),
-                        keyboardOptions = KeyboardOptions(
-                            imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = {
-                            keyboard?.hide()
-                            runCatching { loginFocus.requestFocus() }
-                        }),
-                        modifier = Modifier.fillMaxWidth()
-                            .focusRequester(secretFocus)
-                            .focusProperties {
-                                up = emailFocus; down = loginFocus
-                            })
+                    SettingsEditField("密码（至少 8 位）", password,
+                        rememberIsTv(), isPassword = true,
+                        requester = secretFocus) { password = it }
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
