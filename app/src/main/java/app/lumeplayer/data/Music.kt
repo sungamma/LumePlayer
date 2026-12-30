@@ -35,10 +35,27 @@ object MusicLogic {
     fun dedupeItems(items: List<MediaItem>): List<MediaItem> {
         val seen = mutableSetOf<String>()
         return items.filter { item ->
-            item.id.isBlank() ||
+            // 空 id 条目直接丢弃：点进去拉不到详情、封面地址是
+            // /Items//Images、播放地址也拼不出，留着只会闪退/白屏
+            item.id.isNotBlank() &&
                 seen.add(item.serverKey + "|" + item.id)
         }
     }
+
+    /**
+     * Lazy 列表条目 key（纯逻辑，可单测）：下标打头保证同一列表内
+     * 唯一（重复条目/同名行也不冲突），再带来源与 id 让条目身份
+     * 稳定。艺术家详情里专辑行/歌曲/小节标题此前混用无 key 与
+     * 有 key 条目，专辑墙数据到达/切换艺术家时列表身份不稳定，
+     * 是闪退嫌疑之一；现在全部条目显式唯一 key + contentType。
+     */
+    fun lazyKey(kind: String, index: Int, item: MediaItem): String =
+        "$kind|$index|${item.serverKey}|${item.id}"
+
+    /** 专辑墙一行（chunked 后）的 key：行号 + 行内首张专辑身份。 */
+    fun albumRowKey(rowIndex: Int, row: List<MediaItem>): String =
+        "albumRow|$rowIndex|" +
+            row.joinToString(",") { it.serverKey + "|" + it.id }
 
     /** 是否音乐库（CollectionType=music，Emby/Jellyfin 同值）。 */
     fun isMusicLibrary(collectionType: String?): Boolean =

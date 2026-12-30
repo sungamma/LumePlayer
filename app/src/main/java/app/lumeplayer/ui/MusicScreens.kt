@@ -95,14 +95,22 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
     var loadingMore by remember { mutableStateOf(false) }
     var hasMusicLibrary by remember { mutableStateOf<Boolean?>(null) }
 
-    suspend fun loadPage(targetPage: Int): Pair<List<MediaItem>, Boolean> {
+    // 页签必须传参不能读状态：切页签后旧加载还没回来时读到的
+    // tab 已是新页签，旧结果会把新页签数据冲掉/串页。
+    // 单库失败只丢该库结果，但取消异常必须往外抛——runCatching
+    // 吞掉 CancellationException 会让已取消的加载继续写状态，
+    // 与新页签加载竞态（真机点艺术家闪退/串数据嫌疑）。
+    suspend fun loadPage(targetTab: MusicTab,
+                         targetPage: Int): Pair<List<MediaItem>, Boolean> {
         // 先找各服务器的音乐库，再逐库拉本页，交错合并
         val perAccount = coroutineScope {
             hub.visibleAccounts.map { account ->
                 async {
                     val api = hub.apiFor(account.key)
-                    val libs = runCatching { api.libraries() }
-                        .getOrDefault(emptyList())
+                    val libs = try { api.libraries() }
+                        catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) { emptyList() }
                         .filter { MusicLogic.isMusicLibrary(it.collectionType) }
                     account to libs
                 }
@@ -113,11 +121,14 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
             perAccount.flatMap { (account, libs) ->
                 libs.map { lib ->
                     async {
-                        runCatching {
+                        try {
                             hub.apiFor(account.key).musicItems(
-                                lib.id, tab, targetPage * MUSIC_PAGE_SIZE,
+                                lib.id, targetTab,
+                                targetPage * MUSIC_PAGE_SIZE,
                                 MUSIC_PAGE_SIZE).items
-                        }.getOrDefault(emptyList())
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) { emptyList() }
                     }
                 }
             }.map { it.await() }
@@ -130,9 +141,41 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
         error = null
         items = null
         page = 0
-        runCatching { loadPage(0) }
-            .onSuccess { (loaded, more) -> items = loaded; hasMore = more }
-            .onFailure { error = friendlyError(it); items = emptyList() }
+        hasMore = false
+        try {
+            val (loaded, more) = loadPage(tab, 0)
+            items = loaded; hasMore = more
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = friendlyError(e); items = emptyList()
+        }
+    }
+
+    // 加载更多：先快照当前列表与页签，回来时页签已切走就丢弃结果；
+    // 此前 onSuccess 里 items!! 在切页签后 items=null 直接空指针闪退
+    fun loadMore() {
+        val snapshot = items ?: return
+        val snapshotTab = tab
+        val nextPage = page + 1
+        loadingMore = true
+        scope.launch {
+            try {
+                val (loaded, more) = loadPage(snapshotTab, nextPage)
+                if (tab == snapshotTab && items != null) {
+                    items = MusicLogic.dedupeItems(
+                        AggregateLogic.mergeItems(listOf(snapshot, loaded)))
+                    page = nextPage
+                    hasMore = more
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 加载更多失败保留已有列表，不整页报错
+            } finally {
+                loadingMore = false
+            }
+        }
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -170,60 +213,45 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                     color = TextDim, fontSize = 15.sp,
                     modifier = Modifier.padding(horizontal = 24.dp))
             }
-            items!!.isEmpty() -> Box(Modifier.fillMaxSize(),
+            items.isNullOrEmpty() -> Box(Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center) {
                 Text("这个分类下还没有内容", color = TextDim, fontSize = 15.sp)
             }
-            tab == MusicTab.Songs -> LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                itemsIndexed(items!!,
-                    key = { index, it -> "$index|" + it.serverKey + "|" + it.id }) { index, track ->
-                    TrackRow(hub, track, isTv,
-                        playing = MusicPlayer.current?.let {
-                            it.serverKey == track.serverKey && it.id == track.id
-                        } == true) {
-                        MusicPlayer.play(context, items!!, index, hub.apiMap())
-                    }
-                }
-                if (hasMore) item {
-                    LoadMoreButton(loadingMore) {
-                        loadingMore = true
-                        // 协程在 LaunchedEffect 外手动触发：用 reload 机制不便，
-                        // 这里直接在组合作用域外启动
-                        scope.launch {
-                            runCatching { loadPage(page + 1) }
-                                .onSuccess { (loaded, more) ->
-                                    items = MusicLogic.dedupeItems(AggregateLogic.mergeItems(
-                                        listOf(items!!, loaded)))
-                                    page += 1
-                                    hasMore = more
-                                }
-                            loadingMore = false
+            tab == MusicTab.Songs -> {
+                val songs = items.orEmpty()
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    itemsIndexed(songs,
+                        key = { index, it ->
+                            MusicLogic.lazyKey("song", index, it) },
+                        contentType = { _, _ -> "song" }) { index, track ->
+                        TrackRow(hub, track, isTv,
+                            playing = MusicPlayer.current?.let {
+                                it.serverKey == track.serverKey && it.id == track.id
+                            } == true) {
+                            MusicPlayer.play(context, songs, index, hub.apiMap())
                         }
+                    }
+                    if (hasMore) item(key = "loadMore",
+                        contentType = "loadMore") {
+                        LoadMoreButton(loadingMore) { loadMore() }
                     }
                 }
             }
-            else -> LazyVerticalGrid(
-                GridCells.Adaptive(if (isTv) 180.dp else 140.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                gridItems(items!!.withIndex().toList(),
-                    key = { (index, it) -> "$index|" + it.serverKey + "|" + it.id }) { (_, item) ->
-                    MusicCard(hub, item, isTv) { onCollection(item) }
-                }
-                if (hasMore) item {
-                    LoadMoreButton(loadingMore) {
-                        loadingMore = true
-                        scope.launch {
-                            runCatching { loadPage(page + 1) }
-                                .onSuccess { (loaded, more) ->
-                                    items = MusicLogic.dedupeItems(AggregateLogic.mergeItems(
-                                        listOf(items!!, loaded)))
-                                    page += 1
-                                    hasMore = more
-                                }
-                            loadingMore = false
-                        }
+            else -> {
+                val cards = items.orEmpty()
+                LazyVerticalGrid(
+                    GridCells.Adaptive(if (isTv) 180.dp else 140.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    gridItems(cards.withIndex().toList(),
+                        key = { (index, it) ->
+                            MusicLogic.lazyKey("card", index, it) },
+                        contentType = { "card" }) { (_, item) ->
+                        MusicCard(hub, item, isTv) { onCollection(item) }
+                    }
+                    if (hasMore) item(key = "loadMore",
+                        contentType = "loadMore") {
+                        LoadMoreButton(loadingMore) { loadMore() }
                     }
                 }
             }
@@ -332,28 +360,41 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                           onCollection: (MediaItem) -> Unit,
                           onBack: () -> Unit) {
     val context = LocalContext.current
-    var tracks by remember { mutableStateOf<List<MediaItem>?>(null) }
-    var albums by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var reload by remember { mutableStateOf(0) }
+    // 状态按条目 keyed：点艺术家进详情、再点专辑进专辑详情时，
+    // 导航转场会同时组合新旧两页；状态不 keyed 会把上一个
+    // 艺术家的专辑墙/曲目串到新页面组合（闪退/串数据嫌疑）。
+    // albums 此前从不清空，换艺术家时旧专辑墙先闪现再被覆盖。
+    var tracks by remember(item.id, item.serverKey) {
+        mutableStateOf<List<MediaItem>?>(null) }
+    var albums by remember(item.id, item.serverKey) {
+        mutableStateOf<List<MediaItem>>(emptyList()) }
+    var error by remember(item.id, item.serverKey) {
+        mutableStateOf<String?>(null) }
+    var reload by remember(item.id, item.serverKey) { mutableStateOf(0) }
     LaunchedEffect(item.id, item.serverKey, reload) {
         error = null
         tracks = null
-        runCatching {
+        albums = emptyList()
+        try {
             val api = hub.apiFor(item)
-            when (item.type) {
-                "MusicAlbum" -> api.albumTracks(item.id)
+            tracks = when (item.type) {
+                "MusicAlbum" -> MusicLogic.dedupeItems(api.albumTracks(item.id))
                 "Playlist" -> api.playlistTracks(item.id)
                 "MusicArtist" -> {
                     albums = MusicLogic.dedupeItems(
-                        runCatching { api.artistAlbums(item.id) }
-                            .getOrDefault(emptyList()))
+                        try { api.artistAlbums(item.id) }
+                        catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) { emptyList() })
                     MusicLogic.dedupeItems(api.artistTracks(item.id))
                 }
                 else -> emptyList()
             }
-        }.onSuccess { tracks = it }
-            .onFailure { error = friendlyError(it); tracks = emptyList() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = friendlyError(e); tracks = emptyList()
+        }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -422,44 +463,63 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                 contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = Accent)
             }
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (albums.isNotEmpty()) {
-                    item { SectionTitle("专辑") }
-                    // 专辑墙不用 Lazy 网格嵌套 Lazy 列表（嵌套滚动测量
-                    // 易崩、重复专辑 key 冲突也崩）：按行分块普通布局，
-                    // 外层列表统一滚动，TV 焦点顺序自然。
-                    val columns = if (isTv) 5 else 3
-                    items(MusicLogic.dedupeItems(albums).chunked(columns)) { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.padding(bottom = 14.dp)) {
-                            row.forEach { album ->
-                                Box(Modifier.weight(1f)) {
-                                    MusicCard(hub, album, isTv) {
-                                        onCollection(album)
+            else -> {
+                // 快照后组合：tracks 状态变化（切艺术家/重载）时
+                // 不在组合与点击里 !! 解包，避免空指针闪退
+                val trackList = tracks.orEmpty()
+                val albumRows = MusicLogic.dedupeItems(albums)
+                    .chunked(if (isTv) 5 else 3)
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (albumRows.isNotEmpty()) {
+                        item(key = "sectionAlbums", contentType = "section") {
+                            SectionTitle("专辑")
+                        }
+                        // 专辑墙不用 Lazy 网格嵌套 Lazy 列表（嵌套滚动
+                        // 测量易崩）：按行分块普通布局，外层列表统一
+                        // 滚动。每一行显式唯一 key——此前专辑行无 key、
+                        // 与小节标题/歌曲混排，数据到达或换艺术家时
+                        // 列表条目身份不稳定，是闪退嫌疑之一。
+                        val columns = if (isTv) 5 else 3
+                        itemsIndexed(albumRows,
+                            key = { rowIndex, row ->
+                                MusicLogic.albumRowKey(rowIndex, row) },
+                            contentType = { _, _ -> "albumRow" }) { _, row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.padding(bottom = 14.dp)) {
+                                row.forEach { album ->
+                                    Box(Modifier.weight(1f)) {
+                                        MusicCard(hub, album, isTv) {
+                                            onCollection(album)
+                                        }
                                     }
                                 }
-                            }
-                            repeat(columns - row.size) {
-                                Spacer(Modifier.weight(1f))
+                                repeat(columns - row.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
+                        item(key = "sectionSongs", contentType = "section") {
+                            SectionTitle("歌曲")
+                        }
                     }
-                    item { SectionTitle("歌曲") }
-                }
-                if (tracks!!.isEmpty()) {
-                    item {
-                        Text("这里还没有歌曲", color = TextDim, fontSize = 15.sp,
-                            modifier = Modifier.padding(16.dp))
+                    if (trackList.isEmpty()) {
+                        item(key = "emptyTracks", contentType = "empty") {
+                            Text("这里还没有歌曲", color = TextDim, fontSize = 15.sp,
+                                modifier = Modifier.padding(16.dp))
+                        }
                     }
-                }
-                itemsIndexed(tracks!!,
-                    key = { index, it -> "$index|" + it.serverKey + "|" + it.id }) { index, track ->
-                    TrackRow(hub, track, isTv,
-                        playing = MusicPlayer.current?.let {
-                            it.serverKey == track.serverKey && it.id == track.id
-                        } == true,
-                        indexLabel = (track.indexNumber ?: index + 1).toString()) {
-                        MusicPlayer.play(context, tracks!!, index, hub.apiMap())
+                    itemsIndexed(trackList,
+                        key = { index, it ->
+                            MusicLogic.lazyKey("track", index, it) },
+                        contentType = { _, _ -> "track" }) { index, track ->
+                        TrackRow(hub, track, isTv,
+                            playing = MusicPlayer.current?.let {
+                                it.serverKey == track.serverKey && it.id == track.id
+                            } == true,
+                            indexLabel = (track.indexNumber ?: index + 1).toString()) {
+                            MusicPlayer.play(context, trackList, index,
+                                hub.apiMap())
+                        }
                     }
                 }
             }
@@ -613,7 +673,8 @@ fun MusicPlayerScreen(hub: ServerHub, isTv: Boolean, onBack: () -> Unit) {
         LazyColumn(Modifier.height(if (isTv) 180.dp else 150.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)) {
             itemsIndexed(MusicPlayer.queue,
-                key = { i, it -> "$i|" + it.serverKey + "|" + it.id }) { index, item ->
+                key = { i, it -> MusicLogic.lazyKey("queue", i, it) },
+                contentType = { _, _ -> "queue" }) { index, item ->
                 TrackRow(hub, item, isTv,
                     playing = index == MusicPlayer.currentIndex,
                     indexLabel = (index + 1).toString()) {

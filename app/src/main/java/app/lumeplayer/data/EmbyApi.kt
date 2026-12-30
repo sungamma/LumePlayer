@@ -472,13 +472,16 @@ class EmbyApi(private val session: ServerSession?) {
         return MusicLogic.sortTracks(tagItems(Parser.parseItems(raw)))
     }
 
-    /** 艺术家的专辑（ArtistIds 过滤，Emby/Jellyfin 都认）。 */
-    suspend fun artistAlbums(artistId: String): List<MediaItem> {
+    /** 艺术家的专辑（ArtistIds 过滤，Emby/Jellyfin 都认）。
+     *  限量 200：合辑/未知艺术家可能挂着全库专辑，不限量一次
+     *  拉回会在低内存盒子上解析到 OOM 闪退。 */
+    suspend fun artistAlbums(artistId: String, limit: Int = 200): List<MediaItem> {
         val s = requireSession()
         val raw = requestRaw("GET",
             "/Users/${s.userId}/Items?Recursive=true&ArtistIds=$artistId" +
             "&IncludeItemTypes=MusicAlbum&SortBy=ProductionYear,SortName" +
-            "&SortOrder=Ascending&EnableUserData=true&ImageTypeLimit=1" +
+            "&SortOrder=Ascending&Limit=$limit" +
+            "&EnableUserData=true&ImageTypeLimit=1" +
             "&Fields=Overview,Genres,ChildCount")
         return tagItems(Parser.parseItems(raw))
     }

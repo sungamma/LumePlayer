@@ -173,26 +173,44 @@ object MusicPlayer {
     fun play(context: Context, tracks: List<MediaItem>, startIndex: Int,
              apis: Map<String, EmbyApi>, shuffleFirst: Boolean = false) {
         if (tracks.isEmpty()) return
-        this.apis = apis
-        queue = tracks
-        if (shuffleFirst) shuffle = true
-        appContext = context.applicationContext
-        sessionOrCreate(context)
-        requestNotificationPermission(context)
-        // 拉起前台服务保后台播放与通知栏控制（播放由前台界面触发，合规）
+        // 点歌入口全程兜底：内核/会话创建失败（原生库、设备差异）
+        // 只提示错误不闪退；此前异常直达点击处理，点歌曲/艺术家
+        // 播放全部会直接退出 App。
         runCatching {
-            ContextCompat.startForegroundService(
-                context, Intent(context, MusicPlaybackService::class.java))
+            this.apis = apis
+            queue = tracks
+            if (shuffleFirst) shuffle = true
+            appContext = context.applicationContext
+            sessionOrCreate(context)
+            requestNotificationPermission(context)
+            // 拉起前台服务保后台播放与通知栏控制（播放由前台界面触发，合规）
+            runCatching {
+                ContextCompat.startForegroundService(
+                    context, Intent(context, MusicPlaybackService::class.java))
+            }
+            reportHandler.removeCallbacks(reportRunnable)
+            reportHandler.postDelayed(reportRunnable, 10_000)
+            playIndex(startIndex.coerceIn(0, tracks.lastIndex))
+        }.onFailure {
+            error = "音乐播放启动失败（${it.javaClass.simpleName}），请重试"
+            isPlaying = false
         }
-        reportHandler.removeCallbacks(reportRunnable)
-        reportHandler.postDelayed(reportRunnable, 10_000)
-        playIndex(startIndex.coerceIn(0, tracks.lastIndex))
     }
 
     fun playIndex(index: Int) {
         val exo = player ?: return
         val track = queue.getOrNull(index) ?: return
+        if (track.id.isBlank()) {
+            error = "这首歌缺少条目信息，无法播放"
+            return
+        }
         val api = apis[track.serverKey] ?: apis.values.firstOrNull() ?: return
+        // audioStreamUrl 无登录态会抛异常：兜住只提示不闪退
+        val streamUrl = runCatching { api.audioStreamUrl(track.id) }
+            .getOrNull() ?: run {
+                error = "这首歌所属服务器未登录，无法播放"
+                return
+            }
         reportStopped()
         currentIndex = index
         error = null
@@ -201,7 +219,7 @@ object MusicPlayer {
         // 带元数据（歌名/艺术家/专辑/封面）：通知栏与锁屏据此展示
         exo.setMediaItem(
             ExoMediaItem.Builder()
-                .setUri(api.audioStreamUrl(track.id))
+                .setUri(streamUrl)
                 .setMediaId(track.id)
                 .setMediaMetadata(
                     MediaMetadata.Builder()
