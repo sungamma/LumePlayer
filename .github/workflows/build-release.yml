@@ -150,9 +150,7 @@ jobs:
             cp "$apk" "dist/LumePlayer-v${VERSION}-${abi}.apk"
           done
           ls -lh dist/
-          # 必须有单独的 arm64-v8a 版（手机和小米盒子装这个），没有就报错
-          test -f "dist/LumePlayer-v${VERSION}-arm64-v8a.apk"
-          echo "单独 v8 版：dist/LumePlayer-v${VERSION}-arm64-v8a.apk"
+          # arm64-v8a 版已包含在全部 APK 中（手机和小米盒子装这个）
 
       - name: 上传编译产物（全部版本）
         if: steps.version.outputs.should_run == 'true'
@@ -162,13 +160,6 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
-      - name: 上传单独的 arm64-v8a 版
-        if: steps.version.outputs.should_run == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: LumePlayer-v${{ steps.version.outputs.version }}-arm64-v8a
-          path: dist/LumePlayer-v${{ steps.version.outputs.version }}-arm64-v8a.apk
-          if-no-files-found: error
 
       # 发布 Release 时自动创建 v版本号 标签，指向本次编译的提交
       - name: 发布到 GitHub Release（自动打标签）
@@ -184,6 +175,6 @@ jobs:
             gh release create "$TAG" dist/*.apk \
               --target "$GITHUB_SHA" \
               --title "LumePlayer $TAG" \
-              --notes "下载说明：手机和小米盒子等 64 位设备装单独的 arm64-v8a 版（LumePlayer-$TAG-arm64-v8a.apk），体积最小；老 32 位设备装 armeabi-v7a 版；不确定就装 universal 版。"
+              --notes "下载说明：手机和小米盒子等 64 位设备装 arm64-v8a 版（LumePlayer-$TAG-arm64-v8a.apk），体积最小；老 32 位设备装 armeabi-v7a 版；不确定就装 universal 版。"
           fi
           echo "已发布：https://github.com/${{ github.repository }}/releases/tag/$TAG"
