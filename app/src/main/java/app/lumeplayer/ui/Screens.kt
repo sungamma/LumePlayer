@@ -74,6 +74,8 @@ import app.lumeplayer.data.Person
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.SubtitleStyleLogic
+import app.lumeplayer.data.SubtitleChoice
+import app.lumeplayer.data.SubtitleChoiceLogic
 import app.lumeplayer.data.SearchHistoryStore
 import app.lumeplayer.data.SearchLogic
 import app.lumeplayer.data.SeriesLogic
@@ -724,6 +726,9 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
     var error by remember { mutableStateOf<String?>(null) }
     var selectedSource by remember(itemId) { mutableStateOf(0) }
     var reload by remember { mutableStateOf(0) }
+    var onlineSubtitleDialog by remember(itemId) { mutableStateOf(false) }
+    var subtitleSavedHint by remember(itemId) { mutableStateOf<String?>(null) }
+    val detailContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(itemId, reload) {
         error = null
         runCatching { item = api.itemDetail(itemId) }
@@ -789,6 +794,35 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                     Spacer(Modifier.height(12.dp))
                     DetailToggleRow(api, current, onItemChanged = { item = it }) {
                         ActionChip("投屏", selected = false) { onCast(current, source) }
+                        ActionChip("在线字幕", selected = false) {
+                            onlineSubtitleDialog = true
+                        }
+                    }
+                    subtitleSavedHint?.let { hint ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(hint, color = TextDim, fontSize = 13.sp)
+                    }
+                    if (onlineSubtitleDialog) {
+                        OnlineSubtitleDialog(current,
+                            onDismiss = { onlineSubtitleDialog = false }
+                        ) { file, result ->
+                            onlineSubtitleDialog = false
+                            // 本条目记住下载好的文件直接用；整季记住在线
+                            // 选择，下一集播放时自动搜最佳匹配
+                            val settings = PlayerSettings(detailContext)
+                            settings.setSubtitleChoice(
+                                SubtitleChoiceLogic.memoryKey(null, null,
+                                    current.id),
+                                SubtitleChoice.LocalFile(
+                                    file.absolutePath, result.name))
+                            settings.setSubtitleChoice(
+                                SubtitleChoiceLogic.memoryKey(current.seriesId,
+                                    current.parentIndexNumber, current.id),
+                                SubtitleChoice.Online(
+                                    result.languages.firstOrNull()))
+                            subtitleSavedHint =
+                                "字幕已下载，播放时自动加载：${result.simpleName}"
+                        }
                     }
                     if (isDv) {
                         Spacer(Modifier.height(10.dp))

@@ -89,6 +89,8 @@ import app.lumeplayer.data.SubtitleParser
 import app.lumeplayer.data.SubtitleStyle
 import app.lumeplayer.data.SubtitleStyleLogic
 import app.lumeplayer.data.SkipLogic
+import app.lumeplayer.data.OnlineSubtitleClient
+import app.lumeplayer.data.OnlineSubtitleLogic
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.Ticks
 import app.lumeplayer.player.DlnaCast
@@ -176,6 +178,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     // 手势提示浮层（seek 目标/亮度/音量/长按倍速），手势结束自动消失
     var gestureHint by remember { mutableStateOf<String?>(null) }
     var trackDialog by remember { mutableStateOf<String?>(null) } // "audio" / "subtitle"
+    var onlineSubtitleDialog by remember { mutableStateOf(false) }
     // 字幕样式/延迟（双内核共用，播放中改即时生效并记住）
     var subtitleStyle by remember { mutableStateOf(playerSettings.subtitleStyle) }
     var subtitleDelayMs by remember {
@@ -425,6 +428,37 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 subtitleDelayMs = subtitleDelayMs,
                 subtitleOff = remembered == SubtitleChoice.Off,
             ))
+            // 整季记忆在线字幕：自动按本集片名搜最佳匹配下载挂载，
+            // 失败静默（不阻断播放，用户可手动再搜）
+            if (remembered is SubtitleChoice.Online) {
+                scope.launch {
+                    val client = OnlineSubtitleClient()
+                    val outcome = client.search(
+                        OnlineSubtitleLogic.defaultKeyword(target))
+                    val best = (outcome as?
+                        OnlineSubtitleClient.SearchOutcome.Ok)?.results?.let {
+                        OnlineSubtitleLogic.rank(it,
+                            target.runTimeTicks?.let { t -> Ticks.ticksToMs(t) },
+                            remembered.language).firstOrNull()
+                    }
+                    val file = best?.let {
+                        client.download(it,
+                            File(context.filesDir, "subtitles")) { bytes ->
+                            api.decodeSubtitleBytes(bytes)
+                        }
+                    }
+                    if (best != null && file != null &&
+                        generation == loadGeneration) {
+                        applyExternalSubtitle(
+                            ExternalSubtitle(file.absolutePath,
+                                "在线 · ${best.simpleName}",
+                                best.languages.firstOrNull(), best.ext),
+                            SubtitleChoice.Online(
+                                best.languages.firstOrNull()
+                                    ?: remembered.language))
+                    }
+                }
+            }
             // 整季记忆内嵌轨：轨道就绪后按语言选中（轮询几秒，选到即停）
             if (remembered is SubtitleChoice.Internal) {
                 scope.launch {
@@ -1291,6 +1325,13 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                             }
                         }
                         item {
+                            DialogChoiceRow("🌐 在线搜索字幕（迅雷字幕）",
+                                selected = externalLabel?.startsWith("在线") == true,
+                            ) {
+                                onlineSubtitleDialog = true
+                            }
+                        }
+                        item {
                             DialogChoiceRow("📁 加载本地字幕文件（srt/ass/vtt）",
                                 selected = externalLabel?.startsWith("本地") == true,
                             ) {
@@ -1386,6 +1427,19 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 TextButton(onClick = { trackDialog = null }) { Text("关闭") }
             },
         )
+    }
+
+    if (onlineSubtitleDialog) {
+        OnlineSubtitleDialog(currentItem,
+            onDismiss = { onlineSubtitleDialog = false }) { file, result ->
+            onlineSubtitleDialog = false
+            trackDialog = null
+            applyExternalSubtitle(
+                ExternalSubtitle(file.absolutePath,
+                    "在线 · ${result.simpleName}",
+                    result.languages.firstOrNull(), result.ext),
+                SubtitleChoice.Online(result.languages.firstOrNull()))
+        }
     }
 
     if (episodeDialog) {
