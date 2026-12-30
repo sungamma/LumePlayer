@@ -48,6 +48,16 @@ android {
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         jniLibs.useLegacyPackaging = true
+        // libmpv 与 NextLib 都自带 FFmpeg 共享库（同名 libav*.so），
+        // 两边 FFmpeg 主版本一致（libavcodec 63 / libavutil 61 等），
+        // 打包时每种只保留一份，双内核共用同一套 FFmpeg。
+        jniLibs.pickFirsts += setOf(
+            "lib/*/libavcodec.so",
+            "lib/*/libavformat.so",
+            "lib/*/libavutil.so",
+            "lib/*/libswresample.so",
+            "lib/*/libswscale.so",
+        )
     }
     // 主流手机与电视盒子多为 arm64；armeabi-v7a 兼容老盒子
     splits {
