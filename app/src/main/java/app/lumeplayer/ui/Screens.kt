@@ -21,6 +21,9 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -60,6 +63,8 @@ import app.lumeplayer.data.LibraryPaging
 import app.lumeplayer.data.LibraryQuery
 import app.lumeplayer.data.LibrarySort
 import app.lumeplayer.data.LibraryView
+import app.lumeplayer.data.HomeLogic
+import app.lumeplayer.data.HomeSection
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
@@ -69,6 +74,8 @@ import app.lumeplayer.data.ServerSession
 import app.lumeplayer.CrashLog
 import app.lumeplayer.data.Ticks
 import coil.compose.AsyncImage
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -162,34 +169,95 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
                onItem: (section: String, item: MediaItem) -> Unit,
                onPlayNextUp: (MediaItem) -> Unit = { onItem("nextup", it) },
                onLibrary: (LibraryView) -> Unit) {
-    var resume by remember { mutableStateOf<List<MediaItem>?>(null) }
-    var nextUp by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    var latest by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var featured by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var sections by remember { mutableStateOf<List<HomeSection>>(emptyList()) }
     var libraries by remember { mutableStateOf<List<LibraryView>>(emptyList()) }
+    var unplayedCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     LaunchedEffect(reload) {
         error = null
-        // 各行数据各自加载：一行失败不拖垮整页（NextUp 失败只是不显示该行）
-        val libResult = runCatching { api.libraries() }
-        val resumeResult = runCatching { api.resumeItems() }
-        val nextUpResult = runCatching { api.nextUp() }
-        val latestResult = runCatching { api.latestItems(null) }
+        // 各板块独立并行加载：一行失败只隐藏该行，不拖垮整页
+        lateinit var libResult: Result<List<LibraryView>>
+        lateinit var resumeResult: Result<List<MediaItem>>
+        lateinit var nextUpResult: Result<List<MediaItem>>
+        lateinit var favResult: Result<List<MediaItem>>
+        lateinit var randomResult: Result<List<MediaItem>>
+        lateinit var latestResult: Result<List<MediaItem>>
+        coroutineScope {
+            val lib = async { runCatching { api.libraries() } }
+            val resume = async { runCatching { api.resumeItems() } }
+            val nextUp = async { runCatching { api.nextUp() } }
+            val fav = async { runCatching { api.favoriteItems() } }
+            val random = async { runCatching { api.randomItems() } }
+            val latest = async { runCatching { api.latestItems(null) } }
+            libResult = lib.await(); resumeResult = resume.await()
+            nextUpResult = nextUp.await(); favResult = fav.await()
+            randomResult = random.await(); latestResult = latest.await()
+        }
         libraries = libResult.getOrDefault(emptyList())
-        resume = resumeResult.getOrDefault(emptyList())
-        nextUp = nextUpResult.getOrDefault(emptyList())
-        latest = latestResult.getOrDefault(emptyList())
+        // 按库最新（多取两个库，空行被组装逻辑跳过后仍能凑满上限行数）
+        // 与各库未看数并行拉；单库失败只少一行/少一个数字
+        val rowLibraries = libraries.take(HomeLogic.MAX_LIBRARY_ROWS + 2)
+        val (libraryRows, counts) = coroutineScope {
+            val rows = rowLibraries.map { lib ->
+                async {
+                    HomeSection(HomeLogic.librarySectionKey(lib.id),
+                        "${lib.name}最新添加",
+                        runCatching { api.latestItems(lib.id, 16) }
+                            .getOrDefault(emptyList()))
+                }
+            }
+            val countJobs = libraries.map { lib ->
+                async {
+                    lib.id to runCatching { api.libraryUnplayedCount(lib.id) }
+                        .getOrNull()
+                }
+            }
+            rows.map { it.await() } to countJobs.map { it.await() }
+        }
+        unplayedCounts = counts.mapNotNull { (id, count) ->
+            count?.let { id to it }
+        }.toMap()
+        val favorites = favResult.getOrDefault(emptyList())
+        val random = randomResult.getOrDefault(emptyList())
+        val latest = latestResult.getOrDefault(emptyList())
+        featured = HomeLogic.featuredItems(random, favorites, latest)
+        sections = HomeLogic.assemble(
+            resume = resumeResult.getOrDefault(emptyList()),
+            nextUp = nextUpResult.getOrDefault(emptyList()),
+            favorites = favorites,
+            random = random,
+            featured = featured,
+            libraryRows = libraryRows.map { row ->
+                val libId = row.key.removePrefix("library:")
+                row.copy(unplayedCount = unplayedCounts[libId])
+            },
+            globalLatest = latest,
+        )
+        loading = false
         if (libResult.isFailure && resumeResult.isFailure && latestResult.isFailure) {
             error = friendlyError(resumeResult.exceptionOrNull() ?: Exception())
         }
     }
     when {
-        error != null -> ErrorBox(error!!) { reload++ }
-        resume == null -> LoadingBox()
+        error != null -> ErrorBox(error!!) { loading = true; reload++ }
+        loading -> LoadingBox()
         else -> LazyColumn(Modifier.fillMaxSize()) {
             item {
                 Text("首页", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(start = 12.dp, top = 10.dp))
+            }
+            if (featured.isNotEmpty()) {
+                item { SectionTitle("精选推荐") }
+                item {
+                    FeaturedCarousel(api, featured, isTv,
+                        restoreItemId = PlayerRemoteLogic
+                            .restoreIdForSection(restoreFocusKey, "featured"),
+                        onFocusRestored = onFocusRestored,
+                    ) { onItem("featured", it) }
+                }
             }
             if (libraries.isNotEmpty()) {
                 item { SectionTitle("媒体库") }
@@ -201,45 +269,159 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
                                 Column(Modifier.width(if (isTv) 190.dp else 160.dp).padding(16.dp)) {
                                     Text(lib.name, color = TextMain, fontSize = 17.sp,
                                         fontWeight = FontWeight.Bold)
-                                    Text(lib.collectionType ?: "", color = TextDim, fontSize = 12.sp)
+                                    val sub = listOfNotNull(
+                                        lib.collectionType,
+                                        HomeLogic.unplayedLabel(unplayedCounts[lib.id]),
+                                    ).joinToString(" · ")
+                                    if (sub.isNotBlank()) {
+                                        Text(sub, color = TextDim, fontSize = 12.sp)
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            if (!resume.isNullOrEmpty()) {
-                item { SectionTitle("继续观看") }
-                item {
-                    PosterRow(api, resume!!, isTv,
-                        restoreItemId = PlayerRemoteLogic
-                            .restoreIdForSection(restoreFocusKey, "resume"),
-                        onFocusRestored = onFocusRestored,
-                    ) { onItem("resume", it) }
+            sections.forEach { section ->
+                item(key = "title-${section.key}") {
+                    SectionTitle(HomeLogic.sectionTitle(section.title,
+                        section.unplayedCount))
                 }
-            }
-            if (nextUp.isNotEmpty()) {
-                item { SectionTitle("接下来") }
-                item {
-                    // NextUp 点集直接播放该集（带 MediaSources 选版本）
-                    PosterRow(api, nextUp, isTv,
-                        restoreItemId = PlayerRemoteLogic
-                            .restoreIdForSection(restoreFocusKey, "nextup"),
-                        onFocusRestored = onFocusRestored,
-                    ) { onPlayNextUp(it) }
-                }
-            }
-            if (!latest.isNullOrEmpty()) {
-                item { SectionTitle("最新添加") }
-                item {
-                    PosterRow(api, latest!!, isTv,
-                        restoreItemId = PlayerRemoteLogic
-                            .restoreIdForSection(restoreFocusKey, "latest"),
-                        onFocusRestored = onFocusRestored,
-                    ) { onItem("latest", it) }
+                item(key = "row-${section.key}") {
+                    val restoreId = PlayerRemoteLogic
+                        .restoreIdForSection(restoreFocusKey, section.key)
+                    if (section.key == "resume" || section.key == "nextup") {
+                        // 继续观看/接下来用横版剧照卡带进度；接下来点集直接播放
+                        WidePosterRow(api, section.items, isTv,
+                            restoreItemId = restoreId,
+                            onFocusRestored = onFocusRestored,
+                        ) { item ->
+                            if (section.key == "nextup") onPlayNextUp(item)
+                            else onItem(section.key, item)
+                        }
+                    } else {
+                        PosterRow(api, section.items, isTv,
+                            restoreItemId = restoreId,
+                            onFocusRestored = onFocusRestored,
+                        ) { onItem(section.key, it) }
+                    }
                 }
             }
             item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+}
+
+/**
+ * 精选轮播：大横图分页，手机自动轮播（6 秒一张），TV 不自动翻
+ * （遥控器左右键移焦点翻页，避免焦点下的内容自己换掉）。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FeaturedCarousel(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
+                             restoreItemId: String? = null,
+                             onFocusRestored: () -> Unit = {},
+                             onItem: (MediaItem) -> Unit) {
+    val restoreIndex = items.indexOfFirst { it.id == restoreItemId }
+    val pagerState = rememberPagerState(
+        initialPage = restoreIndex.coerceAtLeast(0), pageCount = { items.size })
+    val restoreFocus = remember { FocusRequester() }
+    LaunchedEffect(items, restoreIndex) {
+        if (restoreIndex >= 0) {
+            delay(50)
+            if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
+                onFocusRestored()
+            }
+        }
+    }
+    LaunchedEffect(items, isTv) {
+        if (!isTv && items.size > 1) {
+            while (true) {
+                delay(6000)
+                pagerState.animateScrollToPage(
+                    (pagerState.currentPage + 1) % items.size)
+            }
+        }
+    }
+    Column(Modifier.padding(horizontal = 12.dp)) {
+        HorizontalPager(state = pagerState,
+            pageSpacing = 12.dp,
+            modifier = Modifier.fillMaxWidth()
+                .height(if (isTv) 300.dp else 210.dp)) { page ->
+            val item = items[page]
+            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
+                .background(Surface2)
+                .then(if (page == restoreIndex) Modifier.focusRequester(restoreFocus)
+                      else Modifier)
+                .focusableClickable { onItem(item) }) {
+                api.wideImageUrl(item, maxWidth = 1280)?.let { url ->
+                    SafeAsyncImage(url, item.name, Modifier.matchParentSize())
+                }
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text(item.displayTitle, color = Color.White, fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    val sub = listOfNotNull(
+                        item.productionYear?.toString(),
+                        item.communityRating?.let { "★ %.1f".format(it) },
+                        item.genres.take(3).joinToString(" / ").ifBlank { null },
+                    ).joinToString("  ")
+                    if (sub.isNotBlank()) {
+                        Text(sub, color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 13.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                    }
+                    item.overview?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, color = Color.White.copy(alpha = 0.75f),
+                            fontSize = 12.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        if (items.size > 1) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.Center) {
+                items.indices.forEach { index ->
+                    Box(Modifier.padding(horizontal = 3.dp)
+                        .width(if (index == pagerState.currentPage) 18.dp else 8.dp)
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (index == pagerState.currentPage) Accent
+                                    else Surface2))
+                }
+            }
+        }
+    }
+}
+
+/** 横版剧照行（继续观看/接下来），焦点恢复机制与 PosterRow 一致。 */
+@Composable
+private fun WidePosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
+                          restoreItemId: String? = null,
+                          onFocusRestored: () -> Unit = {},
+                          onItem: (MediaItem) -> Unit) {
+    val listState = rememberLazyListState()
+    val restoreFocus = remember { FocusRequester() }
+    val targetId = PlayerRemoteLogic.restoreTargetId(
+        restoreItemId, items.map { it.id })
+    LaunchedEffect(items, targetId) {
+        if (targetId != null) {
+            listState.scrollToItem(items.indexOfFirst { it.id == targetId })
+            delay(50)
+            if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
+                onFocusRestored()
+            }
+        }
+    }
+    LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.padding(horizontal = 12.dp)) {
+        items(items) { item ->
+            WidePosterCard(item, api.wideImageUrl(item), isTv,
+                requester = if (item.id == targetId) restoreFocus else null,
+            ) { onItem(item) }
         }
     }
 }

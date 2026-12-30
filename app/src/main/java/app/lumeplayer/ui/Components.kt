@@ -59,9 +59,9 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
                     modifier = Modifier.align(Alignment.Center).padding(8.dp),
                     maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
-            if (item.playbackPositionTicks > 0 && (item.runTimeTicks ?: 0) > 0) {
+            if (item.progressFraction > 0f) {
                 LinearProgressIndicator(
-                    progress = { (item.playbackPositionTicks.toFloat() / item.runTimeTicks!!).coerceIn(0f, 1f) },
+                    progress = { item.progressFraction },
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     color = Accent, trackColor = Color.Black.copy(alpha = 0.5f),
                 )
@@ -116,5 +116,46 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
         Text(text, color = if (selected) Color.White else TextMain, fontSize = 13.sp)
+    }
+}
+
+/**
+ * 横版剧照卡（继续观看/接下来用）：16:9 图 + 底部进度条，
+ * 标题下带年份/评分/未看集数。requester 同 PosterCard，只挂恢复焦点那张。
+ */
+@Composable
+fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
+                   requester: FocusRequester? = null, onClick: () -> Unit) {
+    Column(Modifier.width(if (isTv) 300.dp else 240.dp)) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp)).background(Surface2)
+                .then(if (requester != null) Modifier.focusRequester(requester)
+                      else Modifier)
+                .focusableClickable(onClick)
+        ) {
+            if (imageUrl != null) {
+                SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize())
+            } else {
+                Text(item.name, color = TextDim, fontSize = 13.sp,
+                    modifier = Modifier.align(Alignment.Center).padding(8.dp),
+                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+            if (item.progressFraction > 0f) {
+                LinearProgressIndicator(
+                    progress = { item.progressFraction },
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    color = Accent, trackColor = Color.Black.copy(alpha = 0.5f),
+                )
+            }
+        }
+        Text(item.displayTitle, color = TextMain, fontSize = 13.sp,
+            fontWeight = FontWeight.Medium, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+        val sub = listOfNotNull(item.productionYear?.toString(),
+            item.communityRating?.let { "★ %.1f".format(it) },
+            item.unplayedItemCount?.takeIf { it > 0 }?.let { "未看 $it 集" },
+        ).joinToString("  ")
+        if (sub.isNotBlank()) Text(sub, color = TextDim, fontSize = 11.sp)
     }
 }
