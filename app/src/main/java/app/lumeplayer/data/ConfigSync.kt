@@ -192,7 +192,22 @@ class ConfigSyncClient(private val context: Context) {
 
     private fun request(method: String, path: String, body: JSONObject?,
                         auth: Boolean = true): Pair<Int, JSONObject> {
-        val builder = Request.Builder().url(BASE + path)
+        // 主域名优先；网络层失败（DNS 未生效/连接/超时）自动重试
+        // 备用地址。HTTP 错误码（401/409 等）是服务器已应答，
+        // 不回退——换域名结果一样，还会掩盖真实错误。
+        return try {
+            requestOnce(BASE, method, path, body, auth)
+        } catch (e: Exception) {
+            if (SyncEndpointLogic.shouldFallback(e)) {
+                requestOnce(FALLBACK_BASE, method, path, body, auth)
+            } else throw e
+        }
+    }
+
+    private fun requestOnce(base: String, method: String, path: String,
+                            body: JSONObject?,
+                            auth: Boolean): Pair<Int, JSONObject> {
+        val builder = Request.Builder().url(base + path)
         if (auth) store.token?.let { builder.header("Authorization", "Bearer $it") }
         val json = "application/json".toMediaType()
         when (method) {
@@ -401,6 +416,39 @@ class ConfigSyncClient(private val context: Context) {
     }
 
     companion object {
-        const val BASE = "https://lumeplayer-sync.vercel.app"
+        /** 同步主域名（已绑 Vercel 项目，DNS 生效后走这里）。 */
+        const val BASE = SyncEndpointLogic.PRIMARY_BASE
+
+        /** 备用地址：主域名 DNS 未生效/网络失败时自动回退，不影响同步。 */
+        const val FALLBACK_BASE = SyncEndpointLogic.FALLBACK_BASE
+    }
+}
+
+/**
+ * 同步域名回退判定纯逻辑（可单测）：主域名
+ * lumeplayer.870413.xyz 为主、vercel.app 域名为备用。
+ * 只有网络层失败（DNS 解析不到、连接不上、超时，含被包装在
+ * cause 链里的）才回退备用地址；HTTP 错误码由调用方按状态码
+ * 处理、根本不抛异常，天然不回退；其它异常（编程错误等）
+ * 也不回退，避免掩盖问题。
+ */
+object SyncEndpointLogic {
+    const val PRIMARY_BASE = "https://lumeplayer.870413.xyz"
+    const val FALLBACK_BASE = "https://lumeplayer-sync.vercel.app"
+
+    /** 请求顺序：主域名在前，备用在后。 */
+    val bases: List<String> = listOf(PRIMARY_BASE, FALLBACK_BASE)
+
+    fun shouldFallback(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            if (current is java.net.UnknownHostException ||
+                current is java.net.ConnectException ||
+                current is java.net.SocketTimeoutException) {
+                return true
+            }
+            current = current.cause
+        }
+        return false
     }
 }
