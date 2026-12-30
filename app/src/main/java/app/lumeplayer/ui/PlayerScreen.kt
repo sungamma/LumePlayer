@@ -80,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
@@ -1208,12 +1209,32 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         // 改为 Compose 层算好等比尺寸并居中，SurfaceView 填满该区域。
         // 竖屏视频在竖屏下铺满宽度、上下黑边；宽高比未知（0）时全屏。
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val videoModifier = if (videoAspect > 0f) {
+            // 手动方向与视频比例冲突（竖拍视频被报成横屏等）：旋转画面
+            // 90 度并按倒数宽高比 fit，铺满新方向，不再是中间一小条。
+            // 布局尺寸先按旋转后视觉宽高算，再把 SurfaceView 宽高互换
+            // 并 graphicsLayer 旋转，视觉边界正好落回 fit 区域。
+            val rotateVideo = PlayerOrientationLogic.shouldRotateVideo(
+                orientationMode, isTv, videoAspect.takeIf { it > 0f })
+            val effectiveAspect = PlayerOrientationLogic.effectiveAspect(
+                orientationMode, isTv, videoAspect.takeIf { it > 0f })
+            val videoModifier = if (effectiveAspect != null) {
                 val containerAspect = maxWidth.value / maxHeight.value
-                if (videoAspect > containerAspect) {
-                    Modifier.fillMaxWidth().height(maxWidth / videoAspect)
+                val fitWidth: androidx.compose.ui.unit.Dp
+                val fitHeight: androidx.compose.ui.unit.Dp
+                if (effectiveAspect > containerAspect) {
+                    fitWidth = maxWidth
+                    fitHeight = maxWidth / effectiveAspect
                 } else {
-                    Modifier.height(maxHeight).width(maxHeight * videoAspect)
+                    fitHeight = maxHeight
+                    fitWidth = maxHeight * effectiveAspect
+                }
+                if (rotateVideo) {
+                    Modifier.width(fitHeight).height(fitWidth)
+                        .graphicsLayer {
+                            rotationZ = 90f
+                        }
+                } else {
+                    Modifier.width(fitWidth).height(fitHeight)
                 }
             } else Modifier.fillMaxSize()
             AndroidView(

@@ -468,6 +468,35 @@ class NativeLogicTest {
         assertEquals(OrientationMode.Auto, OrientationMode.fromStorage(null))
     }
 
+    @Test fun manualOrientationRotatesMismatchedVideo() {
+        // 竖拍视频被报成横屏（16:9）：手动竖屏应旋转画面铺满，
+        // 有效宽高比取倒数（9:16），不再是中间一小条
+        assertTrue(PlayerOrientationLogic.shouldRotateVideo(
+            OrientationMode.Portrait, false, 16f / 9f))
+        assertEquals(9f / 16f, PlayerOrientationLogic.effectiveAspect(
+            OrientationMode.Portrait, false, 16f / 9f)!!, 0.0001f)
+        // 手动横屏 + 竖屏视频同理旋转
+        assertTrue(PlayerOrientationLogic.shouldRotateVideo(
+            OrientationMode.Landscape, false, 9f / 16f))
+        assertEquals(16f / 9f, PlayerOrientationLogic.effectiveAspect(
+            OrientationMode.Landscape, false, 9f / 16f)!!, 0.0001f)
+        // 方向与比例一致、自动模式、方形、TV、无尺寸都不旋转
+        assertTrue(!PlayerOrientationLogic.shouldRotateVideo(
+            OrientationMode.Portrait, false, 9f / 16f))
+        assertTrue(!PlayerOrientationLogic.shouldRotateVideo(
+            OrientationMode.Landscape, false, 16f / 9f))
+        assertTrue(!PlayerOrientationLogic.shouldRotateVideo(
+            OrientationMode.Auto, false, 16f / 9f))
+        assertTrue(!PlayerOrientationLogic.shouldRotateVideo(
+            OrientationMode.Portrait, false, 1f))
+        assertTrue(!PlayerOrientationLogic.shouldRotateVideo(
+            OrientationMode.Portrait, true, 16f / 9f))
+        assertEquals(null, PlayerOrientationLogic.effectiveAspect(
+            OrientationMode.Portrait, false, null))
+        assertEquals(1f, PlayerOrientationLogic.effectiveAspect(
+            OrientationMode.Portrait, false, 1f)!!, 0.0001f)
+    }
+
     @Test fun downloadLogic() {
         // 键区分服务器/条目/版本
         assertTrue(DownloadLogic.keyFor("A", "1", "s1") !=
@@ -1614,6 +1643,16 @@ class NativeLogicTest {
         assertTrue(MusicLogic.isMusicLibrary("music"))
         assertFalse(MusicLogic.isMusicLibrary("movies"))
         assertEquals("MusicAlbum", MusicTab.Albums.itemType)
+        // 重复条目去重保序（多音乐库/聚合重复返回会让 Lazy 列表
+        // key 冲突崩溃）；不同服务器同 id 不算重复
+        val dup = MusicLogic.dedupeItems(listOf(
+            track("a", 1, 1).copy(serverKey = "s1"),
+            track("a", 1, 1).copy(serverKey = "s1"),
+            track("a", 1, 1).copy(serverKey = "s2"),
+            track("b", 1, 2).copy(serverKey = "s1"),
+        ))
+        assertEquals(listOf("s1|a", "s2|a", "s1|b"),
+            dup.map { it.serverKey + "|" + it.id })
     }
 
     @Test fun musicLyricsParseAndCurrentLine() {

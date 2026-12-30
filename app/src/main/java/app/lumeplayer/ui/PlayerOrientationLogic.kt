@@ -81,4 +81,31 @@ object PlayerOrientationLogic {
                rotationDegrees: Int = 0,
                pixelAspect: Float = 1f): PlayerOrientation =
         decide(isTv, displayAspect(width, height, rotationDegrees, pixelAspect))
+
+    /**
+     * 手动方向与视频比例冲突时是否需要把画面旋转 90 度铺满：
+     * 有些视频本身竖拍但元数据/引擎报成横屏（横放），用户手动切竖屏后
+     * 若只 fit 横屏画面，会变成中间一小条。此时旋转画面，有效宽高比
+     * 取倒数，按新方向铺满。手动横屏 + 竖屏视频同理。自动模式不旋转
+     * （方向本就跟随视频）；方形附近不旋转，避免无谓翻转。TV 不干预。
+     */
+    fun shouldRotateVideo(mode: OrientationMode, isTv: Boolean,
+                          aspect: Float?): Boolean {
+        if (isTv || aspect == null || aspect <= 0f || aspect.isNaN()) {
+            return false
+        }
+        return when (mode) {
+            OrientationMode.Portrait -> aspect >= 1f / PORTRAIT_ASPECT_THRESHOLD
+            OrientationMode.Landscape -> aspect < PORTRAIT_ASPECT_THRESHOLD
+            OrientationMode.Auto -> false
+        }
+    }
+
+    /** 旋转后的有效显示宽高比（不旋转时原样返回，无效返回 null）。 */
+    fun effectiveAspect(mode: OrientationMode, isTv: Boolean,
+                        aspect: Float?): Float? {
+        if (aspect == null || aspect <= 0f || aspect.isNaN()) return null
+        return if (shouldRotateVideo(mode, isTv, aspect)) 1f / aspect
+            else aspect
+    }
 }
