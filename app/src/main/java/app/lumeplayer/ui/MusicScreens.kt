@@ -49,6 +49,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +95,14 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
     var hasMore by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var hasMusicLibrary by remember { mutableStateOf<Boolean?>(null) }
+    // TV 初始焦点落在当前选中页签上，不落左侧导航
+    val selectedTabFocus = remember { FocusRequester() }
+    LaunchedEffect(isTv) {
+        if (isTv) {
+            kotlinx.coroutines.delay(80)
+            runCatching { selectedTabFocus.requestFocus() }
+        }
+    }
 
     // 页签必须传参不能读状态：切页签后旧加载还没回来时读到的
     // tab 已是新页签，旧结果会把新页签数据冲掉/串页。
@@ -188,7 +197,9 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MusicTab.entries.forEach { entry ->
-                Chip(entry.label, selected = tab == entry) {
+                Chip(entry.label, selected = tab == entry,
+                    requester = if (tab == entry) selectedTabFocus
+                        else null) {
                     if (tab != entry) { items = null; tab = entry }
                 }
             }

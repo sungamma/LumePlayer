@@ -701,6 +701,17 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
     var unplayedCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
+    // TV 初始焦点落在第一个媒体库卡上，不落左侧导航
+    val firstLibFocus = remember { FocusRequester() }
+    var initialFocusDone by remember { mutableStateOf(false) }
+    LaunchedEffect(groups, isTv) {
+        if (isTv && !initialFocusDone &&
+            groups?.any { it.second.isNotEmpty() } == true) {
+            initialFocusDone = true
+            delay(80)
+            runCatching { firstLibFocus.requestFocus() }
+        }
+    }
     LaunchedEffect(reload, hub) {
         error = null
         val results = coroutineScope {
@@ -771,6 +782,10 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
                             imageUrl = hub.apiFor(lib).libraryImageUrl(lib),
                             isTv = isTv,
                             fillWidth = true,
+                            requester = if (lib == groups!!
+                                    .firstOrNull { it.second.isNotEmpty() }
+                                    ?.second?.firstOrNull())
+                                firstLibFocus else null,
                         ) { onLibrary(lib) }
                     }
                 }
@@ -892,6 +907,18 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
             }
         }
     }
+    // TV 首次进文件夹：焦点落在第一个视频上，不跳回左侧导航「首页」
+    // （真机反馈）；有恢复目标时以恢复为准，切换筛选后不抢焦点
+    val firstItemFocus = remember { FocusRequester() }
+    var initialFocusDone by remember { mutableStateOf(false) }
+    LaunchedEffect(items, isTv) {
+        if (isTv && !initialFocusDone && items.isNotEmpty() &&
+            restoreItemId == null) {
+            initialFocusDone = true
+            delay(80)
+            runCatching { firstItemFocus.requestFocus() }
+        }
+    }
     // 用户主动切换排序/筛选/年份后不再做焦点恢复
     fun userChangedQuery() { restoreDone = true }
 
@@ -956,7 +983,12 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                 modifier = Modifier.weight(1f)) {
                 items(items, key = { it.id }) { item ->
                     PosterCard(item, api.imageUrl(item), isTv, fillWidth = true,
-                        requester = if (item.id == targetId) restoreFocus else null,
+                        requester = when {
+                            item.id == targetId -> restoreFocus
+                            item == items.firstOrNull() &&
+                                restoreItemId == null -> firstItemFocus
+                            else -> null
+                        },
                     ) { onItem(item) }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -1028,7 +1060,9 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
             val source = current.mediaSources.getOrNull(selectedSource)
             val isDv = DolbyVision.isDolbyVision(source)
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                Box(Modifier.fillMaxWidth().aspectRatio(if (isTv) 21f / 9f else 16f / 9f)
+                Box(Modifier.fillMaxWidth()
+                        .then(if (isTv) Modifier.height(300.dp)
+                            else Modifier.aspectRatio(16f / 9f))
                     .background(Surface2)) {
                     api.imageUrl(current, "Backdrop", if (isTv) 1280 else 960)?.let {
                         SafeAsyncImage(it, current.name, Modifier.matchParentSize())
@@ -1054,9 +1088,18 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                     }
                     Spacer(Modifier.height(20.dp))
                     // 有续播进度时双入口：继续播放 + 从头播放
+                    val playFocus = remember { FocusRequester() }
+                    LaunchedEffect(isTv) {
+                        if (isTv) {
+                            delay(80)
+                            runCatching { playFocus.requestFocus() }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         Button(onClick = { onPlay(current, source) },
-                            modifier = Modifier.weight(1f).height(52.dp)) {
+                            modifier = Modifier.weight(1f).height(52.dp)
+                                .focusRequester(playFocus)
+                                .tvFocusHighlight()) {
                             Text(
                                 if (DetailLogic.hasResume(current))
                                     "▶ 继续播放 ${Ticks.formatDuration(current.playbackPositionTicks)}"
@@ -1454,7 +1497,9 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                     (it.seasonId == null && "s${it.parentIndexNumber}" == selectedSeasonId)
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                Box(Modifier.fillMaxWidth().aspectRatio(if (isTv) 21f / 9f else 16f / 9f)
+                Box(Modifier.fillMaxWidth()
+                        .then(if (isTv) Modifier.height(300.dp)
+                            else Modifier.aspectRatio(16f / 9f))
                     .background(Surface2)) {
                     api.imageUrl(seriesState, "Backdrop", if (isTv) 1280 else 960)?.let {
                         SafeAsyncImage(it, seriesState.name, Modifier.matchParentSize())
@@ -1482,9 +1527,18 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                     if (continueEp != null) {
                         Spacer(Modifier.height(18.dp))
                         // 继续观看集有进度时双入口：继续观看 + 从头播放该集
+                        val playFocus = remember { FocusRequester() }
+                        LaunchedEffect(isTv) {
+                            if (isTv) {
+                                delay(80)
+                                runCatching { playFocus.requestFocus() }
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             Button(onClick = { playEpisode(continueEp, cast = false) },
-                                modifier = Modifier.weight(1f).height(52.dp)) {
+                                modifier = Modifier.weight(1f).height(52.dp)
+                                    .focusRequester(playFocus)
+                                    .tvFocusHighlight()) {
                                 val label = episodeLabel(continueEp)
                                 Text(
                                     if (DetailLogic.hasResume(continueEp))
