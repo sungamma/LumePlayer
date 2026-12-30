@@ -72,6 +72,7 @@ import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.PlayerSettings
+import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.SearchHistoryStore
 import app.lumeplayer.data.SearchLogic
 import app.lumeplayer.data.SeriesLogic
@@ -1754,6 +1755,9 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
     val playerSettings = remember { PlayerSettings(context) }
     var autoPlayNext by remember { mutableStateOf(playerSettings.autoPlayNext) }
     var gesturesEnabled by remember { mutableStateOf(playerSettings.gesturesEnabled) }
+    var skipEnabled by remember { mutableStateOf(playerSettings.skipIntroOutro) }
+    var manualIntroSec by remember { mutableStateOf(playerSettings.manualIntroSec) }
+    var manualOutroSec by remember { mutableStateOf(playerSettings.manualOutroSec) }
     var longPressSpeed by remember {
         mutableStateOf(PlayerGestureLogic.normalizeLongPressSpeed(
             playerSettings.longPressSpeed))
@@ -1834,6 +1838,52 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
                     }) {
                         Text(PlayerGestureLogic.formatSpeed(longPressSpeed))
                     }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        StaticCard {
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("跳过片头片尾", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("片头/片尾时段显示跳过按钮，优先用服务器标记和章节识别；没有标记时用下面的手动秒数（仅电视剧），也可在播放控制栏「记片头/记片尾」按季保存。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Switch(checked = skipEnabled, onCheckedChange = {
+                        skipEnabled = it
+                        playerSettings.skipIntroOutro = it
+                    })
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("手动片头秒数", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("无标记时，开头这段时间显示「跳过片头」。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Button(onClick = {
+                        manualIntroSec = SkipLogic.nextSeconds(manualIntroSec)
+                        playerSettings.manualIntroSec = manualIntroSec
+                    }) { Text(SkipLogic.formatSeconds(manualIntroSec)) }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("手动片尾秒数", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("无标记时，结尾这段时间显示「跳过片尾」。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Button(onClick = {
+                        manualOutroSec = SkipLogic.nextSeconds(manualOutroSec)
+                        playerSettings.manualOutroSec = manualOutroSec
+                    }) { Text(SkipLogic.formatSeconds(manualOutroSec)) }
                 }
             }
         }

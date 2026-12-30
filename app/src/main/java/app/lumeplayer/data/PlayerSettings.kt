@@ -30,11 +30,49 @@ class PlayerSettings(context: Context) {
         get() = prefs.getFloat(KEY_LONG_PRESS_SPEED, 2f)
         set(value) { prefs.edit().putFloat(KEY_LONG_PRESS_SPEED, value).apply() }
 
+    /** 跳过片头片尾按钮开关（默认开）。 */
+    var skipIntroOutro: Boolean
+        get() = prefs.getBoolean(KEY_SKIP, true)
+        set(value) { prefs.edit().putBoolean(KEY_SKIP, value).apply() }
+
+    /** 无服务器标记时的全局手动片头秒数（0=关，仅剧集）。 */
+    var manualIntroSec: Int
+        get() = prefs.getInt(KEY_MANUAL_INTRO, 0)
+        set(value) { prefs.edit().putInt(KEY_MANUAL_INTRO, value).apply() }
+
+    /** 无服务器标记时的全局手动片尾秒数（0=关，仅剧集）。 */
+    var manualOutroSec: Int
+        get() = prefs.getInt(KEY_MANUAL_OUTRO, 0)
+        set(value) { prefs.edit().putInt(KEY_MANUAL_OUTRO, value).apply() }
+
+    /** 按季手动秒数：播放页「记片头/记片尾」按当前进度保存，同季各集共用。 */
+    fun seasonIntroSec(seriesId: String?, season: Int?): Int =
+        prefs.getInt(seasonKey("intro", seriesId, season), 0)
+
+    fun seasonOutroSec(seriesId: String?, season: Int?): Int =
+        prefs.getInt(seasonKey("outro", seriesId, season), 0)
+
+    fun setSeasonIntroSec(seriesId: String?, season: Int?, sec: Int) {
+        prefs.edit().putInt(seasonKey("intro", seriesId, season),
+            sec.coerceIn(0, 3600)).apply()
+    }
+
+    fun setSeasonOutroSec(seriesId: String?, season: Int?, sec: Int) {
+        prefs.edit().putInt(seasonKey("outro", seriesId, season),
+            sec.coerceIn(0, 3600)).apply()
+    }
+
+    private fun seasonKey(kind: String, seriesId: String?, season: Int?): String =
+        "skip_${kind}_${seriesId.orEmpty()}_${season ?: -1}"
+
     private companion object {
         const val PREFS = "player_settings"
         const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
         const val KEY_GESTURES = "gestures_enabled"
         const val KEY_SPEED = "playback_speed"
         const val KEY_LONG_PRESS_SPEED = "long_press_speed"
+        const val KEY_SKIP = "skip_intro_outro"
+        const val KEY_MANUAL_INTRO = "manual_intro_sec"
+        const val KEY_MANUAL_OUTRO = "manual_outro_sec"
     }
 }
