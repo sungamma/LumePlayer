@@ -5,6 +5,7 @@ import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.MediaStream
 import app.lumeplayer.data.Ticks
+import app.lumeplayer.data.UpdateManager
 import app.lumeplayer.player.EngineKind
 import app.lumeplayer.player.EngineSelector
 import org.junit.Assert.assertEquals
@@ -89,5 +90,30 @@ class NativeLogicTest {
         assertEquals(3_723_000L, Ticks.ticksToMs(Ticks.msToTicks(3_723_000L)))
         assertEquals("1:02:03", Ticks.formatMs(3_723_000L))
         assertEquals("2:05", Ticks.formatMs(125_000L))
+    }
+
+    @Test fun versionComparison() {
+        assertTrue(UpdateManager.compareVersions("0.1.2", "0.1.1") > 0)
+        assertTrue(UpdateManager.compareVersions("v0.2.0", "0.1.9") > 0)
+        assertTrue(UpdateManager.compareVersions("1.0.0", "0.9.9") > 0)
+        assertTrue(UpdateManager.compareVersions("0.1.1", "0.1.2") < 0)
+        assertEquals(0, UpdateManager.compareVersions("0.1.1", "v0.1.1"))
+        assertEquals(0, UpdateManager.compareVersions("0.2", "0.2.0"))
+        assertTrue(UpdateManager.compareVersions("0.10.0", "0.9.0") > 0)
+    }
+
+    @Test fun apkAssetSelection() {
+        val assets = listOf(
+            "LumePlayer-v0.1.2-arm64-v8a.apk",
+            "LumePlayer-v0.1.2-armeabi-v7a.apk",
+            "LumePlayer-v0.1.2-universal.apk",
+        )
+        assertEquals("LumePlayer-v0.1.2-arm64-v8a.apk",
+            UpdateManager.pickApkAsset(assets, listOf("arm64-v8a", "armeabi-v7a")))
+        assertEquals("LumePlayer-v0.1.2-armeabi-v7a.apk",
+            UpdateManager.pickApkAsset(assets, listOf("armeabi-v7a")))
+        assertEquals("LumePlayer-v0.1.2-universal.apk",
+            UpdateManager.pickApkAsset(assets, listOf("x86_64")))
+        assertEquals(null, UpdateManager.pickApkAsset(emptyList(), listOf("arm64-v8a")))
     }
 }
