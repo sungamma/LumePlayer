@@ -15,6 +15,9 @@ data class TrackOption(
     val language: String? = null,
     /** 是否为当前正在用的轨道（对话框标 ✓ 用），两引擎都如实填充。 */
     val selected: Boolean = false,
+    /** 音轨编码/声道（整剧音轨记忆跨集匹配用；字幕轨可为空）。 */
+    val codec: String? = null,
+    val channels: Int? = null,
 )
 
 /** 外挂字幕来源：服务器下载地址或本地文件路径，format 如 srt/ass/vtt。 */

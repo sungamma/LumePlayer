@@ -205,7 +205,11 @@ class MpvEngine(private val context: Context) : PlayerEngine {
                 }
                 out += TrackOption(id.toString(), label,
                     t.optString("lang").ifBlank { null },
-                    selected = t.optBoolean("selected", false))
+                    selected = t.optBoolean("selected", false),
+                    codec = t.optString("codec").ifBlank { null },
+                    channels = t.optInt("demux-channel-count")
+                        .takeIf { it > 0 }
+                        ?: t.optInt("audio-channels").takeIf { it > 0 })
             }
         }
         return out
