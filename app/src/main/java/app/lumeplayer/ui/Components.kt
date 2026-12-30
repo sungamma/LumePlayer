@@ -14,6 +14,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +77,30 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
 fun SectionTitle(text: String) {
     Text(text, color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 8.dp))
+}
+
+/**
+ * 对话框选择条目（音轨/字幕/版本）：TV 遥控器可聚焦，焦点放大描边；
+ * selected 是当前选中态（✓ + 高亮底），与焦点态分开显示、互不冒充。
+ * requester 只挂在要初始聚焦的那一条上（一般是当前选中项）。
+ */
+@Composable
+fun DialogChoiceRow(label: String, selected: Boolean,
+                    requester: FocusRequester? = null, onClick: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth()
+            .background(
+                if (selected) Accent.copy(alpha = 0.15f) else Color.Transparent,
+                RoundedCornerShape(8.dp))
+            .then(if (requester != null) Modifier.focusRequester(requester)
+                  else Modifier)
+            .focusableClickable(onClick)
+            .padding(horizontal = 8.dp, vertical = 12.dp)
+    ) {
+        Text(label, fontSize = 16.sp,
+            color = if (selected) Accent else TextMain,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+    }
 }
 
 @Composable

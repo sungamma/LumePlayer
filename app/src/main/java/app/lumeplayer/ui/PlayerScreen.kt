@@ -7,7 +7,6 @@ import android.view.SurfaceView
 import android.view.WindowManager
 import android.app.Activity
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -78,7 +78,10 @@ import kotlinx.coroutines.launch
 
 /**
  * 统一播放界面：按杜比判定选引擎（mpv / DV），App 内播放不跳转。
- * 手机触摸点按显隐控制层；TV 遥控器左右快进退、确定暂停/播放、上下调出控制层。
+ * 手机触摸点按显隐控制层；TV 遥控器分工（见 PlayerRemoteLogic）：
+ * 控制栏隐藏时左右快进退、上下/确认呼出控制栏；显示时方向键在
+ * 返回/播放/音轨/字幕/倍速等按钮间移动焦点，确认键触发，
+ * 无操作自动隐藏并把焦点交还根节点（恢复左右快进退）。
  */
 @Composable
 fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolean,
@@ -103,6 +106,21 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     // DV 内核字幕叠加层（mpv 自渲染，不建此层）；引擎回调 cue 后直接喂给它
     var subtitleView by remember { mutableStateOf<SubtitleView?>(null) }
     val rootFocus = remember { FocusRequester() }
+    // TV 焦点：控制栏呼出时焦点进按钮区（默认播放/暂停按钮），
+    // 隐藏时交还根节点；音轨/字幕对话框关闭后焦点回原按钮
+    val playButtonFocus = remember { FocusRequester() }
+    val audioButtonFocus = remember { FocusRequester() }
+    val subtitleButtonFocus = remember { FocusRequester() }
+    val retryButtonFocus = remember { FocusRequester() }
+    var focusButtonsOnShow by remember { mutableStateOf(isTv) }
+    var controlsInteraction by remember { mutableStateOf(0) }
+    var lastTrackDialogKind by remember { mutableStateOf<String?>(null) }
+
+    fun showControls(focusButtons: Boolean) {
+        controlsVisible = true
+        controlsInteraction++
+        if (focusButtons) focusButtonsOnShow = true
+    }
 
     DisposableEffect(Unit) {
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -153,7 +171,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         }
     }
     LaunchedEffect(retryCount) {
-        runCatching { rootFocus.requestFocus() }
+        // 控制栏显示时焦点在按钮区，不抢回根节点
+        if (!controlsVisible) runCatching { rootFocus.requestFocus() }
         // 对照原版：先 PlaybackInfo 协商拿服务器 PlaySessionId，再直连+上报
         val negotiation = if (retryCount == 0)
             api.negotiatePlayback(item.id, source?.id) else null
@@ -185,10 +204,43 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             delay(500)
         }
     }
-    LaunchedEffect(controlsVisible, playing) {
-        if (controlsVisible && playing) {
+    // 无操作 5 秒自动隐藏控制栏；按键/点击都会重置倒计时，
+    // 对话框打开期间不隐藏（选完轨道回来控制栏还在）
+    LaunchedEffect(controlsVisible, playing, controlsInteraction, trackDialog) {
+        if (PlayerRemoteLogic.shouldAutoHide(
+                controlsVisible, playing, trackDialog != null)) {
             delay(5000)
             controlsVisible = false
+        }
+    }
+    // 焦点进出按钮区：遥控器呼出控制栏时聚焦播放/暂停按钮，
+    // 控制栏隐藏后焦点交还根节点（左右键恢复快进退）
+    LaunchedEffect(controlsVisible, focusButtonsOnShow, error) {
+        when {
+            controlsVisible && focusButtonsOnShow -> {
+                runCatching { playButtonFocus.requestFocus() }
+                focusButtonsOnShow = false
+            }
+            !controlsVisible && error == null ->
+                runCatching { rootFocus.requestFocus() }
+        }
+    }
+    // 音轨/字幕对话框关闭后，焦点回到打开它的按钮
+    LaunchedEffect(trackDialog) {
+        if (trackDialog == null && lastTrackDialogKind != null) {
+            controlsInteraction++
+            delay(50)
+            runCatching {
+                if (lastTrackDialogKind == "audio") audioButtonFocus.requestFocus()
+                else subtitleButtonFocus.requestFocus()
+            }
+        }
+    }
+    // 播放失败时 TV 焦点落到「重试」，遥控器可直接确认
+    LaunchedEffect(error) {
+        if (error != null && isTv) {
+            delay(50)
+            runCatching { retryButtonFocus.requestFocus() }
         }
     }
     LaunchedEffect(controlsVisible, subtitleView) {
@@ -200,22 +252,52 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             .focusRequester(rootFocus).focusable()
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (event.key) {
-                    Key.DirectionLeft -> { engine.seekTo(positionMs - 10_000); controlsVisible = true; true }
-                    Key.DirectionRight -> { engine.seekTo(positionMs + 10_000); controlsVisible = true; true }
-                    Key.DirectionUp, Key.DirectionDown -> { controlsVisible = true; true }
-                    Key.DirectionCenter, Key.Enter, Key.Spacebar -> {
+                val remoteKey = when (event.key) {
+                    Key.DirectionLeft -> RemoteKey.Left
+                    Key.DirectionRight -> RemoteKey.Right
+                    Key.DirectionUp -> RemoteKey.Up
+                    Key.DirectionDown -> RemoteKey.Down
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter,
+                    Key.Spacebar -> RemoteKey.Center
+                    Key.MediaPlayPause -> RemoteKey.PlayPause
+                    else -> RemoteKey.Other
+                }
+                // 分工判定在 PlayerRemoteLogic：控制栏显示时方向键/确认键
+                // 放行给按钮区做焦点移动与触发，根节点不再拦截
+                when (PlayerRemoteLogic.decide(
+                    controlsVisible, trackDialog != null, remoteKey)) {
+                    PlayerKeyAction.SeekBack -> {
+                        engine.seekTo(positionMs - 10_000)
+                        showControls(focusButtons = true); true
+                    }
+                    PlayerKeyAction.SeekForward -> {
+                        engine.seekTo(positionMs + 10_000)
+                        showControls(focusButtons = true); true
+                    }
+                    PlayerKeyAction.ShowControls -> {
+                        showControls(focusButtons = true); true
+                    }
+                    PlayerKeyAction.TogglePlayAndShow -> {
                         if (playing) engine.pause() else engine.play()
-                        controlsVisible = true; true
+                        showControls(focusButtons = true); true
                     }
-                    Key.MediaPlayPause -> {
-                        if (playing) engine.pause() else engine.play(); true
+                    PlayerKeyAction.TogglePlay -> {
+                        if (playing) engine.pause() else engine.play()
+                        controlsInteraction++; true
                     }
-                    else -> false
+                    PlayerKeyAction.PassToControls -> {
+                        // 放行前先重置自动隐藏倒计时
+                        controlsInteraction++; false
+                    }
+                    PlayerKeyAction.Ignore -> false
                 }
             }
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { controlsVisible = !controlsVisible })
+                // 手机触摸不变：点按显隐控制栏（不抢按钮焦点）
+                detectTapGestures(onTap = {
+                    if (controlsVisible) controlsVisible = false
+                    else showControls(focusButtons = false)
+                })
             }
     ) {
         // 视频容器占满全屏并居中：按视频宽高比等比 fit，只保留必要的
@@ -278,8 +360,9 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     color = Color.Gray, fontSize = 12.sp)
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = { retryCount++ }) { Text("重试") }
-                    Button(onClick = onBack) { Text("返回") }
+                    PlayerControlButton("重试", requester = retryButtonFocus,
+                        primary = true) { retryCount++ }
+                    PlayerControlButton("返回") { onBack() }
                 }
             }
         }
@@ -289,7 +372,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     .background(Color.Black.copy(alpha = 0.65f)).padding(16.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onBack) { Text("‹ 返回", color = Color.White) }
+                    PlayerControlButton("‹ 返回") { onBack() }
+                    Spacer(Modifier.width(10.dp))
                     Text(item.displayTitle, color = Color.White, fontSize = 17.sp,
                         fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Text(if (engineKind == EngineKind.DV) "DV 内核" else "mpv 内核",
@@ -308,17 +392,29 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Button(onClick = { if (playing) engine.pause() else engine.play() }) {
-                        Text(if (playing) "⏸ 暂停" else "▶ 播放")
+                    PlayerControlButton(
+                        if (playing) "⏸ 暂停" else "▶ 播放",
+                        requester = playButtonFocus, primary = true) {
+                        if (playing) engine.pause() else engine.play()
+                        controlsInteraction++
                     }
-                    Button(onClick = { engine.seekTo(positionMs - 10_000) }) { Text("-10s") }
-                    Button(onClick = { engine.seekTo(positionMs + 10_000) }) { Text("+10s") }
-                    Button(onClick = { trackDialog = "audio" }) { Text("音轨") }
-                    Button(onClick = { trackDialog = "subtitle" }) { Text("字幕") }
-                    Button(onClick = {
+                    PlayerControlButton("-10s") {
+                        engine.seekTo(positionMs - 10_000); controlsInteraction++
+                    }
+                    PlayerControlButton("+10s") {
+                        engine.seekTo(positionMs + 10_000); controlsInteraction++
+                    }
+                    PlayerControlButton("音轨", requester = audioButtonFocus) {
+                        lastTrackDialogKind = "audio"; trackDialog = "audio"
+                    }
+                    PlayerControlButton("字幕", requester = subtitleButtonFocus) {
+                        lastTrackDialogKind = "subtitle"; trackDialog = "subtitle"
+                    }
+                    PlayerControlButton("${speed}x") {
                         speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; else -> 1f }
                         engine.setSpeed(speed)
-                    }) { Text("${speed}x") }
+                        controlsInteraction++
+                    }
                 }
             }
         }
@@ -326,50 +422,46 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
 
     trackDialog?.let { kind ->
         val tracks = if (kind == "audio") engine.audioTracks() else engine.subtitleTracks()
+        // 对话框打开时焦点先落到当前选中条目（遥控器上下移动、确认选择）；
+        // requester 只挂一条，避免同一 requester 挂多个焦点节点
+        val selectedRowFocus = remember(kind) { FocusRequester() }
+        val offSelected = kind == "subtitle" &&
+            TrackSelectionLogic.subtitleOffSelected(tracks)
+        val firstSelectedIndex = tracks.indexOfFirst { it.selected }
         AlertDialog(
             onDismissRequest = { trackDialog = null },
             title = { Text(if (kind == "audio") "选择音轨" else "选择字幕") },
             text = {
+                LaunchedEffect(kind) {
+                    runCatching { selectedRowFocus.requestFocus() }
+                }
                 LazyColumn {
                     if (kind == "subtitle") {
                         item {
                             // 一条字幕都没选中 = 当前关闭字幕，标 ✓
-                            val offSelected =
-                                TrackSelectionLogic.subtitleOffSelected(tracks)
-                            Text(TrackSelectionLogic.displayLabel("关闭字幕", offSelected),
-                                fontSize = 16.sp,
-                                color = if (offSelected) Accent else TextMain,
-                                fontWeight = if (offSelected) FontWeight.Bold
-                                    else FontWeight.Normal,
-                                modifier = Modifier.fillMaxWidth()
-                                    .background(
-                                        if (offSelected) Accent.copy(alpha = 0.15f)
-                                        else Color.Transparent,
-                                        RoundedCornerShape(8.dp))
-                                    .clickable { engine.selectSubtitleTrack(null); trackDialog = null }
-                                    .padding(horizontal = 8.dp, vertical = 12.dp))
+                            DialogChoiceRow(
+                                TrackSelectionLogic.displayLabel("关闭字幕", offSelected),
+                                selected = offSelected,
+                                requester = if (offSelected) selectedRowFocus else null,
+                            ) {
+                                engine.selectSubtitleTrack(null); trackDialog = null
+                            }
                         }
                     }
                     if (tracks.isEmpty()) {
                         item { Text("暂无可选轨道（播放开始后重试）", color = TextDim) }
                     }
-                    items(tracks) { track ->
-                        Text(TrackSelectionLogic.displayLabel(track.label, track.selected),
-                            fontSize = 16.sp,
-                            color = if (track.selected) Accent else TextMain,
-                            fontWeight = if (track.selected) FontWeight.Bold
-                                else FontWeight.Normal,
-                            modifier = Modifier.fillMaxWidth()
-                                .background(
-                                    if (track.selected) Accent.copy(alpha = 0.15f)
-                                    else Color.Transparent,
-                                    RoundedCornerShape(8.dp))
-                                .clickable {
-                                    if (kind == "audio") engine.selectAudioTrack(track.id)
-                                    else engine.selectSubtitleTrack(track.id)
-                                    trackDialog = null
-                                }
-                                .padding(horizontal = 8.dp, vertical = 12.dp))
+                    itemsIndexed(tracks) { index, track ->
+                        DialogChoiceRow(
+                            TrackSelectionLogic.displayLabel(track.label, track.selected),
+                            selected = track.selected,
+                            requester = if (!offSelected && index == firstSelectedIndex)
+                                selectedRowFocus else null,
+                        ) {
+                            if (kind == "audio") engine.selectAudioTrack(track.id)
+                            else engine.selectSubtitleTrack(track.id)
+                            trackDialog = null
+                        }
                     }
                 }
             },
@@ -377,6 +469,26 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 TextButton(onClick = { trackDialog = null }) { Text("关闭") }
             },
         )
+    }
+}
+
+/**
+ * 播放控制栏按钮：手机触摸 + TV 遥控器统一，焦点放大描边可见，
+ * 确认键触发（不用 Material Button，它在 TV 上焦点态不明显）。
+ */
+@Composable
+private fun PlayerControlButton(text: String, requester: FocusRequester? = null,
+                                primary: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .then(if (requester != null) Modifier.focusRequester(requester)
+                  else Modifier)
+            .background(if (primary) Accent else Surface2, RoundedCornerShape(12.dp))
+            .focusableClickable(onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp)
+    ) {
+        Text(text, color = Color.White, fontSize = 14.sp,
+            fontWeight = if (primary) FontWeight.Bold else FontWeight.Normal)
     }
 }
 

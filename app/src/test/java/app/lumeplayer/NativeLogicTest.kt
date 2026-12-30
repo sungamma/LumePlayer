@@ -13,6 +13,9 @@ import app.lumeplayer.player.EngineSelector
 import app.lumeplayer.player.SubtitleLogic
 import app.lumeplayer.player.TrackOption
 import app.lumeplayer.player.TrackSelectionLogic
+import app.lumeplayer.ui.PlayerKeyAction
+import app.lumeplayer.ui.PlayerRemoteLogic
+import app.lumeplayer.ui.RemoteKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -238,6 +241,71 @@ class NativeLogicTest {
         ))
         assertEquals(
             "• feat: DV 内核接字幕渲染\n• fix: 修复 mpv 内核加载失败", notes)
+    }
+
+    @Test fun remoteKeysSeekAndShowWhenControlsHidden() {
+        // 控制栏隐藏：左右快进退、上下呼出、确认暂停/播放并呼出（原有习惯）
+        assertEquals(PlayerKeyAction.SeekBack,
+            PlayerRemoteLogic.decide(false, false, RemoteKey.Left))
+        assertEquals(PlayerKeyAction.SeekForward,
+            PlayerRemoteLogic.decide(false, false, RemoteKey.Right))
+        assertEquals(PlayerKeyAction.ShowControls,
+            PlayerRemoteLogic.decide(false, false, RemoteKey.Up))
+        assertEquals(PlayerKeyAction.ShowControls,
+            PlayerRemoteLogic.decide(false, false, RemoteKey.Down))
+        assertEquals(PlayerKeyAction.TogglePlayAndShow,
+            PlayerRemoteLogic.decide(false, false, RemoteKey.Center))
+        assertEquals(PlayerKeyAction.Ignore,
+            PlayerRemoteLogic.decide(false, false, RemoteKey.Other))
+    }
+
+    @Test fun remoteKeysPassToButtonsWhenControlsVisible() {
+        // 控制栏显示：方向键/确认键交给按钮区移动焦点与触发，不再拦截做 seek
+        for (key in listOf(RemoteKey.Left, RemoteKey.Right, RemoteKey.Up,
+                           RemoteKey.Down, RemoteKey.Center)) {
+            assertEquals(PlayerKeyAction.PassToControls,
+                PlayerRemoteLogic.decide(true, false, key))
+        }
+        assertEquals(PlayerKeyAction.Ignore,
+            PlayerRemoteLogic.decide(true, false, RemoteKey.Other))
+    }
+
+    @Test fun remoteKeysPassToDialogAndPlayPauseAlwaysToggles() {
+        // 对话框打开时按键归对话框；媒体播放/暂停键任何状态直接切换
+        for (key in RemoteKey.values()) {
+            assertEquals(PlayerKeyAction.PassToControls,
+                PlayerRemoteLogic.decide(true, true, key))
+            assertEquals(PlayerKeyAction.PassToControls,
+                PlayerRemoteLogic.decide(false, true, key))
+        }
+        assertEquals(PlayerKeyAction.TogglePlay,
+            PlayerRemoteLogic.decide(false, false, RemoteKey.PlayPause))
+        assertEquals(PlayerKeyAction.TogglePlay,
+            PlayerRemoteLogic.decide(true, false, RemoteKey.PlayPause))
+    }
+
+    @Test fun controlsAutoHideOnlyWhilePlayingWithoutDialog() {
+        assertTrue(PlayerRemoteLogic.shouldAutoHide(true, true, false))
+        assertFalse(PlayerRemoteLogic.shouldAutoHide(false, true, false))
+        assertFalse(PlayerRemoteLogic.shouldAutoHide(true, false, false))
+        assertFalse(PlayerRemoteLogic.shouldAutoHide(true, true, true))
+    }
+
+    @Test fun focusRestoreTargetMustStillBeInList() {
+        assertEquals("b", PlayerRemoteLogic.restoreTargetId("b", listOf("a", "b")))
+        assertEquals(null, PlayerRemoteLogic.restoreTargetId("gone", listOf("a", "b")))
+        assertEquals(null, PlayerRemoteLogic.restoreTargetId(null, listOf("a")))
+        assertEquals(null, PlayerRemoteLogic.restoreTargetId("a", emptyList()))
+    }
+
+    @Test fun focusRestoreKeyBelongsToOneSectionOnly() {
+        assertEquals("item1",
+            PlayerRemoteLogic.restoreIdForSection("resume:item1", "resume"))
+        // 同一条目在「最新添加」板块不重复恢复，避免 requester 挂两处
+        assertEquals(null,
+            PlayerRemoteLogic.restoreIdForSection("resume:item1", "latest"))
+        assertEquals(null, PlayerRemoteLogic.restoreIdForSection(null, "resume"))
+        assertEquals(null, PlayerRemoteLogic.restoreIdForSection("resume:", "resume"))
     }
 
     @Test fun seasonEpisodeFieldsParse() {

@@ -6,7 +6,6 @@ import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -22,6 +21,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 // 深色视觉层级，不用毛玻璃：纯色 + 圆角卡片 + 焦点高亮
@@ -55,7 +55,9 @@ fun rememberIsTv(): Boolean {
 
 /**
  * 手机触摸 + TV 遥控器统一的可聚焦点击：获得焦点时放大并描边，
- * 保证每个交互控件在 TV 上都有可见焦点。
+ * 保证每个交互控件在 TV 上都有可见焦点，确认键能触发。
+ * 只靠 clickable 自带的可聚焦性：再叠一层 focusable() 会形成两个
+ * 焦点节点，焦点落在外层时确认键到不了 clickable、高亮也对不上。
  */
 @Composable
 fun Modifier.focusableClickable(onClick: () -> Unit): Modifier {
@@ -64,15 +66,25 @@ fun Modifier.focusableClickable(onClick: () -> Unit): Modifier {
         .scale(if (focused) 1.06f else 1f)
         .clip(RoundedCornerShape(12.dp))
         .then(if (focused) Modifier.border(2.dp, Accent, RoundedCornerShape(12.dp)) else Modifier)
-        .onFocusChanged { focused = it.isFocused }
-        .focusable()
-        .clickable { onClick() }
+        .onFocusChanged { focused = it.isFocused || it.hasFocus }
+        .clickable(role = Role.Button) { onClick() }
 }
 
 @Composable
 fun FocusableCard(modifier: Modifier = Modifier, onClick: () -> Unit,
                   content: @Composable () -> Unit) {
     Box(modifier.background(Surface1, RoundedCornerShape(12.dp)).focusableClickable(onClick)) {
+        content()
+    }
+}
+
+/**
+ * 纯展示卡片（无点击动作）：不可聚焦，TV 遥控器焦点不会落在
+ * 按了没反应的卡片上；卡片内的按钮仍各自可聚焦。
+ */
+@Composable
+fun StaticCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Box(modifier.background(Surface1, RoundedCornerShape(12.dp))) {
         content()
     }
 }
