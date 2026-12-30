@@ -84,6 +84,14 @@ app/src/main/java/com/brouken/player/dovi/
 - **版本号进位**：小版本到 9 进位，如 0.1.9 的下一版是 0.2.0，0.2.9 的下一版是 0.3.0，不出现 0.1.10 式编号（已发布的 0.1.10 保留不改）。`versionCode` 随版本单调递增（0.2.0 为 200），保证能覆盖升级。
 - **每版 Release 必须带中文更新日志**：发布前把本版中文日志写入仓库 `docs/release-notes/v<版本号>.md`（如 `docs/release-notes/v0.2.0.md`）随提交推送，Release 页面正文使用同一份中文日志，不留空、不只写英文。
 
+## 致谢
+
+感谢 [Jellume](https://github.com/eater-altria/Jellume) 项目带来的启发。
+LumePlayer 在电视剧季/集组织、搜索、字幕、跳过片头片尾等功能与
+交互思路上借鉴了 Jellume 的做法，在此表示感谢。
+本项目未包含 Jellume 的代码，为独立的原生实现（Kotlin/Compose），
+仅借鉴功能与交互思路。
+
 ## 开源协议
 
 本项目以 **GPL-3.0** 开源，见 [LICENSE](LICENSE)。
