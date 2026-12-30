@@ -1337,6 +1337,47 @@ class NativeLogicTest {
         assertEquals(b.key, keptKey)
     }
 
+    @Test fun aggregateSubsetSelection() {
+        val a = account("http://a:8096", "u1", "wei")
+        val b = account("http://b:8096", "u2", "家人")
+        val c = account("http://c:8096", "u3", "朋友")
+        var accounts = listOf(a, b, c)
+        // 默认全部参与聚合
+        assertEquals(3, ServerAccountsLogic.aggregateAccounts(accounts).size)
+        // 只聚合其中两个：取消 c
+        accounts = ServerAccountsLogic.setIncludeInAggregate(
+            accounts, c.key, false)
+        assertEquals(listOf(a.key, b.key),
+            ServerAccountsLogic.aggregateAccounts(accounts).map { it.key })
+        // 重新勾选恢复
+        accounts = ServerAccountsLogic.setIncludeInAggregate(
+            accounts, c.key, true)
+        assertEquals(3, ServerAccountsLogic.aggregateAccounts(accounts).size)
+        // 至少保留一个：只剩 a 时取消 a 不生效
+        accounts = ServerAccountsLogic.setIncludeInAggregate(
+            accounts, b.key, false)
+        accounts = ServerAccountsLogic.setIncludeInAggregate(
+            accounts, c.key, false)
+        accounts = ServerAccountsLogic.setIncludeInAggregate(
+            accounts, a.key, false)
+        assertEquals(listOf(a.key),
+            ServerAccountsLogic.aggregateAccounts(accounts).map { it.key })
+        // 勾选状态编解码保留；旧版 JSON 无字段默认参与
+        val decoded = ServerAccountsLogic.decode(
+            ServerAccountsLogic.encode(accounts))
+        assertEquals(listOf(true, false, false),
+            decoded.map { it.includeInAggregate })
+        val legacy = ServerAccountsLogic.decode(
+            """[{"serverUrl":"http://a:8096","userId":"u1",""" +
+            """"userName":"wei","accessToken":"tok"}]""")
+        assertEquals(1, legacy.size)
+        assertTrue(legacy[0].includeInAggregate)
+        // 重复登录更新不丢勾选状态
+        val relogin = ServerAccountsLogic.upsert(accounts,
+            b.session.copy(accessToken = "tok-new"))
+        assertFalse(relogin.first { it.key == b.key }.includeInAggregate)
+    }
+
     @Test fun aggregateMergeInterleavesAndKeepsSameIdAcrossServers() {
         fun item(id: String, server: String) =
             MediaItem(id, "片$id-$server", "Movie", serverKey = server)
