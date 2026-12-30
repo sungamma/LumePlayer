@@ -2,6 +2,7 @@ package app.lumeplayer.player
 
 import android.content.Context
 import android.view.SurfaceView
+import androidx.media3.common.text.Cue
 import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.MediaSource
 
@@ -29,6 +30,12 @@ interface PlayerEngine {
     var onError: ((String) -> Unit)?
     /** 视频尺寸变化（宽, 高, 像素宽高比, 旋转角度），界面据此保持比例。 */
     var onVideoSize: ((Int, Int, Float, Int) -> Unit)?
+    /**
+     * 当前字幕 cue（文本字幕与 PGS 位图字幕都在内），界面用 SubtitleView 叠加渲染。
+     * 只有 DV 内核回调（Media3 不自渲染字幕，必须由界面画）；mpv 自渲染，永不回调。
+     * 空列表表示当前无字幕显示（关字幕/换片/释放时也会回调空列表清屏）。
+     */
+    var onSubtitleCues: ((List<Cue>) -> Unit)?
 
     fun attach(surfaceView: SurfaceView)
     fun load(request: PlayRequest)
@@ -44,6 +51,31 @@ interface PlayerEngine {
     fun selectAudioTrack(id: String)
     fun selectSubtitleTrack(id: String?) // null = 关闭字幕
     fun release()
+}
+
+/**
+ * 默认字幕选择（纯逻辑，可单测）：与 mpv 的 sid=auto 思路一致，
+ * 优先中文轨道，其次容器标记为默认（default flag）的轨道，
+ * 都没有就不强选（避免默认蹦出英文等非预期字幕），用户可在字幕菜单手动选。
+ */
+object SubtitleLogic {
+    data class Candidate(val language: String?, val isDefault: Boolean)
+
+    private val chineseLanguages = setOf(
+        "zh", "chi", "zho", "cmn", "yue", "chs", "cht",
+    )
+
+    fun isChinese(language: String?): Boolean {
+        val lang = language?.trim()?.lowercase() ?: return false
+        return lang in chineseLanguages || lang.startsWith("zh-") || lang.startsWith("zh_")
+    }
+
+    /** 返回应默认选中的下标；无合适轨道返回 -1。 */
+    fun pickDefaultIndex(candidates: List<Candidate>): Int {
+        val chinese = candidates.indexOfFirst { isChinese(it.language) }
+        if (chinese >= 0) return chinese
+        return candidates.indexOfFirst { it.isDefault }
+    }
 }
 
 object EngineSelector {

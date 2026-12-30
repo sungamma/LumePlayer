@@ -59,6 +59,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.SubtitleView
 import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
@@ -97,6 +99,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     var trackDialog by remember { mutableStateOf<String?>(null) } // "audio" / "subtitle"
     var videoAspect by remember { mutableStateOf(0f) }
     var retryCount by remember { mutableStateOf(0) }
+    // DV 内核字幕叠加层（mpv 自渲染，不建此层）；引擎回调 cue 后直接喂给它
+    var subtitleView by remember { mutableStateOf<SubtitleView?>(null) }
     val rootFocus = remember { FocusRequester() }
 
     DisposableEffect(Unit) {
@@ -136,6 +140,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         engine.onError = { msg ->
             main.post { PlaybackLog.log("error shown: $msg"); error = msg; buffering = false }
         }
+        engine.onSubtitleCues = { cues -> main.post { subtitleView?.setCues(cues) } }
         onDispose {
             PlaybackLog.log("player dispose")
             if (!isTv && prevOrientation != null)
@@ -185,6 +190,9 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             controlsVisible = false
         }
     }
+    LaunchedEffect(controlsVisible, subtitleView) {
+        subtitleView?.setBottomPaddingFraction(if (controlsVisible) 0.20f else 0.05f)
+    }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black)
@@ -228,6 +236,33 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     SurfaceView(ctx).also { engine.attach(it) }
                 },
                 modifier = videoModifier,
+            )
+        }
+        if (engineKind == EngineKind.DV) {
+            // DV 字幕叠加层：SubtitleView 同时画文本字幕与 PGS 位图字幕
+            // （杜比原盘常见 PGS，纯文本叠加会漏）。白字黑描边 + 半透明底，
+            // 字号按画面高度比例（手机/TV 都适配），底部居中。
+            AndroidView(
+                factory = { ctx ->
+                    SubtitleView(ctx).apply {
+                        isClickable = false
+                        isFocusable = false
+                        setStyle(CaptionStyleCompat(
+                            android.graphics.Color.WHITE,
+                            android.graphics.Color.argb(102, 0, 0, 0),
+                            android.graphics.Color.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                            android.graphics.Color.BLACK,
+                            null,
+                        ))
+                        setApplyEmbeddedStyles(true)
+                        setApplyEmbeddedFontSizes(false)
+                        setFractionalTextSize(if (isTv) 0.055f else 0.06f)
+                        setBottomPaddingFraction(0.20f)
+                        subtitleView = this
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
             )
         }
         if (buffering && error == null) {

@@ -10,6 +10,7 @@ import app.lumeplayer.data.Ticks
 import app.lumeplayer.data.UpdateManager
 import app.lumeplayer.player.EngineKind
 import app.lumeplayer.player.EngineSelector
+import app.lumeplayer.player.SubtitleLogic
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -149,6 +150,37 @@ class NativeLogicTest {
         val eps = listOf(episode(1, 2, played = true), episode(1, 1, played = true))
         assertEquals("s1e1", SeriesLogic.pickContinueEpisode(eps)?.id)
         assertEquals(null, SeriesLogic.pickContinueEpisode(emptyList()))
+    }
+
+    @Test fun defaultSubtitlePrefersChinese() {
+        val c = listOf(
+            SubtitleLogic.Candidate("eng", isDefault = true),
+            SubtitleLogic.Candidate("chi", isDefault = false),
+        )
+        assertEquals(1, SubtitleLogic.pickDefaultIndex(c))
+        assertEquals(0, SubtitleLogic.pickDefaultIndex(
+            listOf(SubtitleLogic.Candidate("zh-Hans", false),
+                   SubtitleLogic.Candidate("eng", true))))
+        assertTrue(SubtitleLogic.isChinese("ZHO"))
+        assertTrue(SubtitleLogic.isChinese("zh_TW"))
+        assertFalse(SubtitleLogic.isChinese("eng"))
+        assertFalse(SubtitleLogic.isChinese(null))
+    }
+
+    @Test fun defaultSubtitleFallsBackToDefaultFlag() {
+        val c = listOf(
+            SubtitleLogic.Candidate("eng", isDefault = false),
+            SubtitleLogic.Candidate("jpn", isDefault = true),
+        )
+        assertEquals(1, SubtitleLogic.pickDefaultIndex(c))
+    }
+
+    @Test fun defaultSubtitleNoneWhenNoChineseOrDefault() {
+        // 与 mpv auto 一致：不强选英文等非预期字幕，用户手动选
+        assertEquals(-1, SubtitleLogic.pickDefaultIndex(
+            listOf(SubtitleLogic.Candidate("eng", false),
+                   SubtitleLogic.Candidate(null, false))))
+        assertEquals(-1, SubtitleLogic.pickDefaultIndex(emptyList()))
     }
 
     @Test fun seasonEpisodeFieldsParse() {

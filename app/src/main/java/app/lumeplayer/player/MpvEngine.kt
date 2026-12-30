@@ -3,6 +3,7 @@ package app.lumeplayer.player
 import android.content.Context
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.media3.common.text.Cue
 import dev.jdtech.mpv.MPVLib
 import org.json.JSONArray
 
@@ -18,6 +19,7 @@ class MpvEngine(private val context: Context) : PlayerEngine {
     override var onEnded: (() -> Unit)? = null
     override var onError: ((String) -> Unit)? = null
     override var onVideoSize: ((Int, Int, Float, Int) -> Unit)? = null // mpv 自行保持比例
+    override var onSubtitleCues: ((List<Cue>) -> Unit)? = null // mpv 自渲染字幕，永不回调
 
     private var mpv: MPVLib? = null
     private var surfaceView: SurfaceView? = null

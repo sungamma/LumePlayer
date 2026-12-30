@@ -8,6 +8,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -30,6 +32,11 @@ class DvEngine(private val context: Context) : PlayerEngine {
     override var onEnded: (() -> Unit)? = null
     override var onError: ((String) -> Unit)? = null
     override var onVideoSize: ((Int, Int, Float, Int) -> Unit)? = null
+    override var onSubtitleCues: ((List<Cue>) -> Unit)? = null
+
+    // 默认字幕只在每部片轨道就绪时自动选一次；用户手动选过（含关闭）后不再干预
+    private var autoSubtitleTried = false
+    private var userChoseSubtitle = false
 
     private var player: ExoPlayer? = null
     private var surfaceView: SurfaceView? = null
@@ -41,6 +48,9 @@ class DvEngine(private val context: Context) : PlayerEngine {
 
     override fun load(request: PlayRequest) {
         releasePlayer()
+        autoSubtitleTried = false
+        userChoseSubtitle = false
+        onSubtitleCues?.invoke(emptyList())
         val dataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(request.headers["User-Agent"] ?: "LumePlayer")
             .setDefaultRequestProperties(request.headers)
@@ -81,6 +91,13 @@ class DvEngine(private val context: Context) : PlayerEngine {
                     "name=${error.errorCodeName} pos=${exo.currentPosition}")
                 onError?.invoke("杜比内核播放出错（${error.errorCodeName}），" +
                     "可重试或换一部片子确认")
+            }
+            override fun onCues(cueGroup: CueGroup) {
+                // Media3 不自渲染字幕：把当前 cue（文本/PGS 位图）交给界面叠加层画
+                onSubtitleCues?.invoke(cueGroup.cues)
+            }
+            override fun onTracksChanged(tracks: Tracks) {
+                maybeAutoSelectSubtitle(tracks)
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 PlaybackLog.log("dv videoSize=${videoSize.width}x${videoSize.height} " +
@@ -125,10 +142,46 @@ class DvEngine(private val context: Context) : PlayerEngine {
 
     override fun selectAudioTrack(id: String) = selectTrack(id, C.TRACK_TYPE_AUDIO)
     override fun selectSubtitleTrack(id: String?) {
+        userChoseSubtitle = true
         val exo = player ?: return
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, id == null).build()
         if (id != null) selectTrack(id, C.TRACK_TYPE_TEXT)
+        else onSubtitleCues?.invoke(emptyList())
+    }
+
+    /**
+     * Media3 默认不一定选中字幕轨道。轨道就绪后若还没有字幕被选中，
+     * 按 SubtitleLogic 选中文/默认标记轨道（与 mpv 默认行为对齐）；
+     * 已有选中或用户手动选过则不干预。
+     */
+    private fun maybeAutoSelectSubtitle(tracks: Tracks) {
+        if (autoSubtitleTried || userChoseSubtitle) return
+        val entries = mutableListOf<Triple<Int, Int, SubtitleLogic.Candidate>>()
+        var anySelected = false
+        tracks.groups.forEachIndexed { gi, group ->
+            if (group.type != C.TRACK_TYPE_TEXT) return@forEachIndexed
+            for (ti in 0 until group.length) {
+                if (group.isTrackSelected(ti)) anySelected = true
+                val format = group.getTrackFormat(ti)
+                entries += Triple(gi, ti, SubtitleLogic.Candidate(
+                    language = format.language,
+                    isDefault = format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0,
+                ))
+            }
+        }
+        if (entries.isEmpty()) return // 轨道还没就绪，等下一次 onTracksChanged
+        autoSubtitleTried = true
+        if (anySelected) return
+        val pick = SubtitleLogic.pickDefaultIndex(entries.map { it.third })
+        if (pick < 0) return
+        val (gi, ti, _) = entries[pick]
+        PlaybackLog.log("dv auto subtitle track=$gi:$ti lang=${entries[pick].third.language}")
+        player?.let { exo ->
+            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+        }
+        selectTrack("$gi:$ti", C.TRACK_TYPE_TEXT)
     }
 
     private fun selectTrack(id: String, type: Int) {
@@ -142,5 +195,8 @@ class DvEngine(private val context: Context) : PlayerEngine {
     }
 
     private fun releasePlayer() { player?.release(); player = null }
-    override fun release() { releasePlayer(); surfaceView = null }
+    override fun release() {
+        releasePlayer(); surfaceView = null
+        onSubtitleCues?.invoke(emptyList())
+    }
 }
