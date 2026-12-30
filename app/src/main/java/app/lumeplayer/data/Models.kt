@@ -30,6 +30,8 @@ data class MediaItem(
     val chapters: List<Chapter> = emptyList(),
     /** 来源服务器账号键（P1-8 聚合）：点播/详情按此找对应登录态；空=当前服务器。 */
     val serverKey: String = "",
+    /** 离线下载本地文件路径：非空时播放走本地文件，不协商/不上报。 */
+    val localPath: String? = null,
 ) {
     val isPlayable: Boolean get() = type in setOf("Movie", "Episode", "Video", "Audio")
     val isSeries: Boolean get() = type == "Series"
