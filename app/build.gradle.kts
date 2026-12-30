@@ -51,6 +51,12 @@ android {
         // libmpv 与 NextLib 都自带 FFmpeg 共享库（同名 libav*.so），
         // 两边 FFmpeg 主版本一致（libavcodec 63 / libavutil 61 等），
         // 打包时每种只保留一份，双内核共用同一套 FFmpeg。
+        // 必须保留 libmpv 的完整版：NextLib 是精简版，其 libavutil 缺
+        // av_hwframe_get_transfer_buffer 符号，mpv 的 libavfilter 加载时
+        // UnsatisfiedLinkError -> MPVLib 类初始化失败（NoClassDefFoundError），
+        // mpv 内核直接起不来（v0.1.2 真机实测）。pickFirsts 按依赖声明顺序
+        // 取先到者，所以下面 libmpv 依赖必须声明在 nextlib 之前，勿调换。
+        // libmpv 完整版 FFmpeg 能满足 NextLib libmedia3ext 的全部符号需求。
         jniLibs.pickFirsts += setOf(
             "lib/*/libavcodec.so",
             "lib/*/libavformat.so",
@@ -93,12 +99,14 @@ dependencies {
     implementation("androidx.media3:media3-common:$media3")
     implementation("androidx.media3:media3-datasource:$media3")
     implementation("androidx.media3:media3-ui:$media3")
+    // mpv 内核：libmpv AAR（GPL-3.0-or-later，见 LICENSES.md）
+    // 必须声明在 nextlib 之前：jniLibs.pickFirsts 按声明顺序保留先到者的
+    // FFmpeg 库，要保留 libmpv 完整版（原因见上方 packaging 注释），勿调换。
+    implementation("io.github.midasvo:libmpv:1.5.1")
+
     // DV 内核 FFmpeg 音频解码（TrueHD/DTS/AC3/EAC3 等硬件不支持时软件解码，GPL-3.0，见 LICENSES.md）
     // 版本与 Media3 锁定：<media3版本>-<nextlib版本>，升级 Media3 时同步升级
     implementation("io.github.anilbeesetti:nextlib-media3ext:1.12.0-rc02-0.21.0")
-
-    // mpv 内核：libmpv AAR（GPL-3.0-or-later，见 LICENSES.md）
-    implementation("io.github.midasvo:libmpv:1.5.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303") // 单元测试用真实 org.json 实现
