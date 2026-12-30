@@ -61,8 +61,8 @@ app/src/main/java/com/brouken/player/dovi/
 
 - DV 转换仅单轨 P7（MakeMKV remux 式）、渐进式流（MKV/MP4/TS），
   不支持 HLS/DASH 与加密内容。
-- DV 内核暂未带 FFmpeg 音频解码扩展：TrueHD/DTS 等音轨在部分设备上
-  可能无声或需切换音轨（mpv 内核无此问题）。
+- DV 内核已带 FFmpeg 音频解码（NextLib）：TrueHD/DTS/AC3/EAC3 等音轨
+  硬件不支持时自动软件解码输出 PCM；不支持源码直通（bitstream）到功放。
 - mpv 的 https 默认校验 TLS：服务器为 https 自签证书时 mpv 路径可能失败
   （局域网 http 不受影响）。
 - 音轨/字幕选择为基础实现；外挂字幕文件下载与字幕样式未做。

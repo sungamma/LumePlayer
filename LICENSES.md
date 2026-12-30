@@ -10,6 +10,7 @@ Jellume（MIT，Copyright (c) 2026 eater-altria），未包含其代码、图标
 | `DoviRpu.java` | dovi_tool 的 dolby_vision crate Java 移植 | MIT，Copyright (c) quietvoid | 文件头 MIT 全文原样保留 |
 | `Hdr10PlusMetadata.java` 等 | hdr10plus_tool 移植 | MIT | 文件头声明原样保留 |
 | Media3 / ExoPlayer | AndroidX | Apache-2.0 | DV 内核播放框架 |
+| NextLib `io.github.anilbeesetti:nextlib-media3ext` | https://github.com/anilbeesetti/nextlib | **GPL-3.0**（内含 FFmpeg，LGPL-3.0-or-later 构建） | DV 内核 FFmpeg 音频解码兜底：TrueHD/DTS/AC3/EAC3 等硬件不支持时软件解码 |
 | libmpv AAR `io.github.midasvo:libmpv` | https://github.com/midasvo/libmpv-android | **GPL-3.0-or-later**（内含 mpv + 以 GPL 构建的 FFmpeg） | mpv 内核。分发 APK 时整个作品须按 GPL-3 提供对应源码并展示组件许可证；自用不分发不触发 |
 | Jetpack Compose / AndroidX | Google | Apache-2.0 | UI |
 | OkHttp / Coil | Square / Coil contributors | Apache-2.0 | 网络 / 图片 |
