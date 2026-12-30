@@ -80,6 +80,8 @@ interface PlayerEngine {
     fun setSubtitleStyle(style: SubtitleStyle)
     /** 字幕延迟（毫秒，正=晚出；mpv sub-delay，DV 界面叠加层偏移）。 */
     fun setSubtitleDelayMs(delayMs: Long)
+    /** 当前下载速度（字节/秒），未知返回 0；缓冲提示显示用。 */
+    fun downloadSpeedBps(): Long = 0
     fun release()
 }
 
