@@ -107,6 +107,8 @@ sealed interface SubtitleChoice {
     data class Internal(val language: String?) : SubtitleChoice
     data class ServerExternal(val language: String?) : SubtitleChoice
     data class LocalFile(val path: String, val name: String) : SubtitleChoice
+    /** 在线字幕（迅雷）：按整季记住语言，下一集自动搜最佳匹配下载。 */
+    data class Online(val language: String?) : SubtitleChoice
 }
 
 object SubtitleChoiceLogic {
@@ -115,6 +117,7 @@ object SubtitleChoiceLogic {
         is SubtitleChoice.Internal -> "internal|${choice.language.orEmpty()}"
         is SubtitleChoice.ServerExternal -> "external|${choice.language.orEmpty()}"
         is SubtitleChoice.LocalFile -> "local|${choice.path}|${choice.name}"
+        is SubtitleChoice.Online -> "online|${choice.language.orEmpty()}"
     }
 
     fun decode(raw: String?): SubtitleChoice? {
@@ -128,6 +131,8 @@ object SubtitleChoiceLogic {
             "local" -> parts.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
                 SubtitleChoice.LocalFile(it, parts.getOrNull(2) ?: "本地字幕")
             }
+            "online" -> SubtitleChoice.Online(
+                parts.getOrNull(1)?.ifBlank { null })
             else -> null
         }
     }

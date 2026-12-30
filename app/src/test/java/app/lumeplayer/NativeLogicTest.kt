@@ -1187,4 +1187,35 @@ class NativeLogicTest {
         assertEquals(1500L, ass[0].startMs)
         assertEquals("你好,世界\n第二行", ass[0].text)
     }
+
+    @Test fun onlineSubtitleLogic() {
+        val json = """{"code":0,"data":[
+          {"url":"https://x/a.srt","ext":"srt","name":"a.srt",
+           "simple_name":"简体[SRT]a","duration":5400000,
+           "languages":["简体"],"score":1},
+          {"url":"https://x/b.sup","ext":"sup","name":"b.sup",
+           "simple_name":"图形","duration":5400000,
+           "languages":["简体"],"score":9},
+          {"url":"https://x/c.ass","ext":"ass","name":"c.ass",
+           "simple_name":"繁体[ASS]c","duration":3600000,
+           "languages":["繁体"],"score":5}]} """
+        val parsed = app.lumeplayer.data.OnlineSubtitleLogic.parseResponse(json)
+        assertEquals(2, parsed.size)
+        val ranked = app.lumeplayer.data.OnlineSubtitleLogic
+            .rank(parsed, 5_400_000, null)
+        assertEquals("a.srt", ranked[0].name)
+        assertEquals(emptyList<app.lumeplayer.data.OnlineSubtitleResult>(),
+            app.lumeplayer.data.OnlineSubtitleLogic.parseResponse("not json"))
+        val ep = MediaItem(id = "e1", name = "第1集", type = "Episode",
+            seriesName = "爆笑虫子", parentIndexNumber = 2, indexNumber = 3)
+        assertEquals("爆笑虫子 S02E03",
+            app.lumeplayer.data.OnlineSubtitleLogic.defaultKeyword(ep))
+        val movie = MediaItem(id = "m1", name = "盗梦空间", type = "Movie",
+            productionYear = 2010)
+        assertEquals("盗梦空间 2010",
+            app.lumeplayer.data.OnlineSubtitleLogic.defaultKeyword(movie))
+        val choice = app.lumeplayer.data.SubtitleChoice.Online("简体")
+        assertEquals(choice, app.lumeplayer.data.SubtitleChoiceLogic.decode(
+            app.lumeplayer.data.SubtitleChoiceLogic.encode(choice)))
+    }
 }
