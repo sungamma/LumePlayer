@@ -78,7 +78,10 @@ import androidx.media3.ui.SubtitleView
 import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
+import app.lumeplayer.data.Chapter
+import app.lumeplayer.data.MediaSegment
 import app.lumeplayer.data.PlayerSettings
+import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.Ticks
 import app.lumeplayer.player.DlnaCast
@@ -124,6 +127,14 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     val playerSettings = remember { PlayerSettings(context) }
     val autoPlayNext = remember { playerSettings.autoPlayNext }
     val gesturesEnabled = remember { playerSettings.gesturesEnabled }
+    val skipEnabled = remember { playerSettings.skipIntroOutro }
+    val manualIntroSec = remember { playerSettings.manualIntroSec }
+    val manualOutroSec = remember { playerSettings.manualOutroSec }
+    // 跳过片头片尾：服务器片段 + 章节（条目没带章节时补拉详情）
+    var serverSegments by remember { mutableStateOf<List<MediaSegment>>(emptyList()) }
+    var itemChapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
+    var seasonIntroSec by remember { mutableStateOf(0) }
+    var seasonOutroSec by remember { mutableStateOf(0) }
     val longPressFastSpeed = remember {
         PlayerGestureLogic.normalizeLongPressSpeed(playerSettings.longPressSpeed)
     }
@@ -170,6 +181,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     val retryButtonFocus = remember { FocusRequester() }
     val episodeButtonFocus = remember { FocusRequester() }
     val nextPlayButtonFocus = remember { FocusRequester() }
+    val skipButtonFocus = remember { FocusRequester() }
     var focusButtonsOnShow by remember { mutableStateOf(isTv) }
     var controlsInteraction by remember { mutableStateOf(0) }
     var lastTrackDialogKind by remember { mutableStateOf<String?>(null) }
@@ -311,6 +323,56 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 nextCountdown = 10
                 nextPrompt = next
             }
+        }
+    }
+
+    // 跳过片头片尾数据：切集时拉服务器片段，章节缺失时补拉详情；
+    // 按季手动秒数随当前集刷新。失败不阻断播放，判定自动回退手动秒数
+    LaunchedEffect(currentItem.id) {
+        serverSegments = emptyList()
+        itemChapters = currentItem.chapters
+        seasonIntroSec = playerSettings.seasonIntroSec(
+            currentItem.seriesId, currentItem.parentIndexNumber)
+        seasonOutroSec = playerSettings.seasonOutroSec(
+            currentItem.seriesId, currentItem.parentIndexNumber)
+        if (!skipEnabled) return@LaunchedEffect
+        val targetId = currentItem.id
+        val segs = runCatching { api.mediaSegments(targetId) }
+            .getOrDefault(emptyList())
+        if (currentItem.id == targetId) serverSegments = segs
+        if (itemChapters.isEmpty()) {
+            val detail = runCatching { api.itemDetail(targetId) }.getOrNull()
+            if (detail != null && currentItem.id == targetId)
+                itemChapters = detail.chapters
+        }
+    }
+    val skipSegments = remember(serverSegments, itemChapters, durationMs,
+        currentItem.type, seasonIntroSec, seasonOutroSec) {
+        if (!skipEnabled) emptyList() else SkipLogic.resolve(
+            segments = serverSegments,
+            chapters = itemChapters,
+            durationMs = durationMs,
+            isEpisode = currentItem.type == "Episode",
+            seasonIntroSec = seasonIntroSec,
+            seasonOutroSec = seasonOutroSec,
+            globalIntroSec = manualIntroSec,
+            globalOutroSec = manualOutroSec,
+        )
+    }
+    val activeSkip = if (error == null && nextPrompt == null && !locked)
+        SkipLogic.activeAt(skipSegments, positionMs) else null
+    // TV：跳过按钮出现时焦点落上去（确认键即跳），消失后交还根节点/控制栏
+    LaunchedEffect(activeSkip?.kind, isTv) {
+        if (!isTv) return@LaunchedEffect
+        delay(50)
+        if (activeSkip != null) runCatching { skipButtonFocus.requestFocus() }
+        else if (!controlsVisible) runCatching { rootFocus.requestFocus() }
+    }
+    // 手势/记录提示自动消失
+    LaunchedEffect(gestureHint) {
+        if (gestureHint != null) {
+            delay(1600)
+            gestureHint = null
         }
     }
 
@@ -788,6 +850,25 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                             }
                         }
                     }
+                    if (currentItem.type == "Episode") {
+                        PlayerControlButton("记片头") {
+                            val sec = (positionMs / 1000).toInt()
+                            playerSettings.setSeasonIntroSec(currentItem.seriesId,
+                                currentItem.parentIndexNumber, sec)
+                            seasonIntroSec = sec
+                            gestureHint = "已记住本季片头 ${sec} 秒"
+                            controlsInteraction++
+                        }
+                        PlayerControlButton("记片尾") {
+                            val sec = ((durationMs - positionMs) / 1000)
+                                .toInt().coerceAtLeast(0)
+                            playerSettings.setSeasonOutroSec(currentItem.seriesId,
+                                currentItem.parentIndexNumber, sec)
+                            seasonOutroSec = sec
+                            gestureHint = "已记住本季片尾 ${sec} 秒"
+                            controlsInteraction++
+                        }
+                    }
                     PlayerControlButton(PlayerGestureLogic.formatSpeed(speed)) {
                         speed = PlayerGestureLogic.nextSpeed(speed)
                         playerSettings.playbackSpeed = speed
@@ -801,6 +882,22 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                             controlsVisible = false
                         }
                     }
+                }
+            }
+        }
+        activeSkip?.let { skip ->
+            Box(Modifier.align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = if (controlsVisible) 170.dp else 40.dp)) {
+                PlayerControlButton("⏭ ${skip.label}",
+                    requester = skipButtonFocus, primary = true) {
+                    val target = if (skip.kind == "outro" &&
+                        durationMs > 0 && skip.endMs >= durationMs - 1_000)
+                        (durationMs - 500).coerceAtLeast(skip.startMs)
+                    else skip.endMs
+                    engine.seekTo(target)
+                    positionMs = target
+                    controlsInteraction++
+                    PlaybackLog.log("skip ${skip.kind} to $target")
                 }
             }
         }
