@@ -62,6 +62,13 @@ fun LumePlayerApp() {
         val isTv = rememberIsTv()
         val backStack = remember { mutableStateListOf<Screen>(Screen.Home) }
         val current = backStack.last()
+        // 焦点恢复记忆（只记最近点过的海报，存在导航层才能跨页面保留）：
+        // 首页记 "板块:条目id"，媒体库按库记条目id；恢复成功后清除，
+        // 切页签回来不会又把焦点拽回海报。搜索页结果不保留，不做恢复。
+        var homeRestoreKey by remember { mutableStateOf<String?>(null) }
+        var libraryRestoreIds by remember {
+            mutableStateOf<Map<String, String>>(emptyMap())
+        }
 
         fun navigate(screen: Screen) { backStack.add(screen) }
         fun goBack() { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
@@ -95,7 +102,12 @@ fun LumePlayerApp() {
                     .then(if (isTv && !inPlayer) Modifier.padding(horizontal = 20.dp, vertical = 10.dp) else Modifier)) {
                     when (val screen = current) {
                         Screen.Home -> HomeScreen(api, isTv,
-                            onItem = { navigate(Screen.Detail(it.id)) },
+                            restoreFocusKey = homeRestoreKey,
+                            onFocusRestored = { homeRestoreKey = null },
+                            onItem = { section, item ->
+                                homeRestoreKey = "$section:${item.id}"
+                                navigate(Screen.Detail(item.id))
+                            },
                             onLibrary = { navigate(Screen.LibraryItems(it)) })
                         Screen.Libraries -> LibrariesScreen(api, isTv,
                             onLibrary = { navigate(Screen.LibraryItems(it)) })
@@ -104,7 +116,15 @@ fun LumePlayerApp() {
                         Screen.Settings -> SettingsScreen(session!!, isTv,
                             onLogout = { store.clear(); session = null; switchTab(Screen.Home) })
                         is Screen.LibraryItems -> LibraryItemsScreen(api, screen.library, isTv,
-                            onItem = { navigate(Screen.Detail(it.id)) }, onBack = ::goBack)
+                            restoreItemId = libraryRestoreIds[screen.library.id],
+                            onFocusRestored = {
+                                libraryRestoreIds = libraryRestoreIds - screen.library.id
+                            },
+                            onItem = { item ->
+                                libraryRestoreIds =
+                                    libraryRestoreIds + (screen.library.id to item.id)
+                                navigate(Screen.Detail(item.id))
+                            }, onBack = ::goBack)
                         is Screen.Detail -> DetailScreen(api, screen.itemId, isTv,
                             onPlay = { item, source -> navigate(Screen.Player(item, source)) },
                             onCast = { item, source -> navigate(Screen.Cast(item, source)) },

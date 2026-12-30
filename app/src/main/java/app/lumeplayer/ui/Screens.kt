@@ -17,7 +17,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -57,6 +59,7 @@ import app.lumeplayer.data.ServerSession
 import app.lumeplayer.CrashLog
 import app.lumeplayer.data.Ticks
 import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** 错误只给用户看简短中文提示，原始异常/JSON 不上屏。 */
@@ -143,7 +146,10 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit) {
 }
 
 @Composable
-fun HomeScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit,
+fun HomeScreen(api: EmbyApi, isTv: Boolean,
+               restoreFocusKey: String? = null,
+               onFocusRestored: () -> Unit = {},
+               onItem: (section: String, item: MediaItem) -> Unit,
                onLibrary: (LibraryView) -> Unit) {
     var resume by remember { mutableStateOf<List<MediaItem>?>(null) }
     var latest by remember { mutableStateOf<List<MediaItem>?>(null) }
@@ -190,11 +196,23 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit,
             }
             if (!resume.isNullOrEmpty()) {
                 item { SectionTitle("继续观看") }
-                item { PosterRow(api, resume!!, isTv, onItem) }
+                item {
+                    PosterRow(api, resume!!, isTv,
+                        restoreItemId = PlayerRemoteLogic
+                            .restoreIdForSection(restoreFocusKey, "resume"),
+                        onFocusRestored = onFocusRestored,
+                    ) { onItem("resume", it) }
+                }
             }
             if (!latest.isNullOrEmpty()) {
                 item { SectionTitle("最新添加") }
-                item { PosterRow(api, latest!!, isTv, onItem) }
+                item {
+                    PosterRow(api, latest!!, isTv,
+                        restoreItemId = PlayerRemoteLogic
+                            .restoreIdForSection(restoreFocusKey, "latest"),
+                        onFocusRestored = onFocusRestored,
+                    ) { onItem("latest", it) }
+                }
             }
             item { Spacer(Modifier.height(16.dp)) }
         }
@@ -203,11 +221,30 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit,
 
 @Composable
 private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
+                      restoreItemId: String? = null,
+                      onFocusRestored: () -> Unit = {},
                       onItem: (MediaItem) -> Unit) {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp),
+    // 从详情返回时焦点回到原海报：先滚到它（懒列表没滚到就不组合），
+    // 再请求焦点；条目已不在列表时不恢复，焦点交给系统默认落点
+    val listState = rememberLazyListState()
+    val restoreFocus = remember { FocusRequester() }
+    val targetId = PlayerRemoteLogic.restoreTargetId(
+        restoreItemId, items.map { it.id })
+    LaunchedEffect(items, targetId) {
+        if (targetId != null) {
+            listState.scrollToItem(items.indexOfFirst { it.id == targetId })
+            delay(50)
+            if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
+                onFocusRestored()
+            }
+        }
+    }
+    LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.padding(horizontal = 12.dp)) {
         items(items) { item ->
-            PosterCard(item, api.imageUrl(item), isTv) { onItem(item) }
+            PosterCard(item, api.imageUrl(item), isTv,
+                requester = if (item.id == targetId) restoreFocus else null,
+            ) { onItem(item) }
         }
     }
 }
@@ -246,6 +283,8 @@ fun LibrariesScreen(api: EmbyApi, isTv: Boolean, onLibrary: (LibraryView) -> Uni
 
 @Composable
 fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
+                       restoreItemId: String? = null,
+                       onFocusRestored: () -> Unit = {},
                        onItem: (MediaItem) -> Unit, onBack: () -> Unit) {
     var items by remember { mutableStateOf<List<MediaItem>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -253,6 +292,21 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
     LaunchedEffect(reload) {
         runCatching { items = api.items(library.id) }
             .onFailure { error = friendlyError(it) }
+    }
+    // 从详情返回时焦点回到原海报（先滚到它再请求焦点）
+    val gridState = rememberLazyGridState()
+    val restoreFocus = remember { FocusRequester() }
+    val targetId = PlayerRemoteLogic.restoreTargetId(
+        restoreItemId, items?.map { it.id } ?: emptyList())
+    LaunchedEffect(items, targetId) {
+        val list = items
+        if (list != null && targetId != null) {
+            gridState.scrollToItem(list.indexOfFirst { it.id == targetId })
+            delay(50)
+            if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
+                onFocusRestored()
+            }
+        }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -265,10 +319,13 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
             items == null -> LoadingBox()
             items!!.isEmpty() -> Text("这个媒体库是空的", color = TextDim)
             else -> LazyVerticalGrid(GridCells.Adaptive(if (isTv) 170.dp else 104.dp),
+                state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(items!!) { item ->
-                    PosterCard(item, api.imageUrl(item), isTv, fillWidth = true) { onItem(item) }
+                    PosterCard(item, api.imageUrl(item), isTv, fillWidth = true,
+                        requester = if (item.id == targetId) restoreFocus else null,
+                    ) { onItem(item) }
                 }
             }
         }

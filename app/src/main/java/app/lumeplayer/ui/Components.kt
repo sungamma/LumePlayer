@@ -41,11 +41,15 @@ fun SafeAsyncImage(url: String, contentDescription: String?, modifier: Modifier 
 }
 
 @Composable
-fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boolean = false, onClick: () -> Unit) {
+fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boolean = false,
+               requester: FocusRequester? = null, onClick: () -> Unit) {
     Column(if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(if (isTv) 150.dp else 124.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(12.dp)).background(Surface2)
+                // requester 只挂在要恢复焦点的那张海报上（从详情返回列表时）
+                .then(if (requester != null) Modifier.focusRequester(requester)
+                      else Modifier)
                 .focusableClickable(onClick)
         ) {
             if (imageUrl != null) {
