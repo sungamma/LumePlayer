@@ -858,6 +858,14 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
         error = null
         runCatching { item = api.itemDetail(itemId) }
             .onFailure { error = friendlyError(it) }
+        // 预取播放协商（60 秒时效）：点播放直接命中，起播更快；
+        // 剧集预取继续观看那一集
+        item?.let { loaded ->
+            if (!loaded.isSeries) {
+                api.prefetchPlayback(loaded.id,
+                    loaded.mediaSources.firstOrNull()?.id)
+            }
+        }
     }
     // 相似推荐单独加载：失败只是不显示该行，不阻断详情
     LaunchedEffect(itemId) {
@@ -1259,6 +1267,13 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
         eps == null || seas == null -> LoadingBox()
         else -> {
             val continueEp = SeriesLogic.pickContinueEpisode(eps)
+            // 预取继续观看集的播放协商，点播放直接命中
+            LaunchedEffect(continueEp?.id) {
+                continueEp?.let {
+                    api.prefetchPlayback(it.id,
+                        it.mediaSources.firstOrNull()?.id)
+                }
+            }
             val seasonEpisodes = eps.filter {
                 it.seasonId == selectedSeasonId ||
                     (it.seasonId == null && "s${it.parentIndexNumber}" == selectedSeasonId)
