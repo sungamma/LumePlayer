@@ -29,13 +29,13 @@ class SessionStore(context: Context) {
             .apply()
     }
 
-    fun load(): ServerSession? {
-        val url = prefs.getString("serverUrl", null) ?: return null
-        val userId = prefs.getString("userId", null) ?: return null
-        val token = prefs.getString("accessToken", null) ?: return null
-        return ServerSession(url, userId, prefs.getString("userName", "") ?: "", token,
+    fun load(): ServerSession? = runCatching {
+        val url = prefs.getString("serverUrl", null) ?: return@runCatching null
+        val userId = prefs.getString("userId", null) ?: return@runCatching null
+        val token = prefs.getString("accessToken", null) ?: return@runCatching null
+        ServerSession(url, userId, prefs.getString("userName", "") ?: "", token,
             prefs.getString("serverName", null))
-    }
+    }.getOrNull()
 
     fun clear() { prefs.edit().clear().apply() }
 }

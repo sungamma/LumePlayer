@@ -84,9 +84,33 @@ def managed_versions(root, props, g,a,v):
 
 resolved={}
 queue=[]
+def version_key(v):
+    # 近似 Gradle 的版本比较：数字段优先，alpha<beta<rc<正式版
+    parts=re.split(r'[.\-_]',str(v))
+    key=[]
+    rank={'alpha':0,'beta':1,'rc':2,'cr':2,'snapshot':0,'final':3,'release':3,'':3}
+    for part in parts:
+        m=re.match(r'^(\d+)([a-zA-Z]*)(\d*)$',part)
+        if m:
+            key.append((1,int(m.group(1)),rank.get(m.group(2).lower(),3),int(m.group(3) or 0)))
+        else:
+            key.append((0,0,rank.get(part.lower(),1),0))
+    return key
+# Compose BOM 对齐：与 app/build.gradle.kts 的 compose-bom:2024.12.01 一致，
+# 避免 foundation/animation 等被旧传递依赖拉低到 1.7.0 与 ui 1.7.6 混搭
+BOM_PINS={}
+_bom=get_pom("androidx.compose","compose-bom","2024.12.01")
+if _bom is not None:
+    BOM_PINS=managed_versions(_bom,resolve_props(_bom,{}),"androidx.compose","compose-bom","2024.12.01")
+print(f"compose BOM pins={len(BOM_PINS)}")
 def add(g,a,v):
+    # 最高版本优先（与 Gradle 冲突解决一致），旧版先到不能锁定版本，
+    # 否则会出现 lifecycle-viewmodel 2.6.1 + savedstate 2.8.7 这类混搭闪退
+    if (g,a) in BOM_PINS: v=BOM_PINS[(g,a)]
     key=(g,a)
-    if key in resolved: return
+    old=resolved.get(key)
+    if old is not None and version_key(old)>=version_key(v): return
+    if old is not None: print(f"upgrade {g}:{a} {old} -> {v}")
     resolved[key]=v
     queue.append((g,a,v))
 
@@ -99,7 +123,8 @@ initial = [
  ("androidx.compose.material","material-icons-extended","1.7.6"),
  ("androidx.lifecycle","lifecycle-runtime-ktx","2.8.7"),
  ("androidx.lifecycle","lifecycle-viewmodel-compose","2.8.7"),
- ("org.jetbrains.kotlinx","kotlinx-coroutines-android","1.9.0"),
+ ("org.jetbrains.kotlinx","kotlinx-coroutines-android","1.11.0"),
+ ("androidx.lifecycle","lifecycle-process","2.8.7"),
  ("com.squareup.okhttp3","okhttp","4.12.0"),
  ("io.coil-kt","coil-compose","2.7.0"),
  ("androidx.security","security-crypto","1.1.0-alpha06"),
@@ -109,12 +134,13 @@ initial = [
  ("androidx.media3","media3-datasource","1.12.0-rc02"),
  ("androidx.media3","media3-ui","1.12.0-rc02"),
  ("io.github.midasvo","libmpv","1.5.1"),
- ("org.jetbrains.kotlin","kotlin-stdlib","2.0.21"),
+ ("org.jetbrains.kotlin","kotlin-stdlib","2.2.20"),
 ]
 for g,a,v in initial: add(g,a,v)
 
 while queue:
     g,a,v = queue.pop(0)
+    if resolved.get((g,a)) != v: continue
     root=get_pom(g,a,v)
     if root is None:
         print("POM MISSING",g,a,v); continue

@@ -72,4 +72,5 @@ dependencies {
     implementation("io.github.midasvo:libmpv:1.5.1")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303") // 单元测试用真实 org.json 实现
 }

@@ -1,5 +1,8 @@
 package app.lumeplayer.ui
 
+import android.content.pm.ActivityInfo
+import android.os.Handler
+import android.os.Looper
 import android.view.SurfaceView
 import android.view.WindowManager
 import android.app.Activity
@@ -9,6 +12,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -48,6 +52,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,6 +68,7 @@ import app.lumeplayer.player.DlnaDevice
 import app.lumeplayer.player.EngineKind
 import app.lumeplayer.player.EngineSelector
 import app.lumeplayer.player.PlayRequest
+import app.lumeplayer.player.PlaybackLog
 import app.lumeplayer.player.PlaybackReporter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -77,7 +85,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     val scope = rememberCoroutineScope()
     val engineKind = remember(source) { EngineSelector.select(source) }
     val engine = remember(engineKind) { EngineSelector.create(context, engineKind) }
-    val reporter = remember { PlaybackReporter(api, item.id, source?.id, scope) }
+    var reporter by remember { mutableStateOf<PlaybackReporter?>(null) }
 
     var playing by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
@@ -87,28 +95,84 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     var error by remember { mutableStateOf<String?>(null) }
     var speed by remember { mutableFloatStateOf(1f) }
     var trackDialog by remember { mutableStateOf<String?>(null) } // "audio" / "subtitle"
+    var videoAspect by remember { mutableStateOf(0f) }
+    var retryCount by remember { mutableStateOf(0) }
     val rootFocus = remember { FocusRequester() }
 
     DisposableEffect(Unit) {
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        engine.onStateChanged = { p, b -> playing = p; buffering = b }
-        engine.onEnded = { onBack() }
-        engine.onError = { error = it }
+        // 手机播放锁定横屏（TV 本就是横屏，不动）
+        val prevOrientation = activity?.requestedOrientation
+        if (!isTv) activity?.requestedOrientation =
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        // 播放沉浸式全屏：隐藏状态栏/导航栏，边缘滑动可短暂呼出
+        val controller = activity?.window?.let {
+            WindowCompat.getInsetsController(it, it.decorView)
+        }
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        // 引擎回调可能来自 mpv 事件线程，统一切回主线程再动界面/导航
+        val main = Handler(Looper.getMainLooper())
+        engine.onStateChanged = { p, b -> main.post { playing = p; buffering = b } }
+        engine.onVideoSize = { w, h, par, rot ->
+            main.post {
+                if (w > 0 && h > 0) {
+                    val a = w * par / h
+                    videoAspect = if (rot == 90 || rot == 270) 1f / a else a
+                }
+            }
+        }
+        engine.onEnded = {
+            main.post {
+                val pos = engine.positionMs(); val dur = engine.durationMs()
+                PlaybackLog.log("ended pos=$pos dur=$dur")
+                if (dur > 0 && pos < dur - 30_000) {
+                    // 远未播完就结束：不当作播完退出，提示重试
+                    error = "播放提前结束（${Ticks.formatMs(pos)} / ${Ticks.formatMs(dur)}），可点重试"
+                } else onBack()
+            }
+        }
+        engine.onError = { msg ->
+            main.post { PlaybackLog.log("error shown: $msg"); error = msg; buffering = false }
+        }
         onDispose {
-            reporter.stop(engine)
+            PlaybackLog.log("player dispose")
+            if (!isTv && prevOrientation != null)
+                activity?.requestedOrientation = prevOrientation
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+            reporter?.stop(engine)
             engine.release()
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(retryCount) {
         runCatching { rootFocus.requestFocus() }
+        // 对照原版：先 PlaybackInfo 协商拿服务器 PlaySessionId，再直连+上报
+        val negotiation = if (retryCount == 0)
+            api.negotiatePlayback(item.id, source?.id) else null
+        val url = api.directStreamUrl(item.id,
+            negotiation?.mediaSourceId ?: source?.id, negotiation?.playSessionId)
+        if (retryCount == 0) {
+            PlaybackLog.start(context, engineKind, url)
+            PlaybackLog.log("negotiation=" +
+                if (negotiation != null) "ok" else "fallback-no-session")
+        } else PlaybackLog.log("retry #$retryCount")
+        error = null; buffering = true
         engine.load(PlayRequest(
-            url = api.directStreamUrl(item.id, source?.id),
+            url = url,
             headers = api.streamHeaders(),
             title = item.displayTitle,
-            startPositionMs = Ticks.ticksToMs(item.playbackPositionTicks),
+            startPositionMs = if (retryCount == 0)
+                Ticks.ticksToMs(item.playbackPositionTicks) else positionMs,
         ))
-        reporter.start(engine)
+        if (retryCount == 0) {
+            val r = PlaybackReporter(api, item.id,
+                negotiation?.mediaSourceId ?: source?.id, scope,
+                negotiation?.playSessionId)
+            reporter = r
+            r.start(engine)
+        }
         while (true) {
             positionMs = engine.positionMs()
             durationMs = engine.durationMs()
@@ -145,10 +209,27 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 detectTapGestures(onTap = { controlsVisible = !controlsVisible })
             }
     ) {
-        AndroidView(
-            factory = { ctx -> SurfaceView(ctx).also { engine.attach(it) } },
-            modifier = Modifier.fillMaxSize(),
-        )
+        // 视频容器占满全屏并居中：按视频宽高比等比 fit，只保留必要的
+        // 对称黑边。此前 AspectRatioFrameLayout 作为 AndroidView 根节点时
+        // 会把自身测量尺寸缩小并靠左上放置，四周黑边不对称、画面不居中；
+        // 改为 Compose 层算好等比尺寸并居中，SurfaceView 填满该区域。
+        // mpv 自行保持比例时 videoAspect 为 0，容器全屏不干预。
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val videoModifier = if (videoAspect > 0f) {
+                val containerAspect = maxWidth.value / maxHeight.value
+                if (videoAspect > containerAspect) {
+                    Modifier.fillMaxWidth().height(maxWidth / videoAspect)
+                } else {
+                    Modifier.height(maxHeight).width(maxHeight * videoAspect)
+                }
+            } else Modifier.fillMaxSize()
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceView(ctx).also { engine.attach(it) }
+                },
+                modifier = videoModifier,
+            )
+        }
         if (buffering && error == null) {
             CircularProgressIndicator(color = Accent, modifier = Modifier.align(Alignment.Center))
         }
@@ -156,8 +237,14 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             Column(Modifier.align(Alignment.Center).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("播放失败：$it", color = Color.White, fontSize = 16.sp)
+                Spacer(Modifier.height(6.dp))
+                Text("日志：Android/data/app.lumeplayer/files/playback-*.log",
+                    color = Color.Gray, fontSize = 12.sp)
                 Spacer(Modifier.height(14.dp))
-                Button(onClick = onBack) { Text("返回") }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = { retryCount++ }) { Text("重试") }
+                    Button(onClick = onBack) { Text("返回") }
+                }
             }
         }
         if (controlsVisible && error == null) {
@@ -290,7 +377,7 @@ fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolea
                                 DlnaCast.cast(device, api.directStreamUrl(item.id, source?.id),
                                     item.displayTitle)
                             }.onSuccess { status = "已投屏到 ${device.name}" }
-                             .onFailure { status = "投屏失败：${it.message}" }
+                             .onFailure { status = "投屏失败，请确认电视与手机在同一局域网后重试" }
                         }
                     }) {
                         Column(Modifier.fillMaxWidth().padding(18.dp)) {

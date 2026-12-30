@@ -24,7 +24,7 @@ def run(cmd, **kw):
     return r
 
 deps = json.loads(pathlib.Path("/tmp/deps.json").read_text())
-jars, res_dirs, packages, jni_dirs, assets_dirs = [], [], [], [], []
+jars, res_dirs, packages, jni_dirs, assets_dirs, aar_manifests = [], [], [], [], [], []
 for dep in deps:
     p = pathlib.Path(dep)
     if p.suffix == ".jar":
@@ -38,6 +38,7 @@ for dep in deps:
     if (out/"jni").exists(): jni_dirs.append(out/"jni")
     if (out/"assets").exists(): assets_dirs.append(out/"assets")
     manifest = out/"AndroidManifest.xml"
+    if manifest.exists(): aar_manifests.append(manifest)
     if manifest.exists():
         import re
         m = re.search(r'package="([^"]+)"', manifest.read_text(errors="ignore"))
@@ -62,12 +63,47 @@ manifest_text = (APP/"src/main/AndroidManifest.xml").read_text()
 manifest_text = manifest_text.replace("<manifest ", '<manifest package="app.lumeplayer" ', 1)
 manifest_text = manifest_text.replace("</manifest>",
   '<uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/></manifest>')
-# androidx.startup provider (AAR manifest merging substitute)
-manifest_text = manifest_text.replace("</application>",
-  '<provider android:name="androidx.startup.InitializationProvider" '
-  'android:authorities="app.lumeplayer.androidx-startup" '
-  'android:exported="false" tools:node="merge" '
-  'xmlns:tools="http://schemas.android.com/tools"/></application>')
+# 合并各 AAR 的 AndroidManifest：provider（含 startup 初始化 meta-data）、
+# receiver、service、activity、权限。此前只硬编码一个无 meta-data 的
+# InitializationProvider，EmojiCompat/ProcessLifecycle/ProfileInstaller
+# 等初始化器都不会运行，与 Gradle 合并结果不一致。
+import xml.etree.ElementTree as ET
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+ET.register_namespace("android", ANDROID_NS)
+def _aname(el): return el.get(f"{{{ANDROID_NS}}}name")
+merged_perms, merged_app_children = [], {}
+for mf in aar_manifests:
+    try: root = ET.parse(mf).getroot()
+    except Exception: continue
+    for child in root:
+        tag = child.tag.split("}")[-1]
+        if tag in ("uses-permission", "uses-feature", "permission"):
+            if _aname(child) and _aname(child) not in manifest_text:
+                merged_perms.append(ET.tostring(child, encoding="unicode"))
+        elif tag == "application":
+            for node in child:
+                ntag = node.tag.split("}")[-1]
+                key = (ntag, _aname(node))
+                if key in merged_app_children:
+                    # 同名 provider 合并 meta-data 子节点（如 androidx.startup）
+                    existing = merged_app_children[key]
+                    have = {_aname(c) for c in existing}
+                    for sub in node:
+                        if _aname(sub) not in have: existing.append(sub)
+                else:
+                    merged_app_children[key] = node
+def _clean(el):
+    for k in list(el.attrib):
+        if k.startswith("{http://schemas.android.com/tools}"): del el.attrib[k]
+        elif "${applicationId}" in str(el.attrib[k]):
+            el.attrib[k] = el.attrib[k].replace("${applicationId}", "app.lumeplayer")
+    for c in el: _clean(c)
+    return el
+app_children_xml = "".join(
+    ET.tostring(_clean(n), encoding="unicode") for n in merged_app_children.values())
+manifest_text = manifest_text.replace("<application", "".join(merged_perms).replace("${applicationId}", "app.lumeplayer") + "<application", 1)
+manifest_text = manifest_text.replace("</application>", app_children_xml + "</application>")
+print(f"manifest merge: perms={len(merged_perms)} app_children={len(merged_app_children)}")
 tmp_manifest = WORK/"AndroidManifest.xml"; tmp_manifest.write_text(manifest_text)
 cmd = [str(BT/"aapt2"),"link","-o",str(resources_apk),
        "-I",str(ANDROID_JAR),
@@ -103,7 +139,8 @@ with zipfile.ZipFile(app_jar,"w") as z:
         z.write(f, str(f.relative_to(classes)))
 filtered_dir = WORK/"filtered-jars"; filtered_dir.mkdir(exist_ok=True)
 seen=set(); filtered=[]
-for idx, jar in enumerate([app_jar]+jars):
+jars_sorted = sorted(jars, key=lambda j: 0 if ("-android" in str(j) or "-jvm" in str(j)) else 1)
+for idx, jar in enumerate([app_jar]+jars_sorted):
     out_jar = filtered_dir/f"f{idx}.jar"
     with zipfile.ZipFile(jar) as zin, zipfile.ZipFile(out_jar,"w") as zout:
         for item in zin.infolist():
@@ -118,13 +155,35 @@ run([str(JAVA_HOME/"bin/java"),"-Xmx2g","-cp",str(BT/"lib/d8.jar"),
 
 # package arm64 + universal
 for abi, suffix in [("arm64-v8a","arm64"), (None,"universal")]:
-    apk = WORK/f"lumeplayer-0.1.0-{suffix}-debug-unsigned.apk"
+    tag = os.environ.get("APK_TAG", "debug")
+    apk = WORK/f"lumeplayer-0.1.0-{suffix}-{tag}-unsigned.apk"
     with zipfile.ZipFile(resources_apk) as zin, \
          zipfile.ZipFile(apk,"w",zipfile.ZIP_DEFLATED) as zout:
         for item in zin.infolist():
             zout.writestr(item, zin.read(item.filename))
         for dexfile in sorted(dex.glob("classes*.dex")):
             zout.write(dexfile, dexfile.name)
+        # Java 资源：META-INF/services 合并去重，其余运行时资源原样打包
+        services, java_res = {}, {}
+        for jar in filtered:
+            with zipfile.ZipFile(jar) as zin:
+                for item in zin.infolist():
+                    n = item.filename
+                    if n.endswith("/") or n.endswith(".class"): continue
+                    if n.startswith("META-INF/services/") and not n.endswith("/"):
+                        lines = [l.strip() for l in zin.read(n).decode("utf-8","ignore").splitlines()
+                                 if l.strip() and not l.strip().startswith("#")]
+                        services.setdefault(n, [])
+                        for l in lines:
+                            if l not in services[n]: services[n].append(l)
+                    elif (n.endswith((".version", ".properties", ".gz", ".bin", ".kotlin_builtins"))
+                          and "/maven/" not in n and n not in java_res):
+                        java_res[n] = zin.read(n)
+        for n, lines in services.items():
+            zout.writestr(n, "\n".join(lines) + "\n")
+        for n, data in java_res.items():
+            zout.writestr(n, data)
+        print(f"java resources: services={len(services)} other={len(java_res)}")
         for jni in jni_dirs:
             abis = [abi] if abi else [d.name for d in jni.iterdir() if d.is_dir()]
             for a in abis:
@@ -136,7 +195,7 @@ for abi, suffix in [("arm64-v8a","arm64"), (None,"universal")]:
             for f in assets.rglob("*"):
                 if f.is_file():
                     zout.write(f, "assets/"+str(f.relative_to(assets)))
-    aligned = WORK/f"lumeplayer-0.1.0-{suffix}-debug-aligned.apk"
+    aligned = WORK/f"lumeplayer-0.1.0-{suffix}-{tag}-aligned.apk"
     run([str(BT/"zipalign"),"-f","4",str(apk),str(aligned)])
     print("packaged", aligned, aligned.stat().st_size)
 print("MANUAL_BUILD_OK")

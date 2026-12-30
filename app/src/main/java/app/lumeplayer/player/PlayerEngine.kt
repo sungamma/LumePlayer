@@ -27,6 +27,8 @@ interface PlayerEngine {
     var onStateChanged: ((playing: Boolean, buffering: Boolean) -> Unit)?
     var onEnded: (() -> Unit)?
     var onError: ((String) -> Unit)?
+    /** 视频尺寸变化（宽, 高, 像素宽高比, 旋转角度），界面据此保持比例。 */
+    var onVideoSize: ((Int, Int, Float, Int) -> Unit)?
 
     fun attach(surfaceView: SurfaceView)
     fun load(request: PlayRequest)

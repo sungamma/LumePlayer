@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -70,7 +72,9 @@ fun LumePlayerApp() {
         BackHandler(enabled = backStack.size > 1) { goBack() }
 
         if (session == null) {
-            LoginScreen(onLoggedIn = { s -> store.save(s); session = s })
+            Box(Modifier.fillMaxSize().background(Bg).statusBarsPadding().navigationBarsPadding()) {
+                LoginScreen(onLoggedIn = { s -> store.save(s); session = s })
+            }
             return@LumePlayerTheme
         }
         val api = remember(session) { EmbyApi(session) }
@@ -81,7 +85,11 @@ fun LumePlayerApp() {
                 TvSideNav(current, onSelect = ::switchTab)
             }
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                // 播放页沉浸全屏不加 insets；其余页面顶部避开状态栏，
+                // TV 加 overscan 安全边距
+                Box(Modifier.weight(1f).fillMaxWidth()
+                    .then(if (inPlayer) Modifier else Modifier.statusBarsPadding())
+                    .then(if (isTv && !inPlayer) Modifier.padding(horizontal = 20.dp, vertical = 10.dp) else Modifier)) {
                     when (val screen = current) {
                         Screen.Home -> HomeScreen(api, isTv,
                             onItem = { navigate(Screen.Detail(it.id)) },
@@ -124,7 +132,7 @@ private val navEntries = listOf(
 @Composable
 private fun TvSideNav(current: Screen, onSelect: (Screen) -> Unit) {
     Column(
-        Modifier.width(190.dp).fillMaxHeight().background(Surface1).padding(16.dp)
+        Modifier.width(176.dp).fillMaxHeight().background(Surface1).padding(16.dp)
     ) {
         Text("LumePlayer", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Text("Native", color = Accent, fontSize = 13.sp)
@@ -150,7 +158,8 @@ private fun TvSideNav(current: Screen, onSelect: (Screen) -> Unit) {
 @Composable
 private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().background(Surface1).padding(vertical = 8.dp)
+        Modifier.fillMaxWidth().background(Surface1).navigationBarsPadding()
+            .padding(vertical = 6.dp)
     ) {
         navEntries.forEach { entry ->
             val selected = current == entry.screen

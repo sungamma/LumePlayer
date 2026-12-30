@@ -17,18 +17,39 @@ class MpvEngine(private val context: Context) : PlayerEngine {
     override var onStateChanged: ((Boolean, Boolean) -> Unit)? = null
     override var onEnded: (() -> Unit)? = null
     override var onError: ((String) -> Unit)? = null
+    override var onVideoSize: ((Int, Int, Float, Int) -> Unit)? = null // mpv 自行保持比例
 
     private var mpv: MPVLib? = null
     private var surfaceView: SurfaceView? = null
     private var pendingRequest: PlayRequest? = null
+    private var lastRequest: PlayRequest? = null
+    private var autoRetried = false
 
     private val observer = object : MPVLib.EventObserver {
         override fun event(eventId: Int) {
-            // MPV_EVENT_END_FILE = 7, MPV_EVENT_PLAYBACK_RESTART = 21
-            if (eventId == 7) onEnded?.invoke()
+            // 不在这里处理 END_FILE(7)：加载失败也会发该事件，
+            // 旧逻辑会把失败误判为播完直接退出（表现为「点不开」）。
         }
         override fun eventEndFile(reason: Int, error: Int) {
-            if (error != 0) onError?.invoke("mpv 播放错误 ($error)")
+            // reason: 0=EOF 正常播完, 2=STOP, 3=QUIT, 4=ERROR, 5=REDIRECT
+            PlaybackLog.log("mpv endFile reason=$reason error=$error")
+            when {
+                reason == 0 -> onEnded?.invoke()
+                error != 0 || reason == 4 -> {
+                    val req = lastRequest
+                    // -13 加载失败且几乎瞬间发生：远程 https 反代下多为 libcurl
+                    // 证书链校验失败（DV/ExoPlayer 走系统 TLS 正常）。自动重试
+                    // 一次并放宽 TLS 校验兜底，避免用户手动重试。
+                    if (!autoRetried && req != null && req.url.startsWith("https://")) {
+                        autoRetried = true
+                        PlaybackLog.log("mpv auto-retry with tls-verify=no")
+                        mpv?.setPropertyString("tls-verify", "no")
+                        startLoad(req)
+                    } else {
+                        onError?.invoke("mpv 内核播放出错（错误码 $error），可重试或换一部片子确认")
+                    }
+                }
+            }
         }
         override fun eventProperty(property: String) { notifyState() }
         override fun eventProperty(property: String, value: Long) { notifyState() }
@@ -66,17 +87,27 @@ class MpvEngine(private val context: Context) : PlayerEngine {
 
     private fun ensureMpv() {
         if (mpv != null) return
-        val m = MPVLib.create(context) ?: return
-        m.setOptionString("vo", "gpu")
-        m.setOptionString("gpu-context", "android")
-        m.setOptionString("hwdec", "mediacodec")
-        m.setOptionString("ao", "audiotrack")
-        m.setOptionString("keep-open", "yes")
-        m.init()
-        m.addObserver(observer)
-        m.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
-        m.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
-        mpv = m
+        runCatching {
+            val m = MPVLib.create(context)
+                ?: throw IllegalStateException("MPVLib.create 返回空")
+            m.setOptionString("vo", "gpu")
+            m.setOptionString("gpu-context", "android")
+            // mediacodec-copy 与 vo=gpu 兼容性更好；直通 mediacodec 在部分机型黑屏/失败
+            m.setOptionString("hwdec", "mediacodec-copy")
+            m.setOptionString("ao", "audiotrack")
+            m.setOptionString("keep-open", "yes")
+            m.setOptionString("network-timeout", "30")
+            m.setOptionString("cache", "yes")
+            m.init()
+            m.addObserver(observer)
+            m.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+            m.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+            mpv = m
+            PlaybackLog.log("mpv init ok")
+        }.onFailure {
+            PlaybackLog.log("mpv init failed: ${it.javaClass.simpleName}: ${it.message}")
+            onError?.invoke("mpv 内核初始化失败（${it.javaClass.simpleName}），请把播放日志发回排查")
+        }
     }
 
     override fun load(request: PlayRequest) {
@@ -89,9 +120,17 @@ class MpvEngine(private val context: Context) : PlayerEngine {
 
     private fun startLoad(request: PlayRequest) {
         val m = mpv ?: return
+        lastRequest = request
+        // mpv 的 http-header-fields 以逗号分隔且无法转义：X-Emby-Authorization
+        // 的值本身含逗号，拼进去会把请求头打碎导致服务器 401「点不开」。
+        // 直连地址已带 api_key，只传不含逗号的头，UA 走专用选项。
+        request.headers["User-Agent"]?.let { m.setPropertyString("user-agent", it) }
         val headerFields = request.headers.entries
+            .filter { it.key != "User-Agent" && !it.value.contains(',') &&
+                !it.value.contains('\n') }
             .joinToString(",") { "${it.key}: ${it.value}" }
         if (headerFields.isNotBlank()) m.setPropertyString("http-header-fields", headerFields)
+        PlaybackLog.log("mpv loadfile headers=${headerFields.substringBefore(':')}...")
         m.setPropertyString("force-media-title", request.title)
         if (request.startPositionMs > 0) {
             m.setPropertyString("start", "+${request.startPositionMs / 1000.0}")

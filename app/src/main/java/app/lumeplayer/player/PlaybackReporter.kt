@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -19,8 +20,11 @@ class PlaybackReporter(
     private val itemId: String,
     private val mediaSourceId: String?,
     private val scope: CoroutineScope,
+    serverPlaySessionId: String? = null,
 ) {
-    val playSessionId: String = UUID.randomUUID().toString().replace("-", "")
+    // 优先用 PlaybackInfo 协商到的服务器会话 ID（与原版一致），没有才自生成
+    val playSessionId: String = serverPlaySessionId?.takeIf { it.isNotBlank() }
+        ?: UUID.randomUUID().toString().replace("-", "")
     private var job: Job? = null
     @Volatile private var lastPositionMs: Long = 0
 
@@ -31,11 +35,28 @@ class PlaybackReporter(
         job = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(10_000)
-                val pos = engine.positionMs()
-                if (pos > 0) lastPositionMs = pos
-                runCatching {
+                // ExoPlayer 只能在主线程访问：在 IO 线程读 positionMs 会抛
+                // IllegalStateException 且未被捕获，约 10~20 秒后直接崩掉播放。
+                val state = runCatching {
+                    withContext(Dispatchers.Main) {
+                        engine.positionMs() to engine.isPlaying()
+                    }
+                }.getOrNull() ?: continue
+                if (state.first > 0) lastPositionMs = state.first
+                // 上报失败静默退避重试一次（远程服务器偶发连接重置），
+                // 不抛异常、不影响播放；连续失败也只记日志等下个周期。
+                val ok = runCatching {
                     api.reportProgress(itemId, mediaSourceId,
-                        Ticks.msToTicks(lastPositionMs), playSessionId, !engine.isPlaying())
+                        Ticks.msToTicks(lastPositionMs), playSessionId, !state.second)
+                }.isSuccess
+                if (!ok) {
+                    delay(2_000)
+                    runCatching {
+                        api.reportProgress(itemId, mediaSourceId,
+                            Ticks.msToTicks(lastPositionMs), playSessionId, !state.second)
+                    }.onFailure {
+                        PlaybackLog.log("reportProgress failed after retry: ${it.javaClass.simpleName}")
+                    }
                 }
             }
         }

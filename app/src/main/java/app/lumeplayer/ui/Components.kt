@@ -22,18 +22,32 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.lumeplayer.data.MediaItem
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import androidx.compose.ui.platform.LocalContext
+
+/**
+ * 海报图统一走这里：allowHardware(false) 兜底，窗口即使落到软件渲染
+ * （realme Android 17 实测）也不会因硬件位图崩溃。
+ */
+@Composable
+fun SafeAsyncImage(url: String, contentDescription: String?, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val request = androidx.compose.runtime.remember(url) {
+        ImageRequest.Builder(context).data(url).allowHardware(false).build()
+    }
+    AsyncImage(request, contentDescription, modifier, contentScale = ContentScale.Crop)
+}
 
 @Composable
-fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, onClick: () -> Unit) {
-    Column(Modifier.width(if (isTv) 150.dp else 116.dp)) {
+fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boolean = false, onClick: () -> Unit) {
+    Column(if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(if (isTv) 150.dp else 124.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(12.dp)).background(Surface2)
                 .focusableClickable(onClick)
         ) {
             if (imageUrl != null) {
-                AsyncImage(imageUrl, item.name, Modifier.matchParentSize(),
-                    contentScale = ContentScale.Crop)
+                SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize())
             } else {
                 Text(item.name, color = TextDim, fontSize = 13.sp,
                     modifier = Modifier.align(Alignment.Center).padding(8.dp),
@@ -58,7 +72,7 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, onClick: () ->
 @Composable
 fun SectionTitle(text: String) {
     Text(text, color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 10.dp))
+        modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 8.dp))
 }
 
 @Composable

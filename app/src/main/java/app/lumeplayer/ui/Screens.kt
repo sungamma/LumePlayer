@@ -50,9 +50,17 @@ import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.ServerSession
+import app.lumeplayer.CrashLog
 import app.lumeplayer.data.Ticks
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
+
+/** 错误只给用户看简短中文提示，原始异常/JSON 不上屏。 */
+internal fun friendlyError(e: Throwable): String = when (e) {
+    is EmbyApi.ApiException -> if (e.code == 401 || e.code == 403)
+        "登录已失效，请重新登录" else "加载失败，请检查服务器连接后重试"
+    else -> "加载失败，请检查服务器连接后重试"
+}
 
 @Composable
 private fun LoadingBox() {
@@ -80,18 +88,19 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
 
     Column(
         Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState())
-            .padding(horizontal = 28.dp, vertical = 48.dp),
+            .padding(horizontal = 20.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("LumePlayer", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Text("连接你的 Emby 服务器", color = TextDim, fontSize = 14.sp)
         Spacer(Modifier.height(36.dp))
-        Column(Modifier.width(420.dp)) {
+        Column(Modifier.fillMaxWidth().width(420.dp)) {
             OutlinedTextField(server, { server = it }, label = { Text("服务器地址") },
                 placeholder = { Text("http://192.168.1.10:8096") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth().focusRequester(firstFocus))
@@ -113,12 +122,18 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit) {
                     scope.launch {
                         runCatching { EmbyApi(null).login(server, user, password) }
                             .onSuccess(onLoggedIn)
-                            .onFailure { error = "登录失败：${it.message ?: "请检查地址和账号"}"; busy = false }
+                            .onFailure { error = "登录失败，请检查服务器地址和账号密码"; busy = false }
                     }
                 },
                 enabled = !busy && server.isNotBlank() && user.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().height(50.dp),
             ) { Text(if (busy) "连接中…" else "登录", fontSize = 16.sp) }
+            val crash = remember { CrashLog.latest(context) }
+            if (crash != null) {
+                Spacer(Modifier.height(20.dp))
+                Text("检测到上次崩溃日志：${crash.absolutePath}",
+                    color = TextDim, fontSize = 12.sp)
+            }
         }
     }
 }
@@ -133,11 +148,16 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit,
     var reload by remember { mutableStateOf(0) }
     LaunchedEffect(reload) {
         error = null
-        runCatching {
-            libraries = api.libraries()
-            resume = api.resumeItems()
-            latest = api.latestItems(null)
-        }.onFailure { error = "加载失败：${it.message}" }
+        // 三行数据各自加载：一行失败不拖垮整页
+        val libResult = runCatching { api.libraries() }
+        val resumeResult = runCatching { api.resumeItems() }
+        val latestResult = runCatching { api.latestItems(null) }
+        libraries = libResult.getOrDefault(emptyList())
+        resume = resumeResult.getOrDefault(emptyList())
+        latest = latestResult.getOrDefault(emptyList())
+        if (libResult.isFailure && resumeResult.isFailure && latestResult.isFailure) {
+            error = friendlyError(resumeResult.exceptionOrNull() ?: Exception())
+        }
     }
     when {
         error != null -> ErrorBox(error!!) { reload++ }
@@ -145,16 +165,16 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit,
         else -> LazyColumn(Modifier.fillMaxSize()) {
             item {
                 Text("首页", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 16.dp, top = 20.dp))
+                    modifier = Modifier.padding(start = 12.dp, top = 10.dp))
             }
             if (libraries.isNotEmpty()) {
                 item { SectionTitle("媒体库") }
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(horizontal = 16.dp)) {
+                        modifier = Modifier.padding(horizontal = 12.dp)) {
                         items(libraries) { lib ->
                             FocusableCard(onClick = { onLibrary(lib) }) {
-                                Column(Modifier.width(if (isTv) 190.dp else 150.dp).padding(18.dp)) {
+                                Column(Modifier.width(if (isTv) 190.dp else 160.dp).padding(16.dp)) {
                                     Text(lib.name, color = TextMain, fontSize = 17.sp,
                                         fontWeight = FontWeight.Bold)
                                     Text(lib.collectionType ?: "", color = TextDim, fontSize = 12.sp)
@@ -172,7 +192,7 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit,
                 item { SectionTitle("最新添加") }
                 item { PosterRow(api, latest!!, isTv, onItem) }
             }
-            item { Spacer(Modifier.height(32.dp)) }
+            item { Spacer(Modifier.height(16.dp)) }
         }
     }
 }
@@ -181,7 +201,7 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit,
 private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
                       onItem: (MediaItem) -> Unit) {
     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.padding(horizontal = 16.dp)) {
+        modifier = Modifier.padding(horizontal = 12.dp)) {
         items(items) { item ->
             PosterCard(item, api.imageUrl(item), isTv) { onItem(item) }
         }
@@ -195,12 +215,12 @@ fun LibrariesScreen(api: EmbyApi, isTv: Boolean, onLibrary: (LibraryView) -> Uni
     var reload by remember { mutableStateOf(0) }
     LaunchedEffect(reload) {
         runCatching { libraries = api.libraries() }
-            .onFailure { error = "加载失败：${it.message}" }
+            .onFailure { error = friendlyError(it) }
     }
     when {
         error != null -> ErrorBox(error!!) { reload++ }
         libraries == null -> LoadingBox()
-        else -> Column(Modifier.fillMaxSize().padding(16.dp)) {
+        else -> Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text("媒体库", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(16.dp))
             LazyVerticalGrid(GridCells.Adaptive(if (isTv) 220.dp else 160.dp),
@@ -208,7 +228,7 @@ fun LibrariesScreen(api: EmbyApi, isTv: Boolean, onLibrary: (LibraryView) -> Uni
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(libraries!!) { lib ->
                     FocusableCard(onClick = { onLibrary(lib) }) {
-                        Column(Modifier.padding(20.dp)) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                             Text(lib.name, color = TextMain, fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold)
                             Text(lib.collectionType ?: "", color = TextDim, fontSize = 12.sp)
@@ -228,9 +248,9 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
     var reload by remember { mutableStateOf(0) }
     LaunchedEffect(reload) {
         runCatching { items = api.items(library.id) }
-            .onFailure { error = "加载失败：${it.message}" }
+            .onFailure { error = friendlyError(it) }
     }
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("‹ 返回", color = Accent, fontSize = 16.sp) }
             Text(library.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -240,11 +260,11 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
             error != null -> ErrorBox(error!!) { reload++ }
             items == null -> LoadingBox()
             items!!.isEmpty() -> Text("这个媒体库是空的", color = TextDim)
-            else -> LazyVerticalGrid(GridCells.Adaptive(if (isTv) 170.dp else 120.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            else -> LazyVerticalGrid(GridCells.Adaptive(if (isTv) 170.dp else 104.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(items!!) { item ->
-                    PosterCard(item, api.imageUrl(item), isTv) { onItem(item) }
+                    PosterCard(item, api.imageUrl(item), isTv, fillWidth = true) { onItem(item) }
                 }
             }
         }
@@ -259,13 +279,15 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
     var item by remember { mutableStateOf<MediaItem?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedSource by remember { mutableStateOf(0) }
-    LaunchedEffect(itemId) {
+    var reload by remember { mutableStateOf(0) }
+    LaunchedEffect(itemId, reload) {
+        error = null
         runCatching { item = api.itemDetail(itemId) }
-            .onFailure { error = "加载失败：${it.message}" }
+            .onFailure { error = friendlyError(it) }
     }
     val current = item
     when {
-        error != null -> ErrorBox(error!!) { }
+        error != null -> ErrorBox(error!!) { reload++ }
         current == null -> LoadingBox()
         else -> {
             val source = current.mediaSources.getOrNull(selectedSource)
@@ -274,14 +296,13 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                 Box(Modifier.fillMaxWidth().aspectRatio(if (isTv) 21f / 9f else 16f / 9f)
                     .background(Surface2)) {
                     api.imageUrl(current, "Backdrop", 1280)?.let {
-                        AsyncImage(it, current.name, Modifier.matchParentSize(),
-                            contentScale = ContentScale.Crop)
+                        SafeAsyncImage(it, current.name, Modifier.matchParentSize())
                     }
                     TextButton(onClick = onBack, modifier = Modifier.padding(8.dp)) {
                         Text("‹ 返回", color = Color.White, fontSize = 16.sp)
                     }
                 }
-                Column(Modifier.padding(20.dp)) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                     Text(current.displayTitle, color = TextMain, fontSize = 26.sp,
                         fontWeight = FontWeight.Bold)
                     val meta = listOfNotNull(
@@ -358,8 +379,9 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit) {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Text("搜索", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -369,17 +391,20 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit) {
             Button(onClick = {
                 busy = true
                 scope.launch {
+                    error = null
                     runCatching { results = api.search(query) }
+                        .onFailure { error = friendlyError(it) }
                     busy = false
                 }
             }, enabled = query.isNotBlank() && !busy) { Text("搜索") }
         }
         Spacer(Modifier.height(16.dp))
+        error?.let { Text(it, color = Color(0xFFFF7A7A), fontSize = 14.sp); Spacer(Modifier.height(12.dp)) }
         if (busy) LoadingBox()
-        else LazyVerticalGrid(GridCells.Adaptive(if (isTv) 170.dp else 120.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            items(results) { item -> PosterCard(item, api.imageUrl(item), isTv) { onItem(item) } }
+        else LazyVerticalGrid(GridCells.Adaptive(if (isTv) 170.dp else 104.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(results) { item -> PosterCard(item, api.imageUrl(item), isTv, fillWidth = true) { onItem(item) } }
         }
     }
 }

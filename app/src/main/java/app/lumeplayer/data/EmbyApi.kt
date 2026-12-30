@@ -44,7 +44,16 @@ class EmbyApi(private val session: ServerSession?) {
     private suspend fun request(
         method: String, path: String, body: JSONObject? = null,
         baseUrl: String = session?.serverUrl ?: "", token: String? = session?.accessToken,
-    ): JSONObject = withContext(Dispatchers.IO) {
+    ): JSONObject {
+        val value = requestRaw(method, path, body, baseUrl, token)
+        return value as? JSONObject ?: JSONObject()
+    }
+
+    /** 原始请求：响应可能是对象，也可能是顶层数组（如 Items/Latest）。 */
+    private suspend fun requestRaw(
+        method: String, path: String, body: JSONObject? = null,
+        baseUrl: String = session?.serverUrl ?: "", token: String? = session?.accessToken,
+    ): Any? = withContext(Dispatchers.IO) {
         val builder = Request.Builder()
             .url(baseUrl.trimEnd('/') + path)
             .header("X-Emby-Authorization", authHeader(token))
@@ -58,7 +67,7 @@ class EmbyApi(private val session: ServerSession?) {
         http.newCall(builder.build()).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw ApiException(resp.code, "服务器返回 ${resp.code}")
-            if (text.isBlank()) JSONObject() else JSONObject(text)
+            if (text.isBlank()) JSONObject() else org.json.JSONTokener(text).nextValue()
         }
     }
 
@@ -78,65 +87,109 @@ class EmbyApi(private val session: ServerSession?) {
 
     suspend fun libraries(): List<LibraryView> {
         val s = requireSession()
-        val json = request("GET", "/Users/${s.userId}/Views")
-        return json.optJSONArray("Items").toList().map {
-            LibraryView(it.optString("Id"), it.optString("Name"),
-                it.optString("CollectionType").ifBlank { null })
-        }
+        val raw = requestRaw("GET", "/Users/${s.userId}/Views?IncludeHidden=false")
+        return Parser.parseLibraries(raw)
     }
 
     suspend fun resumeItems(limit: Int = 20): List<MediaItem> {
         val s = requireSession()
-        val json = request("GET",
-            "/Users/${s.userId}/Items/Resume?Limit=$limit&Fields=Overview,MediaSources&MediaTypes=Video")
-        return json.optJSONArray("Items").toList().map(::parseItem)
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items/Resume?Limit=$limit&Recursive=true&Fields=Overview,MediaSources&MediaTypes=Video")
+        return Parser.parseItems(raw)
     }
 
     suspend fun latestItems(parentId: String?, limit: Int = 20): List<MediaItem> {
         val s = requireSession()
         val parent = if (parentId != null) "&ParentId=$parentId" else ""
-        val json = request("GET", "/Users/${s.userId}/Items/Latest?Limit=$limit$parent&Fields=Overview")
-        // Latest 直接返回数组
-        return if (json.has("Items")) json.optJSONArray("Items").toList().map(::parseItem)
-        else emptyList()
+        // Latest 在 Emby 返回顶层数组 [{...}]，不是 {Items:[...]}
+        val raw = requestRaw("GET", "/Users/${s.userId}/Items/Latest?Limit=$limit$parent&Fields=Overview")
+        return Parser.parseItems(raw)
     }
 
     suspend fun items(parentId: String, limit: Int = 100, startIndex: Int = 0): List<MediaItem> {
         val s = requireSession()
-        val json = request("GET",
+        val raw = requestRaw("GET",
             "/Users/${s.userId}/Items?ParentId=$parentId&Recursive=true" +
             "&IncludeItemTypes=Movie,Series,Episode,Video&SortBy=SortName&SortOrder=Ascending" +
-            "&StartIndex=$startIndex&Limit=$limit&Fields=Overview,MediaSources")
-        return json.optJSONArray("Items").toList().map(::parseItem)
+            "&StartIndex=$startIndex&Limit=$limit&EnableTotalRecordCount=true&ImageTypeLimit=1&Fields=Overview,MediaSources")
+        return Parser.parseItems(raw)
     }
 
     suspend fun itemDetail(itemId: String): MediaItem {
         val s = requireSession()
-        val json = request("GET", "/Users/${s.userId}/Items/$itemId")
+        val json = request("GET", "/Users/${s.userId}/Items/$itemId?Fields=Overview,MediaSources")
         return parseItem(json)
     }
 
     suspend fun search(term: String, limit: Int = 40): List<MediaItem> {
         val s = requireSession()
         val q = URLEncoder.encode(term, "UTF-8")
-        val json = request("GET",
+        val raw = requestRaw("GET",
             "/Users/${s.userId}/Items?SearchTerm=$q&Recursive=true" +
-            "&IncludeItemTypes=Movie,Series,Episode&Limit=$limit&Fields=Overview")
-        return json.optJSONArray("Items").toList().map(::parseItem)
+            "&IncludeItemTypes=Movie,Series,Episode&Limit=$limit&ImageTypeLimit=1&Fields=Overview")
+        return Parser.parseItems(raw)
     }
 
-    fun imageUrl(item: MediaItem, type: String = "Primary", maxWidth: Int = 480): String? {
+    fun imageUrl(item: MediaItem, type: String = "Primary", maxWidth: Int = 600): String? {
         val s = session ?: return null
         val tag = if (type == "Backdrop") item.backdropImageTag else item.primaryImageTag
         val tagPart = if (tag != null) "&tag=$tag" else ""
-        return "${s.serverUrl}/Items/${item.id}/Images/$type?maxWidth=$maxWidth&quality=85$tagPart"
+        return "${s.serverUrl}/Items/${item.id}/Images/$type?maxWidth=$maxWidth&quality=90$tagPart"
     }
 
     /** 直连（Direct Play）地址：原文件，不转码。带 api_key 供投屏/外部设备使用。 */
-    fun directStreamUrl(itemId: String, mediaSourceId: String?): String {
+    fun directStreamUrl(itemId: String, mediaSourceId: String?,
+                        playSessionId: String? = null): String {
         val s = requireSession()
         val ms = if (mediaSourceId != null) "&MediaSourceId=$mediaSourceId" else ""
-        return "${s.serverUrl}/Videos/$itemId/stream?static=true$ms&api_key=${s.accessToken}"
+        val ps = if (playSessionId != null) "&PlaySessionId=$playSessionId" else ""
+        return "${s.serverUrl}/Videos/$itemId/stream?Static=true$ms$ps" +
+            "&DeviceId=$deviceId&api_key=${s.accessToken}"
+    }
+
+    data class PlaybackNegotiation(val playSessionId: String, val mediaSourceId: String?)
+
+    /**
+     * 播放协商：
+     * 播放前先 POST PlaybackInfo 拿服务器分配的 PlaySessionId，再带它请求直连流
+     * 并用同一 ID 上报进度；跳过协商时服务器可能不认会话、进度/续播对不上。
+     * 失败返回 null，调用方回退到无协商直连（不阻断播放）。
+     */
+    suspend fun negotiatePlayback(itemId: String, mediaSourceId: String?): PlaybackNegotiation? {
+        val s = session ?: return null
+        return runCatching {
+            val options = JSONObject()
+                .put("UserId", s.userId)
+                .put("SubtitleStreamIndex", -1)
+                .put("MaxStreamingBitrate", 2147483647)
+            if (mediaSourceId != null) options.put("MediaSourceId", mediaSourceId)
+            val body = JSONObject(options.toString()).put("DeviceProfile", JSONObject()
+                .put("Name", "LumePlayer")
+                .put("MaxStaticBitrate", 2147483647)
+                .put("DirectPlayProfiles", JSONArray().put(
+                    JSONObject().put("Type", "Video")))
+                .put("TranscodingProfiles", JSONArray())
+                .put("SubtitleProfiles", JSONArray()))
+            val params = "?UserId=${s.userId}&SubtitleStreamIndex=-1" +
+                (if (mediaSourceId != null) "&MediaSourceId=$mediaSourceId" else "")
+            val json = request("POST", "/Items/$itemId/PlaybackInfo$params", body)
+            val sessionId = json.optString("PlaySessionId")
+            if (sessionId.isBlank()) return@runCatching null
+            val sources = json.optJSONArray("MediaSources")
+            var selectedId = mediaSourceId
+            if (sources != null) {
+                for (i in 0 until sources.length()) {
+                    val src = sources.optJSONObject(i) ?: continue
+                    if (mediaSourceId == null || src.optString("Id") == mediaSourceId) {
+                        if (src.optBoolean("SupportsDirectPlay", true)) {
+                            selectedId = src.optString("Id").ifBlank { mediaSourceId }
+                        }
+                        break
+                    }
+                }
+            }
+            PlaybackNegotiation(sessionId, selectedId)
+        }.getOrNull()
     }
 
     fun streamHeaders(): Map<String, String> {
@@ -179,7 +232,7 @@ class EmbyApi(private val session: ServerSession?) {
             .put("PositionTicks", positionTicks)
             .put("PlaySessionId", playSessionId)
             .put("IsPaused", isPaused)
-            .put("PlayMethod", "DirectStream")
+            .put("PlayMethod", "DirectPlay")
             .put("CanSeek", true)
 
     private fun requireSession(): ServerSession =
@@ -191,7 +244,44 @@ class EmbyApi(private val session: ServerSession?) {
     private fun JSONArray?.toList(): List<JSONObject> =
         if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
-    private fun parseItem(j: JSONObject): MediaItem {
+    object Parser {
+        /** 顶层数组与 {Items:[...]} 两种形态都接受；单个条目坏了跳过，不整页失败。 */
+        fun parseItems(raw: Any?): List<MediaItem> {
+            val array = when (raw) {
+                is JSONArray -> raw
+                is JSONObject -> raw.optJSONArray("Items")
+                is String -> runCatching { parseItems(org.json.JSONTokener(raw).nextValue()) }
+                    .getOrDefault(emptyList()).let { return it }
+                else -> null
+            } ?: return emptyList()
+            return (0 until array.length()).mapNotNull { i ->
+                val obj = array.optJSONObject(i) ?: return@mapNotNull null
+                runCatching { parseItem(obj) }.getOrNull()
+                    ?.takeIf { it.id.isNotBlank() }
+            }
+        }
+
+        fun parseLibraries(raw: Any?): List<LibraryView> {
+            val array = when (raw) {
+                is JSONArray -> raw
+                is JSONObject -> raw.optJSONArray("Items")
+                else -> null
+            } ?: return emptyList()
+            return (0 until array.length()).mapNotNull { i ->
+                val obj = array.optJSONObject(i) ?: return@mapNotNull null
+                runCatching {
+                    LibraryView(obj.optString("Id"), obj.optString("Name"),
+                        obj.optString("CollectionType").ifBlank { null })
+                }.getOrNull()?.takeIf { it.id.isNotBlank() }
+            }
+        }
+
+        fun parseItem(j: JSONObject): MediaItem = EmbyApi(null).parseItemInternal(j)
+    }
+
+    private fun parseItem(j: JSONObject): MediaItem = parseItemInternal(j)
+
+    private fun parseItemInternal(j: JSONObject): MediaItem {
         val userData = j.optJSONObject("UserData")
         val imageTags = j.optJSONObject("ImageTags")
         val backdropTags = j.optJSONArray("BackdropImageTags")

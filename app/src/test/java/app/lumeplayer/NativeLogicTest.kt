@@ -1,6 +1,7 @@
 package app.lumeplayer
 
 import app.lumeplayer.data.DolbyVision
+import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.MediaStream
 import app.lumeplayer.data.Ticks
@@ -40,6 +41,46 @@ class NativeLogicTest {
         assertEquals(EngineKind.DV, EngineSelector.select(source("DOVIWithHDR10")))
         assertEquals(EngineKind.MPV, EngineSelector.select(source("HDR10")))
         assertEquals(EngineKind.MPV, EngineSelector.select(null))
+    }
+
+    // 截图样本：Latest 返回顶层数组，条目带 UserData.PlayedPercentage
+    private val latestArray = """
+        [{"Name":"A Touch of Sin","ServerId":"abc","Id":"9070",
+          "Overview":"Four people in different provinces",
+          "RunTimeTicks":77861670000,"IsFolder":false,"Type":"Movie",
+          "UserData":{"PlayedPercentage":11.30,"PlaybackPositionTicks":8800410000,
+            "PlayCount":0,"IsFavorite":false,"Played":false},
+          "ImageTags":{"Primary":"tag1"},"BackdropImageTags":["tag2"]},
+         {"Name":"No Id Movie","Type":"Movie"},
+         {"Name":"Numeric Id","Id":12345,"Type":"Movie"}]
+    """.trimIndent()
+
+    @Test fun latestTopLevelArrayParses() {
+        val items = EmbyApi.Parser.parseItems(latestArray)
+        // 无 Id 的坏条目被跳过，其余正常
+        assertEquals(2, items.size)
+        assertEquals("9070", items[0].id)
+        assertEquals("A Touch of Sin", items[0].name)
+        assertEquals(8800410000L, items[0].playbackPositionTicks)
+        assertEquals("12345", items[1].id)
+    }
+
+    @Test fun itemsWrappedObjectParses() {
+        val wrapped = """{"Items":$latestArray,"TotalRecordCount":3}"""
+        assertEquals(2, EmbyApi.Parser.parseItems(wrapped).size)
+    }
+
+    @Test fun missingFieldsDoNotCrash() {
+        val items = EmbyApi.Parser.parseItems(
+            """[{"Id":"1"},{"Id":"2","Name":"x","ImageTags":null,"UserData":null}]""")
+        assertEquals(2, items.size)
+        assertEquals("", items[0].name)
+    }
+
+    @Test fun garbageReturnsEmpty() {
+        assertTrue(EmbyApi.Parser.parseItems("not json").isEmpty())
+        assertTrue(EmbyApi.Parser.parseItems(null).isEmpty())
+        assertTrue(EmbyApi.Parser.parseLibraries("{}").isEmpty())
     }
 
     @Test fun ticksConversion() {

@@ -8,7 +8,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -27,6 +29,7 @@ class DvEngine(private val context: Context) : PlayerEngine {
     override var onStateChanged: ((Boolean, Boolean) -> Unit)? = null
     override var onEnded: (() -> Unit)? = null
     override var onError: ((String) -> Unit)? = null
+    override var onVideoSize: ((Int, Int, Float, Int) -> Unit)? = null
 
     private var player: ExoPlayer? = null
     private var surfaceView: SurfaceView? = null
@@ -42,6 +45,8 @@ class DvEngine(private val context: Context) : PlayerEngine {
             .setUserAgent(request.headers["User-Agent"] ?: "LumePlayer")
             .setDefaultRequestProperties(request.headers)
             .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
         val extractorsFactory = if (DoviDeviceSupport.get().isConversionUseful()) {
             DoviConvertingExtractorsFactory(
                 DefaultExtractorsFactory(),
@@ -50,9 +55,19 @@ class DvEngine(private val context: Context) : PlayerEngine {
         } else {
             DefaultExtractorsFactory()
         }
+        // 4K 杜比码率极高：默认缓冲（50 秒）内存占用过大易被系统杀掉，
+        // 收紧缓冲窗口并给目标缓冲字节数封顶。
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 30_000, 2_500, 5_000)
+            .setTargetBufferBytes(64 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
         val exo = ExoPlayer.Builder(context, DoviRenderersFactory(context, false))
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
+            .setLoadControl(loadControl)
             .build()
+        exo.setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+        exo.setWakeMode(C.WAKE_MODE_NETWORK)
         exo.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 onStateChanged?.invoke(isPlaying, exo.playbackState == Player.STATE_BUFFERING)
@@ -62,7 +77,16 @@ class DvEngine(private val context: Context) : PlayerEngine {
                 if (state == Player.STATE_ENDED) onEnded?.invoke()
             }
             override fun onPlayerError(error: PlaybackException) {
-                onError?.invoke(error.message ?: "播放失败")
+                PlaybackLog.log("dv error code=${error.errorCode} " +
+                    "name=${error.errorCodeName} pos=${exo.currentPosition}")
+                onError?.invoke("杜比内核播放出错（${error.errorCodeName}），" +
+                    "可重试或换一部片子确认")
+            }
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                PlaybackLog.log("dv videoSize=${videoSize.width}x${videoSize.height} " +
+                    "par=${videoSize.pixelWidthHeightRatio} rot=${videoSize.unappliedRotationDegrees}")
+                onVideoSize?.invoke(videoSize.width, videoSize.height,
+                    videoSize.pixelWidthHeightRatio, videoSize.unappliedRotationDegrees)
             }
         })
         surfaceView?.let { exo.setVideoSurfaceView(it) }
