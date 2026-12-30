@@ -63,9 +63,9 @@ configurations.configureEach {
     }
 }
 
-// 版本号可由 CI 注入：gradle -PlumeVersionName=0.4.3 -PlumeVersionCode=403
-val lumeVersionName = (project.findProperty("lumeVersionName") as String?) ?: "0.4.3"
-val lumeVersionCode = (project.findProperty("lumeVersionCode") as String?)?.toIntOrNull() ?: 403
+// 版本号可由 CI 注入：gradle -PlumeVersionName=0.4.4 -PlumeVersionCode=404
+val lumeVersionName = (project.findProperty("lumeVersionName") as String?) ?: "0.4.4"
+val lumeVersionCode = (project.findProperty("lumeVersionCode") as String?)?.toIntOrNull() ?: 404
 // 正式签名可由 CI 环境变量注入（GitHub Secrets），未配置时 release 包用 debug 签名
 val keystorePath = System.getenv("KEYSTORE_PATH")
 
@@ -178,5 +178,5 @@ dependencies {
     implementation("io.github.anilbeesetti:nextlib-media3ext:1.12.0-rc02-0.21.0")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303") // 单元测试用真实 org.json 实现
+    testImplementation("org.json:json:20240403") // 单元测试用真实 org.json 实现
 }
