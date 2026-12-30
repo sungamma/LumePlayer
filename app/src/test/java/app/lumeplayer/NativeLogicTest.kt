@@ -40,6 +40,7 @@ import app.lumeplayer.ui.GestureKind
 import app.lumeplayer.ui.PlayerGestureLogic
 import app.lumeplayer.ui.PlayerKeyAction
 import app.lumeplayer.ui.OrientationMode
+import app.lumeplayer.ui.PipLogic
 import app.lumeplayer.ui.PlayerOrientation
 import app.lumeplayer.ui.PlayerOrientationLogic
 import app.lumeplayer.ui.PlayerRemoteLogic
@@ -453,6 +454,21 @@ class NativeLogicTest {
         assertEquals(OrientationMode.Auto,
             OrientationMode.fromStorage("garbage"))
         assertEquals(OrientationMode.Auto, OrientationMode.fromStorage(null))
+    }
+
+    @Test fun pipLogic() {
+        assertTrue(PipLogic.shouldAutoEnter(false, true, false))
+        assertFalse(PipLogic.shouldAutoEnter(true, true, false))
+        assertFalse(PipLogic.shouldAutoEnter(false, false, false))
+        assertFalse(PipLogic.shouldAutoEnter(false, true, true))
+        // 比例钳制到系统范围，未知用 16:9
+        assertEquals(16f / 9f, PipLogic.pipAspect(null), 0.001f)
+        assertEquals(16f / 9f, PipLogic.pipAspect(0f), 0.001f)
+        assertEquals(0.5625f, PipLogic.pipAspect(0.5625f), 0.001f)
+        assertEquals(PipLogic.MAX_ASPECT, PipLogic.pipAspect(3.5f), 0.001f)
+        assertEquals(PipLogic.MIN_ASPECT, PipLogic.pipAspect(0.2f), 0.001f)
+        val (num, den) = PipLogic.aspectRational(1.78f)
+        assertEquals(1780, num); assertEquals(1000, den)
     }
 
     @Test fun tvNeverChangesOrientation() {
