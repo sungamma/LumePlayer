@@ -26,6 +26,20 @@ data class LyricLine(val startTicks: Long, val text: String)
  * 不占用 mpv/DV 视频内核；切到视频播放时音乐先停（见 MusicPlayer）。
  */
 object MusicLogic {
+    /**
+     * 音乐条目去重（保序）：同一服务器同一 id 只留第一个。
+     * 艺术家/歌曲在多个音乐库或聚合多台时服务器可能重复返回，
+     * 重复条目进 Lazy 列表会因 key 冲突直接崩溃（真机实测
+     * 艺术家/歌曲/歌单页签一点就退），入列前先去重。
+     */
+    fun dedupeItems(items: List<MediaItem>): List<MediaItem> {
+        val seen = mutableSetOf<String>()
+        return items.filter { item ->
+            item.id.isBlank() ||
+                seen.add(item.serverKey + "|" + item.id)
+        }
+    }
+
     /** 是否音乐库（CollectionType=music，Emby/Jellyfin 同值）。 */
     fun isMusicLibrary(collectionType: String?): Boolean =
         collectionType?.equals("music", ignoreCase = true) == true

@@ -122,7 +122,7 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                 }
             }.map { it.await() }
         }
-        val merged = AggregateLogic.mergeItems(lists)
+        val merged = MusicLogic.dedupeItems(AggregateLogic.mergeItems(lists))
         return merged to lists.any { it.size >= MUSIC_PAGE_SIZE }
     }
 
@@ -145,7 +145,9 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MusicTab.entries.forEach { entry ->
-                Chip(entry.label, selected = tab == entry) { tab = entry }
+                Chip(entry.label, selected = tab == entry) {
+                    if (tab != entry) { items = null; tab = entry }
+                }
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -175,7 +177,7 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
             tab == MusicTab.Songs -> LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 itemsIndexed(items!!,
-                    key = { _, it -> it.serverKey + "|" + it.id }) { index, track ->
+                    key = { index, it -> "$index|" + it.serverKey + "|" + it.id }) { index, track ->
                     TrackRow(hub, track, isTv,
                         playing = MusicPlayer.current?.let {
                             it.serverKey == track.serverKey && it.id == track.id
@@ -191,8 +193,8 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                         scope.launch {
                             runCatching { loadPage(page + 1) }
                                 .onSuccess { (loaded, more) ->
-                                    items = AggregateLogic.mergeItems(
-                                        listOf(items!!, loaded))
+                                    items = MusicLogic.dedupeItems(AggregateLogic.mergeItems(
+                                        listOf(items!!, loaded)))
                                     page += 1
                                     hasMore = more
                                 }
@@ -205,8 +207,8 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                 GridCells.Adaptive(if (isTv) 180.dp else 140.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                gridItems(items!!,
-                    key = { it.serverKey + "|" + it.id }) { item ->
+                gridItems(items!!.withIndex().toList(),
+                    key = { (index, it) -> "$index|" + it.serverKey + "|" + it.id }) { (_, item) ->
                     MusicCard(hub, item, isTv) { onCollection(item) }
                 }
                 if (hasMore) item {
@@ -215,8 +217,8 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                         scope.launch {
                             runCatching { loadPage(page + 1) }
                                 .onSuccess { (loaded, more) ->
-                                    items = AggregateLogic.mergeItems(
-                                        listOf(items!!, loaded))
+                                    items = MusicLogic.dedupeItems(AggregateLogic.mergeItems(
+                                        listOf(items!!, loaded)))
                                     page += 1
                                     hasMore = more
                                 }
@@ -343,9 +345,10 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                 "MusicAlbum" -> api.albumTracks(item.id)
                 "Playlist" -> api.playlistTracks(item.id)
                 "MusicArtist" -> {
-                    albums = runCatching { api.artistAlbums(item.id) }
-                        .getOrDefault(emptyList())
-                    api.artistTracks(item.id)
+                    albums = MusicLogic.dedupeItems(
+                        runCatching { api.artistAlbums(item.id) }
+                            .getOrDefault(emptyList()))
+                    MusicLogic.dedupeItems(api.artistTracks(item.id))
                 }
                 else -> emptyList()
             }
@@ -422,18 +425,22 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (albums.isNotEmpty()) {
                     item { SectionTitle("专辑") }
-                    item {
-                        LazyVerticalGrid(
-                            GridCells.Adaptive(if (isTv) 180.dp else 140.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.height(
-                                if (isTv) 460.dp else 380.dp)) {
-                            gridItems(albums,
-                                key = { it.serverKey + "|" + it.id }) { album ->
-                                MusicCard(hub, album, isTv) {
-                                    onCollection(album)
+                    // 专辑墙不用 Lazy 网格嵌套 Lazy 列表（嵌套滚动测量
+                    // 易崩、重复专辑 key 冲突也崩）：按行分块普通布局，
+                    // 外层列表统一滚动，TV 焦点顺序自然。
+                    val columns = if (isTv) 5 else 3
+                    items(MusicLogic.dedupeItems(albums).chunked(columns)) { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.padding(bottom = 14.dp)) {
+                            row.forEach { album ->
+                                Box(Modifier.weight(1f)) {
+                                    MusicCard(hub, album, isTv) {
+                                        onCollection(album)
+                                    }
                                 }
+                            }
+                            repeat(columns - row.size) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }
@@ -446,7 +453,7 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                     }
                 }
                 itemsIndexed(tracks!!,
-                    key = { _, it -> it.serverKey + "|" + it.id }) { index, track ->
+                    key = { index, it -> "$index|" + it.serverKey + "|" + it.id }) { index, track ->
                     TrackRow(hub, track, isTv,
                         playing = MusicPlayer.current?.let {
                             it.serverKey == track.serverKey && it.id == track.id
