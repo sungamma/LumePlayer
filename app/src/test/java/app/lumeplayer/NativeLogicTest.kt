@@ -16,6 +16,7 @@ import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.SearchHint
 import app.lumeplayer.data.SearchHistoryLogic
 import app.lumeplayer.data.SearchLogic
+import app.lumeplayer.data.SearchMatchLogic
 import app.lumeplayer.data.ServerKind
 import app.lumeplayer.data.ServerSession
 import app.lumeplayer.data.LibrarySort
@@ -888,5 +889,62 @@ class NativeLogicTest {
         assertEquals("Emby", session(ServerKind.EMBY)
             .copy(serverName = "0123456789abcdef0123456789abcdef")
             .serverLabel)
+    }
+
+    @Test fun searchContainsAndFuzzyScoring() {
+        // wei 的验收用例：搜「虫子」能找到「爆笑虫子」（包含匹配）
+        val contains = SearchMatchLogic.score("爆笑虫子", "虫子")
+        assertTrue(contains != null && contains >= 80)
+        // 精确 > 开头 > 包含
+        val exact = SearchMatchLogic.score("爆笑虫子", "爆笑虫子")!!
+        val prefix = SearchMatchLogic.score("爆笑虫子", "爆笑")!!
+        assertTrue(exact > prefix && prefix > contains!!)
+        // 少字/子序列：爆虫、爆子 都能模糊命中，但分低于包含
+        val subseq = SearchMatchLogic.score("爆笑虫子", "爆虫")
+        assertTrue(subseq != null && subseq < contains)
+        assertTrue(SearchMatchLogic.score("爆笑虫子", "爆子") != null)
+        // 拆字全含（顺序不同）也能命中，分最低
+        assertTrue(SearchMatchLogic.score("爆笑虫子", "子虫") != null)
+        // 完全不相关不命中
+        assertEquals(null, SearchMatchLogic.score("爆笑虫子", "三体"))
+        assertEquals(null, SearchMatchLogic.score("爆笑虫子", "  "))
+    }
+
+    @Test fun searchPinyinAndLatinTolerance() {
+        // 拼音首字母与全拼
+        assertEquals("bxcz", SearchMatchLogic.pinyinInitials("爆笑虫子"))
+        assertEquals("baoxiaochongzi", SearchMatchLogic.fullPinyin("爆笑虫子"))
+        assertTrue(SearchMatchLogic.score("爆笑虫子", "bxcz") != null)
+        assertTrue(SearchMatchLogic.score("爆笑虫子", "baoxiao") != null)
+        assertTrue(SearchMatchLogic.score("爆笑虫子", "chongzi") != null)
+        // 拼音分低于中文包含分，不淹没精确结果
+        assertTrue(SearchMatchLogic.score("爆笑虫子", "bxcz")!! <
+            SearchMatchLogic.score("爆笑虫子", "虫子")!!)
+        // 英文大小写/空格/标点容错
+        assertTrue(SearchMatchLogic.score("The Matrix", "thematrix") != null)
+        assertTrue(SearchMatchLogic.score("蜘蛛侠：英雄归来", "蜘蛛侠 英雄") != null)
+        assertTrue(SearchMatchLogic.score("Spider-Man", "spiderman") != null)
+    }
+
+    @Test fun searchMergeDedupeAndRanking() {
+        fun item(id: String, name: String) =
+            MediaItem(id = id, name = name, type = "Series")
+        val merged = SearchMatchLogic.mergeResults(
+            serverItems = listOf(item("s1", "虫子大作战"), item("s2", "无关标题")),
+            localPool = listOf(
+                item("l1", "爆笑虫子"), item("s1", "虫子大作战"),
+                item("l2", "完全无关"), item("l3", "爆虫历险记"),
+            ),
+            query = "虫子",
+        )
+        // 开头命中最前，其次包含；服务器无关标题保底保留；本地无关不进；去重
+        assertEquals(listOf("s1", "l1", "s2"), merged.map { it.id })
+        // 人物合并：搜「京」本地池补出「吴京」
+        val people = SearchMatchLogic.mergePeople(
+            serverPeople = emptyList(),
+            localPool = listOf(Person("p1", "吴京"), Person("p2", "成龙")),
+            query = "京",
+        )
+        assertEquals(listOf("p1"), people.map { it.id })
     }
 }

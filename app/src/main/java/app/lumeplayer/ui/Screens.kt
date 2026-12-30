@@ -565,7 +565,7 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                 .onSuccess { page ->
                     if (gen == generation.value) {
                         items = LibraryPaging.mergePage(items, page.items)
-                        total = page.totalRecordCount
+                        serverTotal = page.totalRecordCount
                         nextStart = page.startIndex + page.items.size
                         lastPageSize = page.items.size
                     }
@@ -1274,7 +1274,8 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
     var hints by remember { mutableStateOf<List<app.lumeplayer.data.SearchHint>>(emptyList()) }
     var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var people by remember { mutableStateOf<List<Person>>(emptyList()) }
-    var total by remember { mutableStateOf<Int?>(null) }
+    var serverTotal by remember { mutableStateOf<Int?>(null) }
+    var localExtra by remember { mutableStateOf(0) }
     var nextStart by remember { mutableStateOf(0) }
     var lastPageSize by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(false) }
@@ -1289,8 +1290,9 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
     val generation = remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val results = SearchLogic.group(items, people)
-    val hasMore = total != null &&
-        LibraryPaging.hasMore(nextStart, total!!, lastPageSize)
+    val hasMore = serverTotal != null &&
+        LibraryPaging.hasMore(nextStart, serverTotal!!, lastPageSize)
+    val displayTotal = (serverTotal ?: items.size) + localExtra
 
     fun runSearch(termRaw: String, record: Boolean) {
         val term = termRaw.trim()
@@ -1304,16 +1306,17 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
         scope.launch {
             // 条目与演职员并行搜；演职员失败不拖垮条目结果
             val (pageResult, peopleResult) = coroutineScope {
-                val page = async { runCatching { api.searchPage(term) } }
+                val page = async { runCatching { api.searchFirstPage(term) } }
                 val persons = async { runCatching { api.searchPeople(term) } }
                 page.await() to persons.await()
             }
             if (gen != generation.value) return@launch
-            pageResult.onSuccess { page ->
-                items = page.items
-                total = page.totalRecordCount
-                nextStart = page.startIndex + page.items.size
-                lastPageSize = page.items.size
+            pageResult.onSuccess { fetch ->
+                items = fetch.items
+                serverTotal = fetch.serverTotal
+                localExtra = fetch.localExtraCount
+                nextStart = fetch.nextStart
+                lastPageSize = fetch.lastPageSize
                 people = peopleResult.getOrDefault(emptyList())
                 searchedTerm = term
                 hasSearched = true
@@ -1337,7 +1340,7 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
                 .onSuccess { page ->
                     if (gen == generation.value) {
                         items = LibraryPaging.mergePage(items, page.items)
-                        total = page.totalRecordCount
+                        serverTotal = page.totalRecordCount
                         nextStart = page.startIndex + page.items.size
                         lastPageSize = page.items.size
                     }
@@ -1375,7 +1378,7 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
             generation.value += 1
             pendingTerm = null; searchedTerm = ""; hasSearched = false
             items = emptyList(); people = emptyList(); hints = emptyList()
-            total = null; nextStart = 0; lastPageSize = 0
+            serverTotal = null; localExtra = 0; nextStart = 0; lastPageSize = 0
             loading = false; loadingMore = false
             error = null; loadMoreError = null
             return@LaunchedEffect
@@ -1565,7 +1568,7 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
                                         }
                                     hasMore -> TextButton(onClick = { loadMore() }) {
                                         Text("加载更多（已加载 ${items.size} / " +
-                                            "${total ?: items.size}）",
+                                            "$displayTotal）",
                                             color = Accent, fontSize = 14.sp)
                                     }
                                     else -> Text("已显示全部 ${items.size} 条",
@@ -1639,7 +1642,7 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
                 .onSuccess { page ->
                     if (gen == generation.value) {
                         items = LibraryPaging.mergePage(items, page.items)
-                        total = page.totalRecordCount
+                        serverTotal = page.totalRecordCount
                         nextStart = page.startIndex + page.items.size
                         lastPageSize = page.items.size
                     }

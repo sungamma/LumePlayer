@@ -696,3 +696,161 @@ object SearchHistoryLogic {
         if (raw.isNullOrBlank()) emptyList()
         else sanitize(raw.split(SEPARATOR))
 }
+
+/** 搜索第一页合并结果：条目已按匹配度排序，分页信息仍按服务器口径。 */
+data class SearchFetch(
+    val items: List<MediaItem>,
+    val serverTotal: Int,
+    val nextStart: Int,
+    val lastPageSize: Int,
+    /** 本地包含/模糊匹配多找出的条目数（服务器总数之外）。 */
+    val localExtraCount: Int,
+)
+
+/**
+ * 搜索匹配纯逻辑（可单测）：包含匹配 + 模糊匹配 + 拼音匹配。
+ * 背景：Emby/Jellyfin 的 SearchTerm 对中文标题基本只做前缀/分词匹配，
+ * 搜「虫子」找不到「爆笑虫子」；客户端拉候选池在本地按本逻辑匹配兜底。
+ * 匹配度分档：精确 > 开头 > 包含 > 拼音首字母/全拼 > 子序列（少字）>
+ * 拆字全含；合并时服务器结果保底分，避免模糊结果淹没服务器相关结果。
+ */
+object SearchMatchLogic {
+    /** 服务器返回但标题不匹配（如简介命中）的保底分：高于模糊、低于包含。 */
+    const val SERVER_BASE_SCORE = 66
+
+    /** 归一化：小写、去掉空格与标点符号，只留字母/数字/汉字。 */
+    fun normalize(text: String): String =
+        text.lowercase().filter { it.isLetterOrDigit() }
+
+    /** 标题全拼（无声调连写）；非汉字字母/数字原样保留，表外汉字跳过。 */
+    fun fullPinyin(title: String): String = buildString {
+        for (c in title.lowercase()) {
+            val py = PinyinTable.map[c]
+            when {
+                py != null -> append(py)
+                c.isLetterOrDigit() && c.code < 128 -> append(c)
+            }
+        }
+    }
+
+    /** 标题拼音首字母（如「爆笑虫子」-> bxcz）；英文词取每词首字母。 */
+    fun pinyinInitials(title: String): String = buildString {
+        var prevWasLatinLetter = false
+        for (c in title.lowercase()) {
+            val py = PinyinTable.map[c]
+            when {
+                py != null -> { append(py[0]); prevWasLatinLetter = false }
+                c in 'a'..'z' || c in '0'..'9' -> {
+                    if (!prevWasLatinLetter) append(c)
+                    prevWasLatinLetter = c in 'a'..'z'
+                }
+                else -> prevWasLatinLetter = false
+            }
+        }
+    }
+
+    /** 子序列判定：query 的字符按顺序在 text 中依次出现（允许少字/间隔）。 */
+    fun isSubsequence(query: String, text: String): Boolean {
+        if (query.isEmpty()) return false
+        var i = 0
+        for (c in text) {
+            if (c == query[i]) {
+                i++
+                if (i == query.length) return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * 标题与搜索词的匹配分；不匹配返回 null。分越高越靠前。
+     * 英文大小写、空格、标点差异先归一化再比。
+     */
+    fun score(title: String, query: String): Int? {
+        val q = normalize(query)
+        if (q.isEmpty() || title.isBlank()) return null
+        val t = normalize(title)
+        var best: Int? = null
+        fun offer(value: Int) {
+            if (best == null || value > best!!) best = value
+        }
+        when {
+            t == q -> offer(100)
+            t.startsWith(q) -> offer(92)
+            t.contains(q) -> offer(84)
+        }
+        val queryIsLatin = q.all { it.code < 128 }
+        if (queryIsLatin && q.length >= 2) {
+            val initials = pinyinInitials(title)
+            val full = fullPinyin(title)
+            // ü 输入习惯 u/v 两种都认
+            val fullAlt = full.replace('v', 'u')
+            when {
+                initials == q -> offer(78)
+                initials.startsWith(q) -> offer(74)
+                initials.contains(q) -> offer(70)
+            }
+            when {
+                full.startsWith(q) || fullAlt.startsWith(q) -> offer(68)
+                full.contains(q) || fullAlt.contains(q) -> offer(64)
+            }
+            if (q.length >= 3 && isSubsequence(q, initials)) offer(56)
+        }
+        if (q.length >= 2 && isSubsequence(q, t)) offer(60)
+        if (q.length >= 2 && q.all { it in t }) offer(48)
+        return best
+    }
+
+    /**
+     * 合并服务器结果与本地候选池匹配：按 id 去重（保留高分），
+     * 按匹配分降序、同分保原序（服务器结果在前）。
+     * 本地只收标题真匹配的；服务器结果即使标题不匹配也保留（保底分）。
+     */
+    fun mergeResults(serverItems: List<MediaItem>,
+                     localPool: List<MediaItem>,
+                     query: String): List<MediaItem> {
+        val scored = LinkedHashMap<String, Pair<MediaItem, Int>>()
+        fun put(item: MediaItem, score: Int) {
+            val old = scored[item.id]
+            if (old == null || score > old.second) scored[item.id] = item to score
+        }
+        for (item in serverItems) {
+            if (item.id.isBlank()) continue
+            put(item, maxOf(score(item.name, query) ?: 0, SERVER_BASE_SCORE))
+        }
+        for (item in localPool) {
+            if (item.id.isBlank()) continue
+            val s = score(item.name, query) ?: continue
+            put(item, s)
+        }
+        return scored.values
+            .sortedByDescending { it.second }
+            .map { it.first }
+    }
+
+    /** 人物合并同理：服务器人物 + 本地人物池包含/拼音匹配。 */
+    fun mergePeople(serverPeople: List<Person>,
+                    localPool: List<Person>,
+                    query: String): List<Person> {
+        val scored = LinkedHashMap<String, Pair<Person, Int>>()
+        fun put(person: Person, score: Int) {
+            val old = scored[person.id]
+            if (old == null || score > old.second) {
+                scored[person.id] = person to score
+            }
+        }
+        for (person in serverPeople) {
+            if (person.id.isBlank() || person.name.isBlank()) continue
+            put(person, maxOf(score(person.name, query) ?: 0, SERVER_BASE_SCORE))
+        }
+        for (person in localPool) {
+            if (person.id.isBlank() || person.name.isBlank()) continue
+            val s = score(person.name, query) ?: continue
+            put(person, s)
+        }
+        return scored.values
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(SearchLogic.PEOPLE_LIMIT)
+    }
+}

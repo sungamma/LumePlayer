@@ -28,6 +28,9 @@ import java.util.concurrent.TimeUnit
 class EmbyApi(private val session: ServerSession?) {
     companion object {
         const val CLIENT_NAME = "LumePlayer"
+        private const val POOL_LIMIT = 3000
+        private const val PEOPLE_POOL_LIMIT = 2000
+        private const val POOL_TTL_MS = 5 * 60 * 1000L
         const val VERSION = "0.1.0"
         private val JSON = "application/json; charset=utf-8".toMediaType()
         val deviceId: String = UUID.randomUUID().toString().replace("-", "").take(16)
@@ -51,6 +54,13 @@ class EmbyApi(private val session: ServerSession?) {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
+
+    // 搜索本地候选池缓存（包含/模糊/拼音匹配兜底用，5 分钟内复用，
+    // 避免每次防抖搜索都全库拉一遍）；拉取失败时为空，只用服务器结果
+    @Volatile private var itemPool: List<MediaItem> = emptyList()
+    @Volatile private var itemPoolAt: Long = 0
+    @Volatile private var peoplePool: List<Person> = emptyList()
+    @Volatile private var peoplePoolAt: Long = 0
 
     private fun authHeader(token: String?): String =
         authHeaderValue(CLIENT_NAME, "Android", deviceId, VERSION, token)
@@ -268,6 +278,66 @@ class EmbyApi(private val session: ServerSession?) {
         searchPage(term, 0, limit).items
 
     /**
+     * 搜索第一页（合并版）：服务器 SearchTerm 结果 + 本地候选池
+     * 包含/模糊/拼音匹配，按匹配度排序去重。
+     * 背景：服务器对中文标题基本只做前缀匹配，搜「虫子」找不到
+     * 「爆笑虫子」，本地池兜底补上。候选池拉取失败时退化为纯服务器结果。
+     * 分页信息仍按服务器口径，「加载更多」继续翻服务器结果。
+     */
+    suspend fun searchFirstPage(term: String): SearchFetch {
+        val page = searchPage(term, 0)
+        val pool = runCatching { searchItemPool() }.getOrDefault(emptyList())
+        val merged = SearchMatchLogic.mergeResults(page.items, pool, term)
+        val serverIds = page.items.mapTo(mutableSetOf()) { it.id }
+        return SearchFetch(
+            items = merged,
+            serverTotal = page.totalRecordCount,
+            nextStart = page.startIndex + page.items.size,
+            lastPageSize = page.items.size,
+            localExtraCount = merged.count { it.id !in serverIds },
+        )
+    }
+
+    /**
+     * 本地候选池：电影/电视剧/视频全量标题（上限 3000 部，字段从简），
+     * 单集数量太大不进池（单集仍靠服务器搜索）。5 分钟缓存。
+     */
+    private suspend fun searchItemPool(): List<MediaItem> {
+        val now = System.currentTimeMillis()
+        if (itemPool.isNotEmpty() && now - itemPoolAt < POOL_TTL_MS) return itemPool
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items?Recursive=true" +
+            "&IncludeItemTypes=Movie,Series,Video&SortBy=SortName" +
+            "&SortOrder=Ascending&Limit=$POOL_LIMIT" +
+            "&EnableUserData=true&ImageTypeLimit=1")
+        val pool = Parser.parseItems(raw)
+        if (pool.isNotEmpty()) {
+            itemPool = pool
+            itemPoolAt = now
+        }
+        return pool
+    }
+
+    /** 本地人物池：全部演职员（上限 2000 人），5 分钟缓存。 */
+    private suspend fun searchPeoplePool(): List<Person> {
+        val now = System.currentTimeMillis()
+        if (peoplePool.isNotEmpty() && now - peoplePoolAt < POOL_TTL_MS) {
+            return peoplePool
+        }
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Persons?UserId=${s.userId}&Limit=$PEOPLE_POOL_LIMIT" +
+            "&EnableImageTypes=Primary&ImageTypeLimit=1")
+        val pool = Parser.parsePersons(raw)
+        if (pool.isNotEmpty()) {
+            peoplePool = pool
+            peoplePoolAt = now
+        }
+        return pool
+    }
+
+    /**
      * 搜索演职员（人物）：Emby/Jellyfin 均为 GET /Persons?SearchTerm=。
      * 与条目搜索分开请求，人物接口失败时界面只少演职员组、不整页报错。
      */
@@ -278,7 +348,10 @@ class EmbyApi(private val session: ServerSession?) {
         val raw = requestRaw("GET",
             "/Persons?SearchTerm=$q&UserId=${s.userId}" +
             "&Limit=${limit.coerceAtLeast(1)}&EnableImageTypes=Primary&ImageTypeLimit=1")
-        return Parser.parsePersons(raw)
+        val serverPeople = Parser.parsePersons(raw)
+        // 人物名同样有前缀匹配问题（搜「京」找不到「吴京」），本地池兜底
+        val pool = runCatching { searchPeoplePool() }.getOrDefault(emptyList())
+        return SearchMatchLogic.mergePeople(serverPeople, pool, term)
     }
 
     /**
