@@ -64,7 +64,9 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
         Text(item.displayTitle, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
         val sub = listOfNotNull(item.productionYear?.toString(),
-            item.communityRating?.let { "★ %.1f".format(it) }).joinToString("  ")
+            item.communityRating?.let { "★ %.1f".format(it) },
+            item.unplayedItemCount?.takeIf { it > 0 }?.let { "未看 $it 集" },
+        ).joinToString("  ")
         if (sub.isNotBlank()) Text(sub, color = TextDim, fontSize = 11.sp)
     }
 }

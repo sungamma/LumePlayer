@@ -25,6 +25,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,6 +43,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +52,7 @@ import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
+import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.ServerSession
 import app.lumeplayer.CrashLog
 import app.lumeplayer.data.Ticks
@@ -289,6 +293,7 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
     when {
         error != null -> ErrorBox(error!!) { reload++ }
         current == null -> LoadingBox()
+        current.isSeries -> SeriesDetailScreen(api, current, isTv, onPlay, onCast, onBack)
         else -> {
             val source = current.mediaSources.getOrNull(selectedSource)
             val isDv = DolbyVision.isDolbyVision(source)
@@ -368,6 +373,212 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                         }
                     }
                     Spacer(Modifier.height(40.dp))
+                }
+            }
+        }
+    }
+}
+
+/** 电视剧详情页：季切换 + 集列表 + 继续观看定位到具体集。 */
+@Composable
+private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem, isTv: Boolean,
+                               onPlay: (MediaItem, MediaSource?) -> Unit,
+                               onCast: (MediaItem, MediaSource?) -> Unit,
+                               onBack: () -> Unit) {
+    var seasons by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var episodes by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    var selectedSeasonId by remember { mutableStateOf<String?>(null) }
+    // 多版本集：点集后先选版本再播放/投屏
+    var pendingEpisode by remember { mutableStateOf<Pair<MediaItem, Boolean>?>(null) }
+
+    LaunchedEffect(series.id, reload) {
+        error = null
+        runCatching {
+            val eps = api.episodes(series.id)
+            val seas = runCatching { api.seasons(series.id) }.getOrDefault(emptyList())
+            episodes = eps
+            seasons = seas.ifEmpty {
+                // 季接口失败时按集数据推导季列表，保证能选季
+                eps.groupBy { it.seasonId ?: "s${it.parentIndexNumber}" }
+                    .map { (sid, list) ->
+                        MediaItem(id = sid, type = "Season",
+                            name = list.first().seasonName
+                                ?: "第 ${list.first().parentIndexNumber ?: 1} 季",
+                            indexNumber = list.first().parentIndexNumber)
+                    }.sortedBy { it.indexNumber ?: Int.MAX_VALUE }
+            }
+            if (selectedSeasonId == null) {
+                val cont = SeriesLogic.pickContinueEpisode(eps)
+                selectedSeasonId = cont?.seasonId
+                    ?: seasons?.firstOrNull { (it.indexNumber ?: 0) > 0 }?.id
+                    ?: seasons?.firstOrNull()?.id
+            }
+        }.onFailure { error = friendlyError(it) }
+    }
+
+    fun playEpisode(ep: MediaItem, cast: Boolean) {
+        if (ep.mediaSources.size > 1) pendingEpisode = ep to cast
+        else if (cast) onCast(ep, ep.mediaSources.firstOrNull())
+        else onPlay(ep, ep.mediaSources.firstOrNull())
+    }
+
+    val eps = episodes
+    val seas = seasons
+    when {
+        error != null -> ErrorBox(error!!) { reload++ }
+        eps == null || seas == null -> LoadingBox()
+        else -> {
+            val continueEp = SeriesLogic.pickContinueEpisode(eps)
+            val seasonEpisodes = eps.filter {
+                it.seasonId == selectedSeasonId ||
+                    (it.seasonId == null && "s${it.parentIndexNumber}" == selectedSeasonId)
+            }
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                Box(Modifier.fillMaxWidth().aspectRatio(if (isTv) 21f / 9f else 16f / 9f)
+                    .background(Surface2)) {
+                    api.imageUrl(series, "Backdrop", 1280)?.let {
+                        SafeAsyncImage(it, series.name, Modifier.matchParentSize())
+                    }
+                    TextButton(onClick = onBack, modifier = Modifier.padding(8.dp)) {
+                        Text("‹ 返回", color = Color.White, fontSize = 16.sp)
+                    }
+                }
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    Text(series.name, color = TextMain, fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold)
+                    val meta = listOfNotNull(
+                        series.productionYear?.toString(),
+                        series.communityRating?.let { "★ %.1f".format(it) },
+                        if (seas.isNotEmpty()) "共 ${seas.size} 季" else null,
+                        if (eps.isNotEmpty()) "共 ${eps.size} 集" else null,
+                        series.unplayedItemCount?.takeIf { it > 0 }?.let { "未看 $it 集" },
+                    ).joinToString("  ·  ")
+                    if (meta.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(meta, color = TextDim, fontSize = 14.sp)
+                    }
+                    if (continueEp != null) {
+                        Spacer(Modifier.height(18.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Button(onClick = { playEpisode(continueEp, cast = false) },
+                                modifier = Modifier.height(52.dp)) {
+                                val label = episodeLabel(continueEp)
+                                Text(
+                                    if (continueEp.playbackPositionTicks > 0 && !continueEp.played)
+                                        "▶ 继续观看 $label ${Ticks.formatDuration(continueEp.playbackPositionTicks)}"
+                                    else "▶ 播放 $label",
+                                    fontSize = 16.sp)
+                            }
+                            Button(onClick = { playEpisode(continueEp, cast = true) },
+                                modifier = Modifier.height(52.dp)) {
+                                Text("投屏", fontSize = 16.sp)
+                            }
+                        }
+                    }
+                    series.overview?.let {
+                        Spacer(Modifier.height(18.dp))
+                        Text(it, color = TextDim, fontSize = 15.sp, lineHeight = 22.sp,
+                            maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(Modifier.height(22.dp))
+                    Text("选集", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(seas) { season ->
+                            Chip(season.name.ifBlank { "第 ${season.indexNumber ?: ""} 季" },
+                                season.id == selectedSeasonId) {
+                                selectedSeasonId = season.id
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    if (seasonEpisodes.isEmpty()) {
+                        Text("这一季还没有集", color = TextDim, fontSize = 14.sp)
+                    }
+                    seasonEpisodes.forEach { ep ->
+                        EpisodeRow(api, ep, isTv) { playEpisode(ep, cast = false) }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    Spacer(Modifier.height(32.dp))
+                }
+            }
+        }
+    }
+
+    pendingEpisode?.let { (ep, cast) ->
+        AlertDialog(
+            onDismissRequest = { pendingEpisode = null },
+            title = { Text("选择版本 · ${episodeLabel(ep)}") },
+            text = {
+                Column {
+                    ep.mediaSources.forEachIndexed { index, source ->
+                        TextButton(onClick = {
+                            pendingEpisode = null
+                            if (cast) onCast(ep, source) else onPlay(ep, source)
+                        }) {
+                            Text(source.name ?: "版本 ${index + 1}", color = TextMain)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { pendingEpisode = null }) { Text("取消") }
+            },
+        )
+    }
+}
+
+private fun episodeLabel(ep: MediaItem): String {
+    val s = ep.parentIndexNumber?.let { "S$it" } ?: ""
+    val e = ep.indexNumber?.let { "E$it" } ?: ""
+    return listOf(s + e, ep.name).filter { it.isNotBlank() }.joinToString(" ")
+}
+
+@Composable
+private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean, onClick: () -> Unit) {
+    FocusableCard(onClick = onClick) {
+        Row(Modifier.fillMaxWidth().padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(if (isTv) 190.dp else 140.dp).aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(8.dp)).background(Surface2)) {
+                api.imageUrl(ep, "Primary", 480)?.let {
+                    SafeAsyncImage(it, ep.name, Modifier.matchParentSize())
+                }
+                if (ep.progressFraction > 0f && !ep.played) {
+                    LinearProgressIndicator(
+                        progress = { ep.progressFraction },
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                        color = Accent, trackColor = Color.Black.copy(alpha = 0.5f),
+                    )
+                }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    listOfNotNull(
+                        ep.indexNumber?.let { "第 $it 集" },
+                        ep.name.ifBlank { null },
+                    ).joinToString(" · "),
+                    color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val meta = listOfNotNull(
+                    Ticks.formatDuration(ep.runTimeTicks).ifBlank { null },
+                    if (ep.played) "✓ 已看" else null,
+                    if (!ep.played && ep.progressFraction > 0f)
+                        "看到 ${(ep.progressFraction * 100).toInt()}%" else null,
+                    ep.communityRating?.let { "★ %.1f".format(it) },
+                ).joinToString("  ·  ")
+                if (meta.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(meta, color = if (ep.played) Accent else TextDim, fontSize = 13.sp)
+                }
+                ep.overview?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, color = TextDim, fontSize = 13.sp, lineHeight = 18.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
