@@ -19,6 +19,7 @@ data class MediaItem(
     val parentIndexNumber: Int? = null,
     val playbackPositionTicks: Long = 0,
     val played: Boolean = false,
+    val isFavorite: Boolean = false,
     val unplayedItemCount: Int? = null,
     val playedPercentage: Double? = null,
     val mediaSources: List<MediaSource> = emptyList(),
@@ -137,4 +138,99 @@ object SeriesLogic {
         episode.mediaSources.firstOrNull {
             preferredSourceName != null && it.name == preferredSourceName
         } ?: episode.mediaSources.firstOrNull()
+}
+
+
+/** 媒体库排序方式（label 显示在界面，sortBy/sortOrder 是服务器参数）。 */
+enum class LibrarySort(val label: String, val sortBy: String, val sortOrder: String) {
+    NameAsc("名称 ↑", "SortName", "Ascending"),
+    NameDesc("名称 ↓", "SortName", "Descending"),
+    DateCreatedDesc("最近添加", "DateCreated", "Descending"),
+    ProductionYearDesc("年份 ↓", "ProductionYear", "Descending"),
+    ProductionYearAsc("年份 ↑", "ProductionYear", "Ascending"),
+    CommunityRatingDesc("评分 ↓", "CommunityRating", "Descending"),
+    PremiereDateDesc("首映日期 ↓", "PremiereDate", "Descending"),
+}
+
+/** 媒体库观看状态/收藏筛选；isPlayed 为 null 表示不按已看状态过滤。 */
+enum class LibraryFilter(val label: String, val isPlayed: Boolean?,
+                         val isFavorite: Boolean = false) {
+    All("全部", null),
+    Unplayed("未看", false),
+    Played("已看", true),
+    Favorite("收藏", null, isFavorite = true),
+}
+
+/**
+ * 媒体库查询（纯逻辑，可单测）：分页 + 排序 + 筛选拼成 items 接口参数。
+ * 一部剧一张卡：IncludeItemTypes 只含 Movie/Series/Video，不含 Episode，
+ * 单集不会平铺进媒体库（P0-1 规则）。
+ */
+data class LibraryQuery(
+    val sort: LibrarySort = LibrarySort.NameAsc,
+    val filter: LibraryFilter = LibraryFilter.All,
+    val year: Int? = null,
+    val includeItemTypes: List<String> = listOf("Movie", "Series", "Video"),
+) {
+    fun queryParams(parentId: String, startIndex: Int, limit: Int): Map<String, String> {
+        val params = linkedMapOf(
+            "ParentId" to parentId,
+            "Recursive" to "true",
+            "IncludeItemTypes" to includeItemTypes.joinToString(","),
+            "SortBy" to sort.sortBy,
+            "SortOrder" to sort.sortOrder,
+            "StartIndex" to startIndex.coerceAtLeast(0).toString(),
+            "Limit" to limit.coerceAtLeast(1).toString(),
+            "EnableTotalRecordCount" to "true",
+            "EnableUserData" to "true",
+            "ImageTypeLimit" to "1",
+            "Fields" to "Overview,MediaSources",
+        )
+        filter.isPlayed?.let { params["IsPlayed"] = it.toString() }
+        if (filter.isFavorite) params["IsFavorite"] = "true"
+        year?.let { params["Years"] = it.toString() }
+        return params
+    }
+
+    fun toQueryString(parentId: String, startIndex: Int, limit: Int): String =
+        queryParams(parentId, startIndex, limit).entries
+            .joinToString("&") { "${it.key}=${it.value}" }
+}
+
+/** 一页媒体库结果：条目 + 服务器返回的总数（供界面显示计数、判断是否到底）。 */
+data class ItemsPage(
+    val items: List<MediaItem>,
+    val totalRecordCount: Int,
+    val startIndex: Int,
+)
+
+/** 媒体库分页状态逻辑（纯函数，可单测）。 */
+object LibraryPaging {
+    const val PAGE_SIZE = 60
+
+    /** 还有下一页吗：已加载数小于总数；总数未知（<=0）时按本页是否满页判断。 */
+    fun hasMore(loadedCount: Int, totalRecordCount: Int, lastPageSize: Int): Boolean =
+        if (totalRecordCount > 0) loadedCount < totalRecordCount
+        else lastPageSize >= PAGE_SIZE
+
+    /** 下一页的 StartIndex；没有下一页返回 null。 */
+    fun nextStartIndex(loadedCount: Int, totalRecordCount: Int,
+                       lastPageSize: Int): Int? =
+        if (hasMore(loadedCount, totalRecordCount, lastPageSize)) loadedCount else null
+
+    /**
+     * 滚到接近底部时触发下一页：最后一个可见下标进入末尾 threshold 条内，
+     * 且不在加载中、还有下一页。列表为空或还没布局（lastVisible<0）不触发。
+     */
+    fun shouldLoadMore(lastVisibleIndex: Int, loadedCount: Int,
+                       hasMore: Boolean, loading: Boolean,
+                       threshold: Int = 12): Boolean =
+        hasMore && !loading && loadedCount > 0 && lastVisibleIndex >= 0 &&
+            lastVisibleIndex >= loadedCount - threshold
+
+    /** 合并新一页：按 id 去重（服务器数据变动时分页可能重叠），保序。 */
+    fun mergePage(existing: List<MediaItem>, page: List<MediaItem>): List<MediaItem> {
+        val seen = existing.mapTo(mutableSetOf()) { it.id }
+        return existing + page.filter { seen.add(it.id) }
+    }
 }

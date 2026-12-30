@@ -118,13 +118,34 @@ class EmbyApi(private val session: ServerSession?) {
         return Parser.parseItems(raw)
     }
 
-    suspend fun items(parentId: String, limit: Int = 100, startIndex: Int = 0): List<MediaItem> {
+    suspend fun items(parentId: String, limit: Int = 100, startIndex: Int = 0): List<MediaItem> =
+        itemsPage(parentId, LibraryQuery(), startIndex, limit).items
+
+    /**
+     * 媒体库分页查询：StartIndex/Limit 分页，SortBy/SortOrder 排序，
+     * IsPlayed/IsFavorite/Years 筛选；返回条目与 TotalRecordCount 总数。
+     */
+    suspend fun itemsPage(parentId: String, query: LibraryQuery,
+                          startIndex: Int = 0,
+                          limit: Int = LibraryPaging.PAGE_SIZE): ItemsPage {
         val s = requireSession()
         val raw = requestRaw("GET",
-            "/Users/${s.userId}/Items?ParentId=$parentId&Recursive=true" +
-            "&IncludeItemTypes=Movie,Series,Video&SortBy=SortName&SortOrder=Ascending" +
-            "&StartIndex=$startIndex&Limit=$limit&EnableTotalRecordCount=true&ImageTypeLimit=1&Fields=Overview,MediaSources")
-        return Parser.parseItems(raw)
+            "/Users/${s.userId}/Items?" + query.toQueryString(parentId, startIndex, limit))
+        return Parser.parseItemsPage(raw, startIndex)
+    }
+
+    /**
+     * 媒体库里有哪些年份（供年份筛选 Chip）。走服务器 Filters 接口；
+     * 服务器不支持/失败时返回空，界面就不显示年份行，不阻断浏览。
+     */
+    suspend fun libraryYears(parentId: String): List<Int> {
+        val s = requireSession()
+        val raw = runCatching {
+            requestRaw("GET",
+                "/Items/Filters?UserId=${s.userId}&ParentId=$parentId&Recursive=true" +
+                "&IncludeItemTypes=Movie,Series,Video")
+        }.getOrNull() ?: return emptyList()
+        return Parser.parseYears(raw)
     }
 
     suspend fun itemDetail(itemId: String): MediaItem {
@@ -295,6 +316,30 @@ class EmbyApi(private val session: ServerSession?) {
             }
         }
 
+        /** 分页响应：{Items:[...], TotalRecordCount:N, StartIndex:M}；缺总数时退回本页条数。 */
+        fun parseItemsPage(raw: Any?, requestedStartIndex: Int = 0): ItemsPage {
+            val items = parseItems(raw)
+            val obj = when (raw) {
+                is JSONObject -> raw
+                is String -> runCatching {
+                    org.json.JSONTokener(raw).nextValue() as? JSONObject
+                }.getOrNull()
+                else -> null
+            }
+            val total = obj?.optInt("TotalRecordCount")?.takeIf { obj.has("TotalRecordCount") }
+                ?: items.size
+            val start = obj?.optInt("StartIndex")?.takeIf { obj.has("StartIndex") }
+                ?: requestedStartIndex
+            return ItemsPage(items, total, start)
+        }
+
+        /** Filters 响应里的 Years 数组（降序、去重）；形态不对返回空。 */
+        fun parseYears(raw: Any?): List<Int> {
+            val array = (raw as? JSONObject)?.optJSONArray("Years") ?: return emptyList()
+            return (0 until array.length()).map { array.optInt(it) }
+                .filter { it > 0 }.distinct().sortedDescending()
+        }
+
         fun parseLibraries(raw: Any?): List<LibraryView> {
             val array = when (raw) {
                 is JSONArray -> raw
@@ -337,6 +382,7 @@ class EmbyApi(private val session: ServerSession?) {
             parentIndexNumber = j.optInt("ParentIndexNumber").takeIf { j.has("ParentIndexNumber") },
             playbackPositionTicks = userData?.optLong("PlaybackPositionTicks") ?: 0,
             played = userData?.optBoolean("Played") ?: false,
+            isFavorite = userData?.optBoolean("IsFavorite") ?: false,
             unplayedItemCount = userData?.optInt("UnplayedItemCount")
                 ?.takeIf { userData.has("UnplayedItemCount") },
             playedPercentage = userData?.optDouble("PlayedPercentage")

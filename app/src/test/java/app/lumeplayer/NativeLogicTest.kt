@@ -5,6 +5,10 @@ import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaStream
+import app.lumeplayer.data.LibraryFilter
+import app.lumeplayer.data.LibraryPaging
+import app.lumeplayer.data.LibraryQuery
+import app.lumeplayer.data.LibrarySort
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.Ticks
 import app.lumeplayer.data.UpdateManager
@@ -455,5 +459,101 @@ class NativeLogicTest {
         assertEquals(1, ep.indexNumber)
         assertEquals(0.37f, ep.progressFraction, 0.001f)
         assertEquals(5, items[1].unplayedItemCount)
+    }
+
+    @Test fun libraryQueryDefaultsKeepOneCardPerSeries() {
+        val params = LibraryQuery().queryParams("lib1", 0, 60)
+        assertEquals("lib1", params["ParentId"])
+        // 一部剧一张卡：不含 Episode，单集不平铺
+        assertEquals("Movie,Series,Video", params["IncludeItemTypes"])
+        assertEquals("SortName", params["SortBy"])
+        assertEquals("Ascending", params["SortOrder"])
+        assertEquals("0", params["StartIndex"])
+        assertEquals("60", params["Limit"])
+        assertEquals("true", params["EnableTotalRecordCount"])
+        // 全部筛选不带已看/收藏/年份参数
+        assertFalse(params.containsKey("IsPlayed"))
+        assertFalse(params.containsKey("IsFavorite"))
+        assertFalse(params.containsKey("Years"))
+    }
+
+    @Test fun libraryQuerySortAndFilterParams() {
+        val q = LibraryQuery(sort = LibrarySort.CommunityRatingDesc,
+            filter = LibraryFilter.Unplayed, year = 2024)
+        val params = q.queryParams("lib1", 120, 60)
+        assertEquals("CommunityRating", params["SortBy"])
+        assertEquals("Descending", params["SortOrder"])
+        assertEquals("false", params["IsPlayed"])
+        assertEquals("2024", params["Years"])
+        assertEquals("120", params["StartIndex"])
+        assertTrue(q.toQueryString("lib1", 120, 60)
+            .contains("SortBy=CommunityRating&SortOrder=Descending"))
+        // 每种排序都有服务器参数；已看/收藏筛选各自成参
+        for (sort in LibrarySort.values()) {
+            assertTrue(sort.sortBy.isNotBlank() && sort.sortOrder.isNotBlank())
+        }
+        assertEquals("true", LibraryQuery(filter = LibraryFilter.Played)
+            .queryParams("l", 0, 60)["IsPlayed"])
+        val fav = LibraryQuery(filter = LibraryFilter.Favorite)
+            .queryParams("l", 0, 60)
+        assertEquals("true", fav["IsFavorite"])
+        assertFalse(fav.containsKey("IsPlayed"))
+        assertEquals("DateCreated", LibrarySort.DateCreatedDesc.sortBy)
+        assertEquals("ProductionYear", LibrarySort.ProductionYearDesc.sortBy)
+        assertEquals("PremiereDate", LibrarySort.PremiereDateDesc.sortBy)
+    }
+
+    @Test fun libraryPagingHasMoreAndNextStart() {
+        assertTrue(LibraryPaging.hasMore(60, 250, 60))
+        assertEquals(60, LibraryPaging.nextStartIndex(60, 250, 60))
+        assertFalse(LibraryPaging.hasMore(250, 250, 10))
+        assertEquals(null, LibraryPaging.nextStartIndex(250, 250, 10))
+        // 总数未知时按本页是否满页判断
+        assertTrue(LibraryPaging.hasMore(60, 0, LibraryPaging.PAGE_SIZE))
+        assertFalse(LibraryPaging.hasMore(70, 0, 10))
+    }
+
+    @Test fun libraryPagingShouldLoadMoreNearBottomOnly() {
+        // 滚到末尾 12 条内触发；靠前、加载中、无下一页、未布局都不触发
+        assertTrue(LibraryPaging.shouldLoadMore(55, 60, true, false))
+        assertFalse(LibraryPaging.shouldLoadMore(10, 60, true, false))
+        assertFalse(LibraryPaging.shouldLoadMore(59, 60, true, true))
+        assertFalse(LibraryPaging.shouldLoadMore(59, 60, false, false))
+        assertFalse(LibraryPaging.shouldLoadMore(-1, 60, true, false))
+        assertFalse(LibraryPaging.shouldLoadMore(0, 0, true, false))
+    }
+
+    @Test fun libraryPagingMergeDedupesById() {
+        val a = MediaItem(id = "a", name = "A", type = "Movie")
+        val b = MediaItem(id = "b", name = "B", type = "Series")
+        val c = MediaItem(id = "c", name = "C", type = "Movie")
+        assertEquals(listOf("a", "b", "c"),
+            LibraryPaging.mergePage(listOf(a, b), listOf(b, c)).map { it.id })
+    }
+
+    @Test fun itemsPageParsesTotalCountAndFavorite() {
+        val json = """{"Items":[
+          {"Id":"m1","Name":"片一","Type":"Movie","ProductionYear":2024,
+           "UserData":{"Played":true,"IsFavorite":true}},
+          {"Id":"s1","Name":"剧一","Type":"Series","UserData":{"Played":false}}
+        ],"TotalRecordCount":250,"StartIndex":60}"""
+        val page = EmbyApi.Parser.parseItemsPage(json, requestedStartIndex = 60)
+        assertEquals(2, page.items.size)
+        assertEquals(250, page.totalRecordCount)
+        assertEquals(60, page.startIndex)
+        assertTrue(page.items[0].isFavorite)
+        assertFalse(page.items[1].isFavorite)
+        // 缺总数时退回本页条数，不崩
+        val bare = EmbyApi.Parser.parseItemsPage("""{"Items":[]}""")
+        assertEquals(0, bare.totalRecordCount)
+    }
+
+    @Test fun libraryYearsParseDescending() {
+        val years = EmbyApi.Parser.parseYears(
+            org.json.JSONObject("""{"Years":[2020,2024,2024,0,2022]}"""))
+        assertEquals(listOf(2024, 2022, 2020), years)
+        assertEquals(emptyList<Int>(), EmbyApi.Parser.parseYears(null))
+        assertEquals(emptyList<Int>(),
+            EmbyApi.Parser.parseYears(org.json.JSONObject("""{}""")))
     }
 }
