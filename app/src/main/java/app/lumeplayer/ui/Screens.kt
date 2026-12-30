@@ -565,7 +565,7 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                 .onSuccess { page ->
                     if (gen == generation.value) {
                         items = LibraryPaging.mergePage(items, page.items)
-                        serverTotal = page.totalRecordCount
+                        total = page.totalRecordCount
                         nextStart = page.startIndex + page.items.size
                         lastPageSize = page.items.size
                     }
@@ -1642,7 +1642,7 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
                 .onSuccess { page ->
                     if (gen == generation.value) {
                         items = LibraryPaging.mergePage(items, page.items)
-                        serverTotal = page.totalRecordCount
+                        total = page.totalRecordCount
                         nextStart = page.startIndex + page.items.size
                         lastPageSize = page.items.size
                     }
