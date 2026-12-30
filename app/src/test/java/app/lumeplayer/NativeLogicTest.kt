@@ -28,6 +28,8 @@ import app.lumeplayer.player.EngineSelector
 import app.lumeplayer.player.SubtitleLogic
 import app.lumeplayer.player.TrackOption
 import app.lumeplayer.player.TrackSelectionLogic
+import app.lumeplayer.ui.GestureKind
+import app.lumeplayer.ui.PlayerGestureLogic
 import app.lumeplayer.ui.PlayerKeyAction
 import app.lumeplayer.ui.PlayerOrientation
 import app.lumeplayer.ui.PlayerOrientationLogic
@@ -946,5 +948,76 @@ class NativeLogicTest {
             query = "京",
         )
         assertEquals(listOf("p1"), people.map { it.id })
+    }
+
+    @Test fun gestureClassifyDirection() {
+        val w = 1000f; val th = 40f
+        // 横滑 seek（左右半屏都一样）
+        assertEquals(GestureKind.Seek,
+            PlayerGestureLogic.classify(200f, 30f, 200f, w, th))
+        assertEquals(GestureKind.Seek,
+            PlayerGestureLogic.classify(-200f, -30f, 800f, w, th))
+        // 左半屏上下滑亮度、右半屏音量
+        assertEquals(GestureKind.Brightness,
+            PlayerGestureLogic.classify(20f, -200f, 200f, w, th))
+        assertEquals(GestureKind.Volume,
+            PlayerGestureLogic.classify(-20f, 200f, 800f, w, th))
+        // 位移太小或斜滑方向不占优：不定性
+        assertEquals(GestureKind.None,
+            PlayerGestureLogic.classify(10f, 10f, 200f, w, th))
+        assertEquals(GestureKind.None,
+            PlayerGestureLogic.classify(100f, 100f, 200f, w, th))
+    }
+
+    @Test fun gestureSeekTarget() {
+        // 长片整屏滑动约 2 分钟，半屏 1 分钟
+        assertEquals(160_000L, PlayerGestureLogic.seekTargetMs(
+            100_000, 500f, 1000f, 3_600_000))
+        assertEquals(40_000L, PlayerGestureLogic.seekTargetMs(
+            100_000, -500f, 1000f, 3_600_000))
+        // 夹在片头/片尾内
+        assertEquals(0L, PlayerGestureLogic.seekTargetMs(
+            10_000, -1000f, 1000f, 3_600_000))
+        assertEquals(3_600_000L, PlayerGestureLogic.seekTargetMs(
+            3_590_000, 1000f, 1000f, 3_600_000))
+        // 短片整屏封顶为片长一半，不一滑到尾
+        assertEquals(45_000L, PlayerGestureLogic.seekTargetMs(
+            0, 1000f, 1000f, 90_000))
+        // 片长未知不乱跳
+        assertEquals(5_000L, PlayerGestureLogic.seekTargetMs(5_000, 500f, 1000f, 0))
+    }
+
+    @Test fun gestureBrightnessVolumeFraction() {
+        // 上滑增大、下滑减小，夹在 0..1
+        assertEquals(0.75f, PlayerGestureLogic.adjustedFraction(0.5f, -250f, 1000f), 0.001f)
+        assertEquals(0.25f, PlayerGestureLogic.adjustedFraction(0.5f, 250f, 1000f), 0.001f)
+        assertEquals(1f, PlayerGestureLogic.adjustedFraction(0.9f, -500f, 1000f), 0.001f)
+        assertEquals(0f, PlayerGestureLogic.adjustedFraction(0.1f, 500f, 1000f), 0.001f)
+    }
+
+    @Test fun playbackSpeedStepsAndMemoryNormalize() {
+        // 档位齐全：0.5 到 3，含 0.75/1.75/2.5
+        assertEquals(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f),
+            PlayerGestureLogic.SPEEDS)
+        assertEquals(1.25f, PlayerGestureLogic.nextSpeed(1f))
+        assertEquals(0.5f, PlayerGestureLogic.nextSpeed(3f))
+        // 记忆值归一到最近档，脏数据不崩
+        assertEquals(1.5f, PlayerGestureLogic.normalizeSpeed(1.4f))
+        assertEquals(3f, PlayerGestureLogic.normalizeSpeed(99f))
+        assertEquals(0.5f, PlayerGestureLogic.normalizeSpeed(0f))
+        assertEquals("1x", PlayerGestureLogic.formatSpeed(1f))
+        assertEquals("1.25x", PlayerGestureLogic.formatSpeed(1.25f))
+        assertEquals("0.5x", PlayerGestureLogic.formatSpeed(0.5f))
+    }
+
+    @Test fun longPressSpeedSides() {
+        // 左半屏慢放 0.5，右半屏用设置倍率
+        assertEquals(0.5f, PlayerGestureLogic.longPressSpeed(100f, 1000f, 2f))
+        assertEquals(2f, PlayerGestureLogic.longPressSpeed(900f, 1000f, 2f))
+        assertEquals(2.5f, PlayerGestureLogic.longPressSpeed(900f, 1000f, 2.5f))
+        // 设置倍率循环与归一
+        assertEquals(2f, PlayerGestureLogic.nextLongPressSpeed(1.5f))
+        assertEquals(1.5f, PlayerGestureLogic.nextLongPressSpeed(3f))
+        assertEquals(2f, PlayerGestureLogic.normalizeLongPressSpeed(1.9f))
     }
 }
