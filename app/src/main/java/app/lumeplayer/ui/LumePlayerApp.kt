@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,6 +52,8 @@ import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.SavedServer
 import app.lumeplayer.data.DownloadManager
 import app.lumeplayer.data.SessionStore
+import app.lumeplayer.data.MusicLogic
+import app.lumeplayer.player.MusicPlayer
 
 sealed interface Screen {
     data object Home : Screen
@@ -58,6 +61,9 @@ sealed interface Screen {
     data object Search : Screen
     data object Settings : Screen
     data object Downloads : Screen
+    data object Music : Screen
+    data class MusicCollection(val item: MediaItem) : Screen
+    data object MusicPlayerScreen : Screen
     data class LibraryItems(val library: LibraryView) : Screen
     data class Detail(val itemId: String,
                       val serverKey: String = "") : Screen
@@ -173,12 +179,20 @@ fun LumePlayerApp() {
                                             item.serverKey))
                                 }
                             },
-                            onLibrary = { navigate(Screen.LibraryItems(it)) })
+                            onLibrary = { if (MusicLogic.isMusicLibrary(it.collectionType)) switchTab(Screen.Music) else navigate(Screen.LibraryItems(it)) })
                         Screen.Libraries -> LibrariesScreen(hub, isTv,
-                            onLibrary = { navigate(Screen.LibraryItems(it)) })
+                            onLibrary = { if (MusicLogic.isMusicLibrary(it.collectionType)) switchTab(Screen.Music) else navigate(Screen.LibraryItems(it)) })
                         Screen.Search -> SearchScreen(hub, isTv,
                             onItem = { navigate(Screen.Detail(it.id, it.serverKey)) },
                             onPerson = { navigate(Screen.PersonWorks(it)) })
+                        Screen.Music -> MusicScreen(hub, isTv,
+                            onCollection = { navigate(Screen.MusicCollection(it)) })
+                        is Screen.MusicCollection -> MusicCollectionScreen(
+                            hub, screen.item, isTv,
+                            onCollection = { navigate(Screen.MusicCollection(it)) },
+                            onBack = ::goBack)
+                        Screen.MusicPlayerScreen -> MusicPlayerScreen(
+                            hub, isTv, onBack = ::goBack)
                         Screen.Downloads -> DownloadsScreen(hub, isTv,
                             onPlay = { item, source ->
                                 navigate(Screen.Player(item, source))
@@ -233,8 +247,8 @@ fun LumePlayerApp() {
                             }, onBack = ::goBack)
                         is Screen.Detail -> DetailScreen(hub.apiFor(screen.serverKey),
                             screen.itemId, isTv,
-                            onPlay = { item, source -> navigate(Screen.Player(item, source)) },
-                            onCast = { item, source -> navigate(Screen.Cast(item, source)) },
+                            onPlay = { item, source -> MusicPlayer.stopAndClear(); navigate(Screen.Player(item, source)) },
+                            onCast = { item, source -> MusicPlayer.stopAndClear(); navigate(Screen.Cast(item, source)) },
                             // 相似推荐点进详情：压栈新详情，返回回到当前详情
                             onItem = { item -> navigate(
                                 Screen.Detail(item.id, item.serverKey)) },
@@ -270,6 +284,11 @@ fun LumePlayerApp() {
                         ) { screen -> screenContent(screen) }
                     }
                 }
+                if (!inPlayer && current !is Screen.MusicPlayerScreen &&
+                    MusicPlayer.hasQueue) {
+                    MusicMiniBar(hub,
+                        onOpen = { navigate(Screen.MusicPlayerScreen) })
+                }
                 if (!isTv && !inPlayer) {
                     PhoneBottomNav(current, onSelect = ::switchTab)
                 }
@@ -285,6 +304,7 @@ private val navEntries = listOf(
     NavEntry(Screen.Home, "首页", Icons.Filled.Home),
     NavEntry(Screen.Libraries, "媒体库", Icons.Filled.LibraryBooks),
     NavEntry(Screen.Search, "搜索", Icons.Filled.Search),
+    NavEntry(Screen.Music, "音乐", Icons.Filled.MusicNote),
     NavEntry(Screen.Downloads, "下载", Icons.Filled.Download),
     NavEntry(Screen.Settings, "设置", Icons.Filled.Settings),
 )
