@@ -1218,4 +1218,60 @@ class NativeLogicTest {
         assertEquals(choice, app.lumeplayer.data.SubtitleChoiceLogic.decode(
             app.lumeplayer.data.SubtitleChoiceLogic.encode(choice)))
     }
+
+    @Test fun seriesAudioAndSpeedPreferenceLogic() {
+        val logic = app.lumeplayer.data.PlaybackPreferenceLogic
+        assertEquals("series_s1", logic.seriesKey("s1"))
+        assertEquals(null, logic.seriesKey(" "))
+        val pref = app.lumeplayer.data.AudioTrackPreference(
+            language = "jpn", codec = "eac3", channels = 6, ordinal = 1)
+        assertEquals(pref, logic.decodeAudio(logic.encodeAudio(pref)))
+        assertEquals(null, logic.decodeAudio("bad"))
+
+        // 下一集轨道顺序变了：仍按语言+编码+声道找到日语 E-AC-3 5.1
+        val candidates = listOf(
+            app.lumeplayer.data.AudioTrackCandidate("chi", "aac", 2),
+            app.lumeplayer.data.AudioTrackCandidate("ja", "aac", 2),
+            app.lumeplayer.data.AudioTrackCandidate("jpn", "ec-3", 6),
+        )
+        assertEquals(2, logic.pickAudioIndex(pref, candidates))
+        // 语言全部对不上时不强选，避免切到完全不同的语言
+        assertEquals(-1, logic.pickAudioIndex(pref, listOf(
+            app.lumeplayer.data.AudioTrackCandidate("eng", "eac3", 6))))
+        // 无语言信息时靠编码+声道兜底
+        assertEquals(1, logic.pickAudioIndex(
+            app.lumeplayer.data.AudioTrackPreference(
+                codec = "truehd", channels = 8, ordinal = 0),
+            listOf(
+                app.lumeplayer.data.AudioTrackCandidate(null, "aac", 2),
+                app.lumeplayer.data.AudioTrackCandidate(null, "mlp", 8),
+            )))
+        assertEquals("zh", logic.canonicalLanguage("chi"))
+        assertEquals("eac3", logic.canonicalCodec("EC-3"))
+    }
+
+    @Test fun playbackNegotiationTranscodingUrl() {
+        val json = """{"PlaySessionId":"sess1","MediaSources":[
+          {"Id":"src1","SupportsDirectPlay":true,
+           "SupportsTranscoding":true,
+           "TranscodingUrl":"/Videos/item1/master.m3u8?MediaSourceId=src1"},
+          {"Id":"src2","SupportsDirectPlay":false,
+           "SupportsTranscoding":true,
+           "TranscodingUrl":"https://example.test/hls/master.m3u8"}]}"""
+        val first = EmbyApi.Parser.parsePlaybackNegotiation(
+            json, "src1", "http://192.168.1.10:8096/emby")!!
+        assertEquals("sess1", first.playSessionId)
+        assertEquals("src1", first.mediaSourceId)
+        assertEquals(
+            "http://192.168.1.10:8096/emby/Videos/item1/master.m3u8?MediaSourceId=src1",
+            first.transcodingUrl)
+        assertTrue(first.supportsTranscoding)
+        val second = EmbyApi.Parser.parsePlaybackNegotiation(
+            json, "src2", "http://192.168.1.10:8096")!!
+        assertEquals("https://example.test/hls/master.m3u8",
+            second.transcodingUrl)
+        assertFalse(second.supportsDirectPlay)
+        assertEquals(null, EmbyApi.Parser.parsePlaybackNegotiation(
+            """{"MediaSources":[]}""", null, "http://x"))
+    }
 }
