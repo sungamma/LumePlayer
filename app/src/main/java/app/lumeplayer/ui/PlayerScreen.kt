@@ -9,6 +9,14 @@ import android.os.Looper
 import android.view.SurfaceView
 import android.view.WindowManager
 import android.app.Activity
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.drawable.Icon
+import android.util.Rational
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -114,6 +122,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
+// 画中画远程操作广播
+private const val PIP_ACTION = "app.lumeplayer.PIP_ACTION"
+private const val PIP_EXTRA = "pip_code"
+private const val PIP_TOGGLE = 1
+private const val PIP_REWIND = 2
+private const val PIP_FORWARD = 3
+
 /**
  * 统一播放界面：按杜比判定选引擎（mpv / DV），App 内播放不跳转。
  * 手机触摸点按显隐控制层；TV 遥控器分工（见 PlayerRemoteLogic）：
@@ -179,6 +194,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         mutableStateOf(OrientationMode.fromStorage(
             playerSettings.orientationMode))
     }
+    // 画中画：小窗中隐藏控制栏/手势，只留画面与字幕
+    var isInPip by remember { mutableStateOf(false) }
     // 锁屏：锁定后隐藏控制栏与手势，点按只显示解锁按钮，防误触
     var locked by remember { mutableStateOf(false) }
     var unlockVisible by remember { mutableStateOf(false) }
@@ -235,6 +252,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
 
     // 手势检测器读最新状态（不因状态变化重启检测器）
     val lockedState = rememberUpdatedState(locked)
+    val pipState = rememberUpdatedState(isInPip)
     val controlsVisibleState = rememberUpdatedState(controlsVisible)
     val nextPromptState = rememberUpdatedState(nextPrompt)
     val positionState = rememberUpdatedState(positionMs)
@@ -246,7 +264,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
 
     /** 手势是否生效：手机、设置开启、未锁屏、无对话框/下一集卡片/错误页。 */
     fun gesturesActive(): Boolean =
-        !isTv && gesturesEnabled && !lockedState.value &&
+        !isTv && gesturesEnabled && !lockedState.value && !pipState.value &&
             nextPromptState.value == null && errorState.value == null &&
             trackDialogState.value == null && !episodeDialogState.value
 
@@ -646,7 +664,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             globalOutroSec = manualOutroSec,
         )
     }
-    val activeSkip = if (error == null && nextPrompt == null && !locked)
+    val activeSkip = if (error == null && nextPrompt == null && !locked &&
+        !isInPip)
         SkipLogic.activeAt(skipSegments, positionMs) else null
     // TV：跳过按钮出现时焦点落上去（确认键即跳），消失后交还根节点/控制栏
     LaunchedEffect(activeSkip?.kind, isTv) {
@@ -712,6 +731,83 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         am.setStreamVolume(AudioManager.STREAM_MUSIC,
             (fraction.coerceIn(0f, 1f) * max).toInt(), 0)
+    }
+
+    // 画中画：远程操作（播放/暂停、±10 秒）经广播回调到引擎；
+    // 参数随播放状态更新，小窗按钮图标跟随播放/暂停
+    fun pipParams(): PictureInPictureParams {
+        val (num, den) = PipLogic.aspectRational(
+            videoAspect.takeIf { it > 0f })
+        fun action(code: Int, title: String, iconRes: Int): RemoteAction {
+            val intent = Intent(PIP_ACTION).setPackage(context.packageName)
+                .putExtra(PIP_EXTRA, code)
+            val pending = PendingIntent.getBroadcast(
+                context, code, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE)
+            return RemoteAction(
+                Icon.createWithResource(context, iconRes), title, title,
+                pending)
+        }
+        return PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(num, den))
+            .setActions(listOf(
+                action(PIP_REWIND, "后退10秒",
+                    android.R.drawable.ic_media_rew),
+                action(PIP_TOGGLE, if (playing) "暂停" else "播放",
+                    if (playing) android.R.drawable.ic_media_pause
+                    else android.R.drawable.ic_media_play),
+                action(PIP_FORWARD, "快进10秒",
+                    android.R.drawable.ic_media_ff),
+            ))
+            .build()
+    }
+    fun enterPip() {
+        if (isTv) return
+        runCatching { activity?.enterPictureInPictureMode(pipParams()) }
+            .onFailure { PlaybackLog.log("pip enter failed: ${it.message}") }
+    }
+    // 播放状态变化时刷新 PiP 参数（按钮图标/宽高比）
+    LaunchedEffect(playing, isInPip, videoAspect) {
+        if (isInPip) runCatching {
+            activity?.setPictureInPictureParams(pipParams())
+        }
+    }
+    DisposableEffect(Unit) {
+        PipBridge.shouldAutoEnter = {
+            PipLogic.shouldAutoEnter(isTv, playing, locked)
+        }
+        PipBridge.enterPip = { enterPip() }
+        PipBridge.onPipModeChanged = { inPip ->
+            isInPip = inPip
+            if (inPip) controlsVisible = false
+            PlaybackLog.log("pip mode=$inPip")
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                when (intent?.getIntExtra(PIP_EXTRA, 0)) {
+                    PIP_TOGGLE ->
+                        if (playing) engine.pause() else engine.play()
+                    PIP_REWIND -> engine.seekTo(positionMs - 10_000)
+                    PIP_FORWARD -> engine.seekTo(positionMs + 10_000)
+                }
+            }
+        }
+        runCatching {
+            context.registerReceiver(receiver, IntentFilter(PIP_ACTION),
+                Context.RECEIVER_NOT_EXPORTED)
+        }
+        onDispose {
+            PipBridge.reset()
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+    // shouldAutoEnter 读的是注册时捕获的状态，播放/锁屏变化时刷新
+    SideEffect {
+        PipBridge.shouldAutoEnter = {
+            PipLogic.shouldAutoEnter(isTv, playing, locked)
+        }
+        PipBridge.enterPip = { enterPip() }
     }
 
     DisposableEffect(Unit) {
@@ -974,7 +1070,9 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 // 因 positionMs 等变化重启检测器。
                 detectTapGestures(
                     onTap = {
-                        if (lockedState.value) {
+                        if (pipState.value) {
+                            // PiP 小窗点按由系统接管，不呼出控制栏
+                        } else if (lockedState.value) {
                             unlockVisible = !unlockVisible
                         } else if (nextPromptState.value == null) {
                             // 下一集卡片显示时点按不呼出控制栏，避免盖住卡片
@@ -1172,7 +1270,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 }
             }
         }
-        if (controlsVisible && error == null && !locked) {
+        if (controlsVisible && error == null && !locked && !isInPip) {
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(Color.Black.copy(alpha = 0.65f)).padding(16.dp)
@@ -1268,6 +1366,10 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                                 OrientationMode.Portrait ->
                                     "方向：锁定竖屏"
                             }
+                            controlsInteraction++
+                        }
+                        PlayerControlButton("🖼 画中画") {
+                            enterPip()
                             controlsInteraction++
                         }
                         PlayerControlButton("🔒 锁定") {
