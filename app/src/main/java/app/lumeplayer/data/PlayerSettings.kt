@@ -100,6 +100,33 @@ class PlayerSettings(context: Context) {
             SubtitleChoiceLogic.encode(choice)).apply()
     }
 
+    /** 按整部剧记住的音轨（语言/编码/声道/序号，跨季沿用）。 */
+    fun seriesAudioChoice(seriesId: String?): AudioTrackPreference? {
+        val key = PlaybackPreferenceLogic.seriesKey(seriesId) ?: return null
+        return PlaybackPreferenceLogic.decodeAudio(
+            prefs.getString("audio_choice_$key", null))
+    }
+
+    fun setSeriesAudioChoice(seriesId: String?,
+                             choice: AudioTrackPreference) {
+        val key = PlaybackPreferenceLogic.seriesKey(seriesId) ?: return
+        prefs.edit().putString("audio_choice_$key",
+            PlaybackPreferenceLogic.encodeAudio(choice)).apply()
+    }
+
+    /** 按整部剧记住的倍速；没记过返回 null，调用方回退全局倍速。 */
+    fun seriesPlaybackSpeed(seriesId: String?): Float? {
+        val key = PlaybackPreferenceLogic.seriesKey(seriesId) ?: return null
+        val prefKey = "series_speed_$key"
+        return if (prefs.contains(prefKey)) prefs.getFloat(prefKey, 1f)
+        else null
+    }
+
+    fun setSeriesPlaybackSpeed(seriesId: String?, speed: Float) {
+        val key = PlaybackPreferenceLogic.seriesKey(seriesId) ?: return
+        prefs.edit().putFloat("series_speed_$key", speed).apply()
+    }
+
     private companion object {
         const val PREFS = "player_settings"
         const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
