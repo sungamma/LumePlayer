@@ -1753,6 +1753,11 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
     val context = androidx.compose.ui.platform.LocalContext.current
     val playerSettings = remember { PlayerSettings(context) }
     var autoPlayNext by remember { mutableStateOf(playerSettings.autoPlayNext) }
+    var gesturesEnabled by remember { mutableStateOf(playerSettings.gesturesEnabled) }
+    var longPressSpeed by remember {
+        mutableStateOf(PlayerGestureLogic.normalizeLongPressSpeed(
+            playerSettings.longPressSpeed))
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
         Text("设置", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(20.dp))
@@ -1795,6 +1800,41 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
                     autoPlayNext = it
                     playerSettings.autoPlayNext = it
                 })
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        StaticCard {
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("播放手势", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("手机播放时横滑快进退、左半屏上下滑调亮度、右半屏调音量、长按倍速（左慢放右快放，松手恢复）。电视盒子用遥控器，不受影响。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Switch(checked = gesturesEnabled, onCheckedChange = {
+                        gesturesEnabled = it
+                        playerSettings.gesturesEnabled = it
+                    })
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("长按快放倍率", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("长按右半屏时的播放速度，松手恢复原倍速；长按左半屏固定 0.5x 慢放。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Button(onClick = {
+                        longPressSpeed =
+                            PlayerGestureLogic.nextLongPressSpeed(longPressSpeed)
+                        playerSettings.longPressSpeed = longPressSpeed
+                    }) {
+                        Text(PlayerGestureLogic.formatSpeed(longPressSpeed))
+                    }
+                }
             }
         }
         Spacer(Modifier.height(16.dp))

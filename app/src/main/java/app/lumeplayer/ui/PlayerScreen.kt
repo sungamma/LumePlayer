@@ -1,6 +1,9 @@
 package app.lumeplayer.ui
 
+import android.content.Context
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
+import android.provider.Settings
 import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceView
@@ -8,6 +11,7 @@ import android.view.WindowManager
 import android.app.Activity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -46,6 +50,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -116,7 +121,12 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     // 全季集列表（连播找下一集 + 选集面板共用），进入剧集时后台拉取
     var episodes by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var episodesSeriesId by remember { mutableStateOf<String?>(null) }
-    val autoPlayNext = remember { PlayerSettings(context).autoPlayNext }
+    val playerSettings = remember { PlayerSettings(context) }
+    val autoPlayNext = remember { playerSettings.autoPlayNext }
+    val gesturesEnabled = remember { playerSettings.gesturesEnabled }
+    val longPressFastSpeed = remember {
+        PlayerGestureLogic.normalizeLongPressSpeed(playerSettings.longPressSpeed)
+    }
     var nextPrompt by remember { mutableStateOf<MediaItem?>(null) }
     var nextCountdown by remember { mutableStateOf(10) }
     var episodeDialog by remember { mutableStateOf(false) }
@@ -129,7 +139,16 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     var durationMs by remember { mutableLongStateOf(0) }
     var controlsVisible by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
-    var speed by remember { mutableFloatStateOf(1f) }
+    // 倍速记住上次档位，下次打开沿用
+    var speed by remember {
+        mutableFloatStateOf(
+            PlayerGestureLogic.normalizeSpeed(playerSettings.playbackSpeed))
+    }
+    // 锁屏：锁定后隐藏控制栏与手势，点按只显示解锁按钮，防误触
+    var locked by remember { mutableStateOf(false) }
+    var unlockVisible by remember { mutableStateOf(false) }
+    // 手势提示浮层（seek 目标/亮度/音量/长按倍速），手势结束自动消失
+    var gestureHint by remember { mutableStateOf<String?>(null) }
     var trackDialog by remember { mutableStateOf<String?>(null) } // "audio" / "subtitle"
     // 先按媒体源元数据（宽/高/旋转）预判宽高比与方向，竖屏视频一进来
     // 就竖屏、不先横屏闪一下；引擎报实际尺寸后校正（见 onVideoSize）
@@ -162,6 +181,23 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         controlsInteraction++
         if (focusButtons) focusButtonsOnShow = true
     }
+
+    // 手势检测器读最新状态（不因状态变化重启检测器）
+    val lockedState = rememberUpdatedState(locked)
+    val controlsVisibleState = rememberUpdatedState(controlsVisible)
+    val nextPromptState = rememberUpdatedState(nextPrompt)
+    val positionState = rememberUpdatedState(positionMs)
+    val durationState = rememberUpdatedState(durationMs)
+    val speedState = rememberUpdatedState(speed)
+    val errorState = rememberUpdatedState(error)
+    val trackDialogState = rememberUpdatedState(trackDialog)
+    val episodeDialogState = rememberUpdatedState(episodeDialog)
+
+    /** 手势是否生效：手机、设置开启、未锁屏、无对话框/下一集卡片/错误页。 */
+    fun gesturesActive(): Boolean =
+        !isTv && gesturesEnabled && !lockedState.value &&
+            nextPromptState.value == null && errorState.value == null &&
+            trackDialogState.value == null && !episodeDialogState.value
 
     fun aspectOf(src: MediaSource?): Float? {
         val stream = src?.videoStream
@@ -296,6 +332,38 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         }
     }
 
+    // 亮度：只改本窗口亮度（不改系统设置），退出播放恢复跟随系统
+    fun currentBrightness(): Float {
+        val attr = activity?.window?.attributes?.screenBrightness ?: -1f
+        if (attr in 0f..1f) return attr
+        val system = runCatching {
+            Settings.System.getInt(context.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS)
+        }.getOrDefault(128)
+        return (system / 255f).coerceIn(0.01f, 1f)
+    }
+    fun applyBrightness(fraction: Float) {
+        val window = activity?.window ?: return
+        window.attributes = window.attributes.apply {
+            screenBrightness = fraction.coerceIn(0.01f, 1f)
+        }
+    }
+    val audioManager = remember {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    fun currentVolumeFraction(): Float {
+        val am = audioManager ?: return 0f
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return 0f
+        return am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
+    }
+    fun applyVolume(fraction: Float) {
+        val am = audioManager ?: return
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        am.setStreamVolume(AudioManager.STREAM_MUSIC,
+            (fraction.coerceIn(0f, 1f) * max).toInt(), 0)
+    }
+
     DisposableEffect(Unit) {
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // 记下进入播放前的方向策略，退出时恢复，不锁死详情页等页面
@@ -312,6 +380,13 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             if (!isTv && prevOrientation != null)
                 activity?.requestedOrientation = prevOrientation
             controller?.show(WindowInsetsCompat.Type.systemBars())
+            // 亮度恢复跟随系统（-1 = 系统默认）
+            activity?.window?.let { window ->
+                window.attributes = window.attributes.apply {
+                    screenBrightness =
+                        WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                }
+            }
             reporter?.stop(engine)
             engine.release()
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -483,14 +558,112 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 }
             }
             .pointerInput(Unit) {
-                // 手机触摸不变：点按显隐控制栏（不抢按钮焦点）
-                detectTapGestures(onTap = {
-                    // 下一集卡片显示时点按不呼出控制栏，避免盖住卡片
-                    if (nextPrompt == null) {
-                        if (controlsVisible) controlsVisible = false
-                        else showControls(focusButtons = false)
+                // 手机手势（TV 不启用）：单击显隐控制栏；横滑 seek 预览
+                // 松手跳转；左半屏上下滑亮度、右半屏音量；长按左慢放
+                // 右快放、松手恢复。锁屏后只认单击呼出解锁按钮。
+                // 状态用 rememberUpdatedState 读最新值，避免手势中途
+                // 因 positionMs 等变化重启检测器。
+                detectTapGestures(
+                    onTap = {
+                        if (lockedState.value) {
+                            unlockVisible = !unlockVisible
+                        } else if (nextPromptState.value == null) {
+                            // 下一集卡片显示时点按不呼出控制栏，避免盖住卡片
+                            if (controlsVisibleState.value) controlsVisible = false
+                            else showControls(focusButtons = false)
+                        }
+                    },
+                    onLongPress = { offset ->
+                        if (gesturesActive()) {
+                            val rate = PlayerGestureLogic.longPressSpeed(
+                                offset.x, size.width.toFloat(), longPressFastSpeed)
+                            engine.setSpeed(rate)
+                            gestureHint =
+                                "${PlayerGestureLogic.formatSpeed(rate)} 长按倍速中"
+                        }
+                    },
+                    onPress = {
+                        tryAwaitRelease()
+                        // 长按松手恢复原倍速并收起提示
+                        if (gestureHint?.contains("长按倍速") == true) {
+                            engine.setSpeed(speedState.value)
+                            gestureHint = null
+                        }
+                    },
+                )
+            }
+            .pointerInput(Unit) {
+                if (isTv || !gesturesEnabled) return@pointerInput
+                val thresholdPx = 18.dp.toPx()
+                var kind = GestureKind.None
+                var totalDx = 0f
+                var totalDy = 0f
+                var startX = 0f
+                var startPositionMs = 0L
+                var startFraction = 0f
+                var seekTargetMs = 0L
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        kind = GestureKind.None
+                        totalDx = 0f; totalDy = 0f; startX = offset.x
+                        startPositionMs = positionState.value
+                        seekTargetMs = startPositionMs
+                    },
+                    onDragEnd = {
+                        if (kind == GestureKind.Seek) {
+                            engine.seekTo(seekTargetMs)
+                            showControls(focusButtons = false)
+                        }
+                        kind = GestureKind.None
+                        gestureHint = null
+                    },
+                    onDragCancel = {
+                        kind = GestureKind.None
+                        gestureHint = null
+                    },
+                ) { change, dragAmount ->
+                    if (!gesturesActive()) return@detectDragGestures
+                    change.consume()
+                    totalDx += dragAmount.x
+                    totalDy += dragAmount.y
+                    if (kind == GestureKind.None) {
+                        kind = PlayerGestureLogic.classify(
+                            totalDx, totalDy, startX,
+                            size.width.toFloat(), thresholdPx)
+                        startFraction = when (kind) {
+                            GestureKind.Brightness -> currentBrightness()
+                            GestureKind.Volume -> currentVolumeFraction()
+                            else -> 0f
+                        }
                     }
-                })
+                    when (kind) {
+                        GestureKind.Seek -> {
+                            seekTargetMs = PlayerGestureLogic.seekTargetMs(
+                                startPositionMs, totalDx,
+                                size.width.toFloat(), durationState.value)
+                            val deltaSec =
+                                (seekTargetMs - startPositionMs) / 1000
+                            val sign = if (deltaSec >= 0) "+" else ""
+                            gestureHint = "${if (deltaSec >= 0) "⏩" else "⏪"} " +
+                                "${Ticks.formatMs(seekTargetMs)} / " +
+                                "${Ticks.formatMs(durationState.value)}" +
+                                "（$sign${deltaSec}s）"
+                        }
+                        GestureKind.Brightness -> {
+                            val fraction = PlayerGestureLogic.adjustedFraction(
+                                startFraction, totalDy, size.height.toFloat())
+                            applyBrightness(fraction)
+                            gestureHint = "☀ 亮度 ${(fraction * 100).toInt()}%"
+                        }
+                        GestureKind.Volume -> {
+                            val fraction = PlayerGestureLogic.adjustedFraction(
+                                startFraction, totalDy, size.height.toFloat())
+                            applyVolume(fraction)
+                            gestureHint = "🔊 音量 ${(fraction * 100).toInt()}%"
+                        }
+                        GestureKind.None -> Unit
+                    }
+                }
             }
     ) {
         // 视频容器占满全屏并居中：按视频宽高比等比 fit，只保留必要的
@@ -560,7 +733,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 }
             }
         }
-        if (controlsVisible && error == null) {
+        if (controlsVisible && error == null && !locked) {
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(Color.Black.copy(alpha = 0.65f)).padding(16.dp)
@@ -615,11 +788,39 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                             }
                         }
                     }
-                    PlayerControlButton("${speed}x") {
-                        speed = when (speed) { 1f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2f; else -> 1f }
+                    PlayerControlButton(PlayerGestureLogic.formatSpeed(speed)) {
+                        speed = PlayerGestureLogic.nextSpeed(speed)
+                        playerSettings.playbackSpeed = speed
                         engine.setSpeed(speed)
                         controlsInteraction++
                     }
+                    if (!isTv) {
+                        PlayerControlButton("🔒 锁定") {
+                            locked = true
+                            unlockVisible = false
+                            controlsVisible = false
+                        }
+                    }
+                }
+            }
+        }
+        gestureHint?.let { hint ->
+            Box(
+                Modifier.align(Alignment.Center)
+                    .background(Color.Black.copy(alpha = 0.7f),
+                        RoundedCornerShape(12.dp))
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+            ) {
+                Text(hint, color = Color.White, fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold)
+            }
+        }
+        if (locked && unlockVisible) {
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp)) {
+                PlayerControlButton("🔓 解锁", primary = true) {
+                    locked = false
+                    unlockVisible = false
+                    showControls(focusButtons = false)
                 }
             }
         }
