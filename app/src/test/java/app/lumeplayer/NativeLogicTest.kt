@@ -1651,10 +1651,9 @@ class NativeLogicTest {
             text.replace("-", "").lowercase())!!.contentEquals(recovery))
         assertEquals(null, SyncCrypto.recoveryKeyFromText("太短"))
         // 双包裹都能解开同一 MK
-        val byPassword = SyncCrypto.wrapKey(
-            SyncCrypto.pbkdf2("password123", salt), mk)
-        assertTrue(SyncCrypto.unwrapKey(
-            SyncCrypto.pbkdf2("password123", salt), byPassword)
+        val kek = SyncCrypto.pbkdf2("password123", salt)
+        val byPassword = SyncCrypto.wrapKey(kek, mk)
+        assertTrue(SyncCrypto.unwrapKey(kek, byPassword)
             .contentEquals(mk))
         val byRecovery = SyncCrypto.wrapKey(
             SyncCrypto.hkdf(recovery, salt, "lumeplayer-recovery"), mk)
