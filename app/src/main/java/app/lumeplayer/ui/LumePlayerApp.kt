@@ -108,6 +108,17 @@ fun LumePlayerApp() {
                                 homeRestoreKey = "$section:${item.id}"
                                 navigate(Screen.Detail(item.id))
                             },
+                            onPlayNextUp = { item ->
+                                homeRestoreKey = "nextup:${item.id}"
+                                // 有版本信息直接播放该集；没有则进详情选集，
+                                // 与继续观看进详情的行为一致、不崩
+                                if (item.mediaSources.isNotEmpty()) {
+                                    navigate(Screen.Player(
+                                        item, item.mediaSources.first()))
+                                } else {
+                                    navigate(Screen.Detail(item.seriesId ?: item.id))
+                                }
+                            },
                             onLibrary = { navigate(Screen.LibraryItems(it)) })
                         Screen.Libraries -> LibrariesScreen(api, isTv,
                             onLibrary = { navigate(Screen.LibraryItems(it)) })

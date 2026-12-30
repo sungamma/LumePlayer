@@ -152,20 +152,24 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
                restoreFocusKey: String? = null,
                onFocusRestored: () -> Unit = {},
                onItem: (section: String, item: MediaItem) -> Unit,
+               onPlayNextUp: (MediaItem) -> Unit = { onItem("nextup", it) },
                onLibrary: (LibraryView) -> Unit) {
     var resume by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var nextUp by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var latest by remember { mutableStateOf<List<MediaItem>?>(null) }
     var libraries by remember { mutableStateOf<List<LibraryView>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     LaunchedEffect(reload) {
         error = null
-        // 三行数据各自加载：一行失败不拖垮整页
+        // 各行数据各自加载：一行失败不拖垮整页（NextUp 失败只是不显示该行）
         val libResult = runCatching { api.libraries() }
         val resumeResult = runCatching { api.resumeItems() }
+        val nextUpResult = runCatching { api.nextUp() }
         val latestResult = runCatching { api.latestItems(null) }
         libraries = libResult.getOrDefault(emptyList())
         resume = resumeResult.getOrDefault(emptyList())
+        nextUp = nextUpResult.getOrDefault(emptyList())
         latest = latestResult.getOrDefault(emptyList())
         if (libResult.isFailure && resumeResult.isFailure && latestResult.isFailure) {
             error = friendlyError(resumeResult.exceptionOrNull() ?: Exception())
@@ -204,6 +208,17 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
                             .restoreIdForSection(restoreFocusKey, "resume"),
                         onFocusRestored = onFocusRestored,
                     ) { onItem("resume", it) }
+                }
+            }
+            if (nextUp.isNotEmpty()) {
+                item { SectionTitle("接下来") }
+                item {
+                    // NextUp 点集直接播放该集（带 MediaSources 选版本）
+                    PosterRow(api, nextUp, isTv,
+                        restoreItemId = PlayerRemoteLogic
+                            .restoreIdForSection(restoreFocusKey, "nextup"),
+                        onFocusRestored = onFocusRestored,
+                    ) { onPlayNextUp(it) }
                 }
             }
             if (!latest.isNullOrEmpty()) {
