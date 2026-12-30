@@ -53,6 +53,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.lumeplayer.data.DetailLogic
@@ -69,6 +72,8 @@ import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.PlayerSettings
+import app.lumeplayer.data.SearchHistoryStore
+import app.lumeplayer.data.SearchLogic
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.ServerSession
 import app.lumeplayer.CrashLog
@@ -688,6 +693,7 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                  onPlay: (MediaItem, MediaSource?) -> Unit,
                  onCast: (MediaItem, MediaSource?) -> Unit,
                  onItem: (MediaItem) -> Unit,
+                 onPerson: (Person) -> Unit,
                  onBack: () -> Unit) {
     var item by remember(itemId) { mutableStateOf<MediaItem?>(null) }
     var similar by remember(itemId) { mutableStateOf<List<MediaItem>>(emptyList()) }
@@ -708,7 +714,7 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
         error != null -> ErrorBox(error!!) { reload++ }
         current == null -> LoadingBox()
         current.isSeries -> SeriesDetailScreen(api, current, similar, isTv,
-            onPlay, onCast, onItem, onBack)
+            onPlay, onCast, onItem, onPerson, onBack)
         else -> {
             val source = current.mediaSources.getOrNull(selectedSource)
             val isDv = DolbyVision.isDolbyVision(source)
@@ -785,7 +791,7 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                         Spacer(Modifier.height(8.dp))
                         Text(it, color = TextDim, fontSize = 15.sp, lineHeight = 22.sp)
                     }
-                    PeopleRow(api, current.people, isTv)
+                    PeopleRow(api, current.people, isTv, onPerson)
                     SimilarRow(api, similar, isTv, onItem)
                     Spacer(Modifier.height(40.dp))
                 }
@@ -940,9 +946,10 @@ private fun VersionCard(source: MediaSource, index: Int, selected: Boolean,
     }
 }
 
-/** 演职员横行：头像/姓名/角色。纯展示不可聚焦（人物页是后续项），不抢遥控器焦点。 */
+/** 演职员横行：头像/姓名/角色，点进人物作品页（TV 遥控器可聚焦）。 */
 @Composable
-private fun PeopleRow(api: EmbyApi, people: List<Person>, isTv: Boolean) {
+private fun PeopleRow(api: EmbyApi, people: List<Person>, isTv: Boolean,
+                      onPerson: (Person) -> Unit) {
     val display = DetailLogic.displayPeople(people)
     if (display.isEmpty()) return
     Spacer(Modifier.height(20.dp))
@@ -950,26 +957,35 @@ private fun PeopleRow(api: EmbyApi, people: List<Person>, isTv: Boolean) {
     Spacer(Modifier.height(10.dp))
     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         items(display) { person ->
-            Column(Modifier.width(if (isTv) 110.dp else 92.dp)) {
-                Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(10.dp)).background(Surface2),
-                    contentAlignment = Alignment.Center) {
-                    val url = api.personImageUrl(person)
-                    if (url != null) {
-                        SafeAsyncImage(url, person.name, Modifier.matchParentSize())
-                    } else {
-                        Text(person.name.take(1), color = TextDim, fontSize = 28.sp)
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(person.name, color = TextMain, fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis)
-                person.roleLabel?.let {
-                    Text(it, color = TextDim, fontSize = 11.sp, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis)
-                }
+            Box(Modifier.width(if (isTv) 110.dp else 92.dp)) {
+                PersonCard(api, person) { onPerson(person) }
             }
+        }
+    }
+}
+
+/** 人物卡：头像（无图显示首字）+ 姓名 + 角色/职务，整卡可聚焦点击。 */
+@Composable
+private fun PersonCard(api: EmbyApi, person: Person, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)
+            .clip(RoundedCornerShape(10.dp)).background(Surface2)
+            .focusableClickable(onClick),
+            contentAlignment = Alignment.Center) {
+            val url = api.personImageUrl(person)
+            if (url != null) {
+                SafeAsyncImage(url, person.name, Modifier.matchParentSize())
+            } else {
+                Text(person.name.take(1), color = TextDim, fontSize = 28.sp)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(person.name, color = TextMain, fontSize = 13.sp,
+            fontWeight = FontWeight.Medium, maxLines = 2,
+            overflow = TextOverflow.Ellipsis)
+        person.roleLabel?.let {
+            Text(it, color = TextDim, fontSize = 11.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -992,6 +1008,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                                onPlay: (MediaItem, MediaSource?) -> Unit,
                                onCast: (MediaItem, MediaSource?) -> Unit,
                                onItem: (MediaItem) -> Unit,
+                               onPerson: (Person) -> Unit,
                                onBack: () -> Unit) {
     // 收藏/已看状态本地乐观更新，不等整页重拉
     var seriesState by remember(series.id) { mutableStateOf(series) }
@@ -1112,7 +1129,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                         Text(it, color = TextDim, fontSize = 15.sp, lineHeight = 22.sp,
                             maxLines = 4, overflow = TextOverflow.Ellipsis)
                     }
-                    PeopleRow(api, seriesState.people, isTv)
+                    PeopleRow(api, seriesState.people, isTv, onPerson)
                     Spacer(Modifier.height(22.dp))
                     Text("选集", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     Spacer(Modifier.height(10.dp))
@@ -1227,37 +1244,491 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean, onClick: () -
     }
 }
 
+/**
+ * 搜索页：输入防抖即时搜（电影/电视剧/单集/视频 + 演职员并行请求，
+ * 人物接口失败只少演职员组）、结果分组显示、输入联想 Chip、
+ * 空输入时显示本地搜索历史（点选重搜、单条删除、清空）、
+ * 条目分页「加载更多」、空结果明确提示。海报/人物卡/Chip 均可聚焦，
+ * TV 遥控器可达。历史只在明确搜索时记录（点搜索/联想/历史/结果），
+ * 防抖自动搜的中间词不记录。
+ */
 @Composable
-fun SearchScreen(api: EmbyApi, isTv: Boolean, onItem: (MediaItem) -> Unit) {
+fun SearchScreen(api: EmbyApi, isTv: Boolean,
+                 onItem: (MediaItem) -> Unit, onPerson: (Person) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val historyStore = remember { SearchHistoryStore(context) }
+    var history by remember { mutableStateOf(historyStore.load()) }
     var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    var busy by remember { mutableStateOf(false) }
+    var hints by remember { mutableStateOf<List<app.lumeplayer.data.SearchHint>>(emptyList()) }
+    var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var people by remember { mutableStateOf<List<Person>>(emptyList()) }
+    var total by remember { mutableStateOf<Int?>(null) }
+    var nextStart by remember { mutableStateOf(0) }
+    var lastPageSize by remember { mutableStateOf(0) }
+    var loading by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var loadMoreError by remember { mutableStateOf<String?>(null) }
+    var searchedTerm by remember { mutableStateOf("") }
+    var hasSearched by remember { mutableStateOf(false) }
+    // 已发起搜索的词：防抖到期时与它相同就不再重复搜（点搜索/联想已搜过）
+    var pendingTerm by remember { mutableStateOf<String?>(null) }
+    // 查询代次：新搜索开始后，旧请求的结果直接丢弃，不串结果
+    val generation = remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    val results = SearchLogic.group(items, people)
+    val hasMore = total != null &&
+        LibraryPaging.hasMore(nextStart, total!!, lastPageSize)
+
+    fun runSearch(termRaw: String, record: Boolean) {
+        val term = termRaw.trim()
+        if (term.isBlank()) return
+        if (record) history = historyStore.add(term)
+        generation.value += 1
+        val gen = generation.value
+        pendingTerm = term
+        loading = true; loadingMore = false
+        error = null; loadMoreError = null
+        scope.launch {
+            // 条目与演职员并行搜；演职员失败不拖垮条目结果
+            val (pageResult, peopleResult) = coroutineScope {
+                val page = async { runCatching { api.searchPage(term) } }
+                val persons = async { runCatching { api.searchPeople(term) } }
+                page.await() to persons.await()
+            }
+            if (gen != generation.value) return@launch
+            pageResult.onSuccess { page ->
+                items = page.items
+                total = page.totalRecordCount
+                nextStart = page.startIndex + page.items.size
+                lastPageSize = page.items.size
+                people = peopleResult.getOrDefault(emptyList())
+                searchedTerm = term
+                hasSearched = true
+            }.onFailure {
+                error = friendlyError(it)
+                searchedTerm = term
+                hasSearched = true
+            }
+            loading = false
+        }
+    }
+
+    fun loadMore() {
+        if (loading || loadingMore || !hasMore || searchedTerm.isBlank()) return
+        val gen = generation.value
+        val start = nextStart
+        val term = searchedTerm
+        loadingMore = true; loadMoreError = null
+        scope.launch {
+            runCatching { api.searchPage(term, start) }
+                .onSuccess { page ->
+                    if (gen == generation.value) {
+                        items = LibraryPaging.mergePage(items, page.items)
+                        total = page.totalRecordCount
+                        nextStart = page.startIndex + page.items.size
+                        lastPageSize = page.items.size
+                    }
+                }
+                .onFailure {
+                    if (gen == generation.value) {
+                        loadMoreError = "加载更多失败，点此重试"
+                    }
+                }
+            if (gen == generation.value) loadingMore = false
+        }
+    }
+
+    // 点联想词/历史词：记入历史、填入输入框并立即搜
+    fun pickTerm(term: String) {
+        history = historyStore.add(term)
+        query = term
+        runSearch(term, record = false)
+    }
+
+    // 点结果也算一次明确搜索，把当前词记入历史
+    fun openItem(item: MediaItem) {
+        if (searchedTerm.isNotBlank()) history = historyStore.add(searchedTerm)
+        onItem(item)
+    }
+    fun openPerson(person: Person) {
+        if (searchedTerm.isNotBlank()) history = historyStore.add(searchedTerm)
+        onPerson(person)
+    }
+
+    // 防抖即时搜：停顿 450ms 后自动搜；清空输入回到历史页
+    LaunchedEffect(query) {
+        val term = query.trim()
+        if (term.isBlank()) {
+            generation.value += 1
+            pendingTerm = null; searchedTerm = ""; hasSearched = false
+            items = emptyList(); people = emptyList(); hints = emptyList()
+            total = null; nextStart = 0; lastPageSize = 0
+            loading = false; loadingMore = false
+            error = null; loadMoreError = null
+            return@LaunchedEffect
+        }
+        delay(SearchLogic.DEBOUNCE_MS)
+        if (term != pendingTerm) runSearch(term, record = false)
+    }
+
+    // 输入联想：比正式搜索稍早出词，接口失败就不显示联想行
+    LaunchedEffect(query) {
+        val term = query.trim()
+        if (term.isBlank()) {
+            hints = emptyList()
+            return@LaunchedEffect
+        }
+        delay(300)
+        val fetched = runCatching { api.searchHints(term) }
+            .getOrDefault(emptyList())
+        if (query.trim() == term) hints = fetched
+    }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Text("搜索", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(query, { query = it }, label = { Text("片名") },
-                singleLine = true, modifier = Modifier.weight(1f))
-            Spacer(Modifier.width(12.dp))
-            Button(onClick = {
-                busy = true
-                scope.launch {
-                    error = null
-                    runCatching { results = api.search(query) }
-                        .onFailure { error = friendlyError(it) }
-                    busy = false
+            OutlinedTextField(query, { query = it },
+                label = { Text("片名 / 剧名 / 演员名") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = { runSearch(query, record = true) }),
+                modifier = Modifier.weight(1f))
+            if (query.isNotBlank()) {
+                TextButton(onClick = { query = "" }) {
+                    Text("清除", color = TextDim, fontSize = 14.sp)
                 }
-            }, enabled = query.isNotBlank() && !busy) { Text("搜索") }
+            }
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = { runSearch(query, record = true) },
+                enabled = query.isNotBlank() && !loading) { Text("搜索") }
         }
-        Spacer(Modifier.height(16.dp))
-        error?.let { Text(it, color = Color(0xFFFF7A7A), fontSize = 14.sp); Spacer(Modifier.height(12.dp)) }
-        if (busy) LoadingBox()
-        else LazyVerticalGrid(GridCells.Adaptive(if (isTv) 170.dp else 104.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            items(results) { item -> PosterCard(item, api.imageUrl(item), isTv, fillWidth = true) { onItem(item) } }
+        // 联想词行：点选按该词重搜并记入历史
+        if (query.isNotBlank() && hints.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                item { Text("联想", color = TextDim, fontSize = 13.sp) }
+                items(hints) { hint ->
+                    val suffix = listOfNotNull(
+                        SearchLogic.typeLabel(hint.type),
+                        hint.productionYear?.toString(),
+                    ).joinToString(" ")
+                    Chip(
+                        if (suffix.isBlank()) hint.name else "${hint.name} · $suffix",
+                        selected = false,
+                    ) { pickTerm(hint.name) }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        when {
+            query.isBlank() -> {
+                if (history.isEmpty()) {
+                    Text("输入片名、剧名或演员名，边输入边搜；搜过的词会记在这里。",
+                        color = TextDim, fontSize = 14.sp)
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("搜索历史", color = TextMain, fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = {
+                            historyStore.clear(); history = emptyList()
+                        }) { Text("清空", color = TextDim, fontSize = 14.sp) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(history) { term ->
+                            Row(
+                                Modifier.clip(RoundedCornerShape(20.dp))
+                                    .background(Surface2),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.focusableClickable { pickTerm(term) }
+                                    .padding(start = 14.dp, end = 4.dp,
+                                        top = 7.dp, bottom = 7.dp)) {
+                                    Text(term, color = TextMain, fontSize = 13.sp)
+                                }
+                                Box(Modifier.focusableClickable {
+                                        history = historyStore.remove(term)
+                                    }
+                                    .padding(start = 4.dp, end = 12.dp,
+                                        top = 7.dp, bottom = 7.dp)) {
+                                    Text("✕", color = TextDim, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            error != null -> Box(Modifier.weight(1f)) {
+                ErrorBox(error!!) { runSearch(query, record = false) }
+            }
+            loading && results.isEmpty -> Box(Modifier.weight(1f)) { LoadingBox() }
+            hasSearched && results.isEmpty && !loading -> Box(
+                Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(SearchLogic.emptyMessage(searchedTerm),
+                    color = TextDim, fontSize = 15.sp)
+            }
+            else -> {
+                if (loading) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(color = Accent,
+                            modifier = Modifier.width(16.dp).height(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("搜索中…", color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                val columns = if (isTv) 6 else 3
+                LazyColumn(Modifier.weight(1f)) {
+                    results.groups.forEach { group ->
+                        item(key = "header-${group.key}") {
+                            Text("${group.title}（${group.items.size}）",
+                                color = TextMain, fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
+                        }
+                        val rows = group.items.chunked(columns)
+                        items(rows.size, key = { "row-${group.key}-$it" }) { rowIndex ->
+                            val row = rows[rowIndex]
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(bottom = 14.dp)) {
+                                row.forEach { item ->
+                                    Box(Modifier.weight(1f)) {
+                                        PosterCard(item, api.imageUrl(item), isTv,
+                                            fillWidth = true) { openItem(item) }
+                                    }
+                                }
+                                repeat(columns - row.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                    if (results.people.isNotEmpty()) {
+                        item(key = "header-people") {
+                            Text("演职员（${results.people.size}）",
+                                color = TextMain, fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 10.dp, bottom = 10.dp))
+                        }
+                        val rows = results.people.chunked(columns)
+                        items(rows.size, key = { "row-people-$it" }) { rowIndex ->
+                            val row = rows[rowIndex]
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(bottom = 14.dp)) {
+                                row.forEach { person ->
+                                    Box(Modifier.weight(1f)) {
+                                        PersonCard(api, person) { openPerson(person) }
+                                    }
+                                }
+                                repeat(columns - row.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                    if (items.isNotEmpty()) {
+                        item(key = "footer") {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                                contentAlignment = Alignment.Center) {
+                                when {
+                                    loadingMore -> Row(
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(color = Accent,
+                                            modifier = Modifier.width(20.dp)
+                                                .height(20.dp))
+                                        Spacer(Modifier.width(10.dp))
+                                        Text("加载中…", color = TextDim, fontSize = 13.sp)
+                                    }
+                                    loadMoreError != null ->
+                                        TextButton(onClick = { loadMore() }) {
+                                            Text(loadMoreError!!, color = Accent,
+                                                fontSize = 14.sp)
+                                        }
+                                    hasMore -> TextButton(onClick = { loadMore() }) {
+                                        Text("加载更多（已加载 ${items.size} / " +
+                                            "${total ?: items.size}）",
+                                            color = Accent, fontSize = 14.sp)
+                                    }
+                                    else -> Text("已显示全部 ${items.size} 条",
+                                        color = TextDim, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 人物作品页：头像/姓名/简介（简介拿不到只少这一段）+ 按 PersonIds
+ * 过滤的作品网格，分页无限滚动与媒体库一致；点海报进详情。
+ */
+@Composable
+fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
+                      onItem: (MediaItem) -> Unit, onBack: () -> Unit) {
+    var items by remember(person.id) { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var total by remember(person.id) { mutableStateOf<Int?>(null) }
+    var nextStart by remember(person.id) { mutableStateOf(0) }
+    var lastPageSize by remember(person.id) { mutableStateOf(0) }
+    var loadingFirst by remember(person.id) { mutableStateOf(true) }
+    var loadingMore by remember(person.id) { mutableStateOf(false) }
+    var error by remember(person.id) { mutableStateOf<String?>(null) }
+    var loadMoreError by remember(person.id) { mutableStateOf<String?>(null) }
+    var overview by remember(person.id) { mutableStateOf<String?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    val generation = remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val gridState = rememberLazyGridState()
+    val hasMore = total != null &&
+        LibraryPaging.hasMore(nextStart, total!!, lastPageSize)
+
+    LaunchedEffect(person.id, reload) {
+        generation.value += 1
+        val gen = generation.value
+        loadingFirst = true; loadingMore = false
+        error = null; loadMoreError = null
+        items = emptyList(); total = null; nextStart = 0; lastPageSize = 0
+        // 简介单独拉：失败只是不显示，不阻断作品列表
+        launch {
+            val detail = api.personDetail(person.id)
+            if (gen == generation.value) overview = detail?.overview
+        }
+        runCatching { api.personItems(person.id, 0) }
+            .onSuccess { page ->
+                if (gen == generation.value) {
+                    items = page.items
+                    total = page.totalRecordCount
+                    nextStart = page.startIndex + page.items.size
+                    lastPageSize = page.items.size
+                }
+            }
+            .onFailure {
+                if (gen == generation.value) error = friendlyError(it)
+            }
+        if (gen == generation.value) loadingFirst = false
+    }
+
+    fun loadMore() {
+        if (loadingFirst || loadingMore || !hasMore) return
+        val gen = generation.value
+        val start = nextStart
+        loadingMore = true; loadMoreError = null
+        scope.launch {
+            runCatching { api.personItems(person.id, start) }
+                .onSuccess { page ->
+                    if (gen == generation.value) {
+                        items = LibraryPaging.mergePage(items, page.items)
+                        total = page.totalRecordCount
+                        nextStart = page.startIndex + page.items.size
+                        lastPageSize = page.items.size
+                    }
+                }
+                .onFailure {
+                    if (gen == generation.value) {
+                        loadMoreError = "加载更多失败，点此重试"
+                    }
+                }
+            if (gen == generation.value) loadingMore = false
+        }
+    }
+
+    // 无限滚动：最后一个可见条目进入末尾区间就自动拉下一页
+    LaunchedEffect(gridState, items.size, hasMore, loadingMore, loadingFirst) {
+        snapshotFlow {
+            gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        }.collect { lastVisible ->
+            if (LibraryPaging.shouldLoadMore(
+                    lastVisible, items.size, hasMore, loadingMore || loadingFirst)) {
+                loadMore()
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) {
+                Text("‹ 返回", color = Accent, fontSize = 16.sp)
+            }
+            Box(Modifier.width(52.dp).aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(8.dp)).background(Surface2),
+                contentAlignment = Alignment.Center) {
+                val url = api.personImageUrl(person)
+                if (url != null) {
+                    SafeAsyncImage(url, person.name, Modifier.matchParentSize())
+                } else {
+                    Text(person.name.take(1), color = TextDim, fontSize = 20.sp)
+                }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text(person.name, color = TextMain, fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold)
+                val sub = listOfNotNull(
+                    person.roleLabel,
+                    total?.let { "共 $it 部作品" },
+                ).joinToString("  ·  ")
+                if (sub.isNotBlank()) Text(sub, color = TextDim, fontSize = 13.sp)
+            }
+        }
+        overview?.takeIf { it.isNotBlank() }?.let {
+            Spacer(Modifier.height(10.dp))
+            Text(it, color = TextDim, fontSize = 14.sp, lineHeight = 20.sp,
+                maxLines = 4, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.height(14.dp))
+        when {
+            error != null -> Box(Modifier.weight(1f)) {
+                ErrorBox(error!!) { reload++ }
+            }
+            loadingFirst -> Box(Modifier.weight(1f)) { LoadingBox() }
+            items.isEmpty() -> Text("服务器里暂无收录这位演职员的作品",
+                color = TextDim, fontSize = 14.sp)
+            else -> LazyVerticalGrid(GridCells.Adaptive(if (isTv) 170.dp else 104.dp),
+                state = gridState,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.weight(1f)) {
+                items(items, key = { it.id }) { item ->
+                    PosterCard(item, api.imageUrl(item), isTv, fillWidth = true) {
+                        onItem(item)
+                    }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                        contentAlignment = Alignment.Center) {
+                        when {
+                            loadingMore -> Row(
+                                verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(color = Accent,
+                                    modifier = Modifier.width(20.dp).height(20.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text("加载中…", color = TextDim, fontSize = 13.sp)
+                            }
+                            loadMoreError != null ->
+                                TextButton(onClick = { loadMore() }) {
+                                    Text(loadMoreError!!, color = Accent,
+                                        fontSize = 14.sp)
+                                }
+                            hasMore -> TextButton(onClick = { loadMore() }) {
+                                Text("加载更多（已加载 ${items.size} / " +
+                                    "${total ?: items.size}）",
+                                    color = Accent, fontSize = 14.sp)
+                            }
+                            else -> Text("已显示全部 ${items.size} 部",
+                                color = TextDim, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }

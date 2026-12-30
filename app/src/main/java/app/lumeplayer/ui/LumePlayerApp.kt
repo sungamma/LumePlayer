@@ -39,6 +39,7 @@ import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
+import app.lumeplayer.data.Person
 import app.lumeplayer.data.ServerSession
 import app.lumeplayer.data.SessionStore
 
@@ -49,6 +50,7 @@ sealed interface Screen {
     data object Settings : Screen
     data class LibraryItems(val library: LibraryView) : Screen
     data class Detail(val itemId: String) : Screen
+    data class PersonWorks(val person: Person) : Screen
     data class Player(val item: MediaItem, val source: MediaSource?) : Screen
     data class Cast(val item: MediaItem, val source: MediaSource?) : Screen
 }
@@ -123,7 +125,8 @@ fun LumePlayerApp() {
                         Screen.Libraries -> LibrariesScreen(api, isTv,
                             onLibrary = { navigate(Screen.LibraryItems(it)) })
                         Screen.Search -> SearchScreen(api, isTv,
-                            onItem = { navigate(Screen.Detail(it.id)) })
+                            onItem = { navigate(Screen.Detail(it.id)) },
+                            onPerson = { navigate(Screen.PersonWorks(it)) })
                         Screen.Settings -> SettingsScreen(session!!, isTv,
                             onLogout = { store.clear(); session = null; switchTab(Screen.Home) })
                         is Screen.LibraryItems -> LibraryItemsScreen(api, screen.library, isTv,
@@ -141,6 +144,14 @@ fun LumePlayerApp() {
                             onCast = { item, source -> navigate(Screen.Cast(item, source)) },
                             // 相似推荐点进详情：压栈新详情，返回回到当前详情
                             onItem = { item -> navigate(Screen.Detail(item.id)) },
+                            // 演职员点进人物作品页，返回回到当前详情
+                            onPerson = { person ->
+                                navigate(Screen.PersonWorks(person))
+                            },
+                            onBack = ::goBack)
+                        is Screen.PersonWorks -> PersonWorksScreen(
+                            api, screen.person, isTv,
+                            onItem = { navigate(Screen.Detail(it.id)) },
                             onBack = ::goBack)
                         is Screen.Player -> PlayerScreen(api, screen.item, screen.source, isTv,
                             onBack = ::goBack)
