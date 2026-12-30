@@ -27,6 +27,13 @@ class PlayerSettings(context: Context) {
             prefs.edit().putBoolean(KEY_AGGREGATE_SERVERS, value).apply()
         }
 
+    /** 播放方向模式（自动/横屏/竖屏），记住上次选择。 */
+    var orientationMode: String
+        get() = prefs.getString(KEY_ORIENTATION_MODE, "Auto") ?: "Auto"
+        set(value) {
+            prefs.edit().putString(KEY_ORIENTATION_MODE, value).apply()
+        }
+
     var gesturesEnabled: Boolean
         get() = prefs.getBoolean(KEY_GESTURES, true)
         set(value) { prefs.edit().putBoolean(KEY_GESTURES, value).apply() }
@@ -142,6 +149,7 @@ class PlayerSettings(context: Context) {
         const val PREFS = "player_settings"
         const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
         const val KEY_GESTURES = "gestures_enabled"
+        const val KEY_ORIENTATION_MODE = "orientation_mode"
         const val KEY_AGGREGATE_SERVERS = "aggregate_servers"
         const val KEY_SPEED = "playback_speed"
         const val KEY_LONG_PRESS_SPEED = "long_press_speed"

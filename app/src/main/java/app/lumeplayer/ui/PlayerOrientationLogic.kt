@@ -8,6 +8,26 @@ package app.lumeplayer.ui
  * 进入播放先用媒体源元数据（宽/高/旋转）预判，拿到引擎实际视频
  * 尺寸后再校正，尺寸变化时跟随调整。
  */
+/**
+ * 播放方向模式（用户手动选择并记住）：
+ * 自动=按视频比例（竖屏视频竖屏播）；横屏/竖屏=手动锁定，
+ * 不再跟随视频比例。TV 始终不干预。
+ */
+enum class OrientationMode(val label: String) {
+    Auto("自动"), Landscape("横屏"), Portrait("竖屏");
+
+    fun next(): OrientationMode = when (this) {
+        Auto -> Landscape
+        Landscape -> Portrait
+        Portrait -> Auto
+    }
+
+    companion object {
+        fun fromStorage(raw: String?): OrientationMode =
+            entries.firstOrNull { it.name == raw } ?: Auto
+    }
+}
+
 enum class PlayerOrientation {
     Portrait, Landscape,
     /** 不干预（TV）：保持系统方向 */
@@ -43,6 +63,18 @@ object PlayerOrientationLogic {
             PlayerOrientation.Landscape
         aspect < PORTRAIT_ASPECT_THRESHOLD -> PlayerOrientation.Portrait
         else -> PlayerOrientation.Landscape
+    }
+
+    /**
+     * 带手动模式的方向判定：TV 不干预；手动横屏/竖屏直接锁定；
+     * 自动时按视频比例判定（同 decide(isTv, aspect)）。
+     */
+    fun decide(mode: OrientationMode, isTv: Boolean,
+               aspect: Float?): PlayerOrientation = when {
+        isTv -> PlayerOrientation.Unspecified
+        mode == OrientationMode.Landscape -> PlayerOrientation.Landscape
+        mode == OrientationMode.Portrait -> PlayerOrientation.Portrait
+        else -> decide(isTv, aspect)
     }
 
     fun decide(isTv: Boolean, width: Int?, height: Int?,
