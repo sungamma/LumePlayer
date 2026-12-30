@@ -127,6 +127,21 @@ class EmbyApi(private val session: ServerSession?) {
             it.copy(serverKey = accountKey) }
     }
 
+    /**
+     * 观看记录：按最近播放时间倒序（SortBy=DatePlayed，Emby/Jellyfin
+     * 同参数），含看完与看到一半的；客户端再按剧聚合。
+     */
+    suspend fun watchHistory(limit: Int = 100): List<MediaItem> {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Users/${s.userId}/Items?Recursive=true" +
+            "&IncludeItemTypes=Movie,Episode,Video" +
+            "&SortBy=DatePlayed&SortOrder=Descending" +
+            "&Limit=$limit&Fields=Overview&EnableUserData=true" +
+            "&EnableImageTypes=Primary,Backdrop,Thumb")
+        return tagItems(Parser.parseItems(raw))
+    }
+
     suspend fun resumeItems(limit: Int = 20): List<MediaItem> {
         val s = requireSession()
         val raw = requestRaw("GET",
@@ -1094,6 +1109,8 @@ class EmbyApi(private val session: ServerSession?) {
             artists = parseGenres(j.optJSONArray("Artists")),
             albumArtist = j.optString("AlbumArtist").ifBlank { null },
             childCount = j.optInt("ChildCount").takeIf { j.has("ChildCount") },
+            lastPlayedDate = userData?.optString("LastPlayedDate")
+                ?.ifBlank { null },
         )
     }
 

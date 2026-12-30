@@ -95,6 +95,8 @@ import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.HomeLogic
 import app.lumeplayer.data.HomeSection
 import app.lumeplayer.data.HomeSectionConfigLogic
+import app.lumeplayer.data.HistoryEntry
+import app.lumeplayer.data.HistoryLogic
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
@@ -3420,6 +3422,143 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
  * 下载完成点「离线播放」走本地文件（不联网、不上报）。
  * TV 遥控器可聚焦操作全部按钮。
  */
+/**
+ * 观看记录页：跨服务器汇总最近播放，单集按剧聚合（看过几集、最近
+ * 一集、看到哪），按今天/昨天/本周/更早分组；点剧进剧详情选集续看，
+ * 点电影进电影详情；长按出快捷菜单。TV 初始焦点落第一条。
+ */
+@Composable
+fun HistoryScreen(hub: ServerHub, isTv: Boolean,
+                  onItem: (MediaItem) -> Unit,
+                  onSeries: (MediaItem) -> Unit) {
+    var entries by remember { mutableStateOf<List<HistoryEntry>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableStateOf(0) }
+    var menuItem by remember { mutableStateOf<MediaItem?>(null) }
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(reload, hub) {
+        error = null
+        val perServer = coroutineScope {
+            hub.visibleAccounts.map { account ->
+                async {
+                    runCatching { hub.apiFor(account.key).watchHistory() }
+                }
+            }.map { it.await() }
+        }
+        val successes = perServer.filter { it.isSuccess }
+        if (successes.isEmpty() && perServer.isNotEmpty()) {
+            error = "加载失败，请检查服务器连接后重试"
+            entries = emptyList()
+        } else {
+            val today = java.text.SimpleDateFormat(
+                "yyyy-MM-dd", java.util.Locale.US)
+                .format(java.util.Date())
+            entries = HistoryLogic.group(
+                successes.flatMap { it.getOrDefault(emptyList()) }, today)
+        }
+    }
+    LaunchedEffect(entries, isTv) {
+        if (isTv && !entries.isNullOrEmpty()) {
+            delay(80)
+            runCatching { firstFocus.requestFocus() }
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Text("观看记录", color = TextMain, fontSize = 26.sp,
+            fontWeight = FontWeight.Bold)
+        Text("最近看过的电影和剧，同一部剧的集会合并成一条",
+            color = TextDim, fontSize = 13.sp,
+            modifier = Modifier.padding(top = 2.dp, bottom = 12.dp))
+        when {
+            error != null -> ErrorBox(error!!) { reload++ }
+            entries == null -> LoadingBox()
+            entries!!.isEmpty() -> Text(
+                "还没有观看记录。看一部片或一集剧，这里就会出现。",
+                color = TextDim, fontSize = 14.sp)
+            else -> LazyColumn(Modifier.weight(1f)) {
+                var lastLabel: String? = null
+                entries!!.forEachIndexed { index, entry ->
+                    if (entry.dateLabel != lastLabel) {
+                        lastLabel = entry.dateLabel
+                        item(key = "label-${entry.dateLabel}-$index") {
+                            Text(entry.dateLabel, color = TextMain,
+                                fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(
+                                    top = 14.dp, bottom = 8.dp))
+                        }
+                    }
+                    item(key = entry.key) {
+                        val rep = entry.representative
+                        FocusableCard(
+                            modifier = if (index == 0)
+                                Modifier.focusRequester(firstFocus)
+                                else Modifier,
+                            onClick = {
+                                if (entry.episodeCount > 0) onSeries(rep)
+                                else onItem(rep)
+                            },
+                            onLongClick = { menuItem = rep }) {
+                            Row(Modifier.fillMaxWidth().padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.width(if (isTv) 190.dp else 140.dp)
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Surface2)) {
+                                    hub.apiFor(rep).wideImageUrl(rep)?.let {
+                                        SafeAsyncImage(it, entry.title,
+                                            Modifier.matchParentSize())
+                                    }
+                                    if (rep.progressFraction > 0f && !rep.played) {
+                                        LinearProgressIndicator(
+                                            progress = { rep.progressFraction },
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .fillMaxWidth(),
+                                            color = Accent,
+                                            trackColor = Color.Black
+                                                .copy(alpha = 0.5f))
+                                    }
+                                    SourceBadge(hub.sourceLabel(rep),
+                                        Modifier.align(Alignment.TopStart))
+                                }
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(entry.title, color = TextMain,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis)
+                                    val sub = HistoryLogic.subtitle(entry)
+                                    if (sub.isNotBlank()) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(sub, color = TextDim,
+                                            fontSize = 13.sp)
+                                    }
+                                    rep.overview?.takeIf { it.isNotBlank() }
+                                        ?.let {
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(it, color = TextDim,
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis)
+                                        }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+            }
+        }
+    }
+    menuItem?.let { target ->
+        ItemQuickMenu(hub.apiFor(target), target,
+            onDismiss = { menuItem = null },
+            onOpenDetail = { onItem(it) })
+    }
+}
+
 @Composable
 fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                     onPlay: (MediaItem, MediaSource?) -> Unit) {

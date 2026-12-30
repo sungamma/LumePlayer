@@ -17,6 +17,7 @@ import app.lumeplayer.data.LibraryQuery
 import app.lumeplayer.data.HomeLogic
 import app.lumeplayer.data.HomeSection
 import app.lumeplayer.data.HomeSectionConfigLogic
+import app.lumeplayer.data.HistoryLogic
 import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.SearchHint
 import app.lumeplayer.data.SearchHistoryLogic
@@ -1927,6 +1928,44 @@ class NativeLogicTest {
         assertEquals(listOf("favorites", "library:a", "library:b"),
             HomeSectionConfigLogic.orderSections(sections, config)
                 .map { it.key })
+    }
+
+    @Test fun historyLogic() {
+        fun ep(id: String, series: String, date: String?,
+               played: Boolean = true, season: Int = 1, index: Int = 1) =
+            MediaItem(id = id, name = "第${index}集", type = "Episode",
+                seriesId = series, seriesName = "剧$series",
+                parentIndexNumber = season, indexNumber = index,
+                played = played, lastPlayedDate = date)
+        val movie = MediaItem(id = "m1", name = "电影", type = "Movie",
+            played = true, productionYear = 2024,
+            lastPlayedDate = "2026-12-30T20:00:00Z")
+        val unwatched = MediaItem(id = "m2", name = "没看", type = "Movie")
+        val entries = HistoryLogic.group(listOf(
+            ep("e1", "s1", "2026-12-28T10:00:00Z", index = 1),
+            ep("e2", "s1", "2026-12-31T09:00:00Z", index = 2),
+            ep("e3", "s2", "2026-12-20T10:00:00Z"),
+            movie, unwatched), today = "2026-12-31")
+        // 按剧聚合：s1 两集合并，未看条目不进记录，按最近倒序
+        assertEquals(3, entries.size)
+        assertEquals("剧s1", entries[0].title)
+        assertEquals(2, entries[0].episodeCount)
+        assertEquals("e2", entries[0].representative.id)
+        assertEquals("今天", entries[0].dateLabel)
+        assertEquals("电影", entries[1].title)
+        assertEquals("昨天", entries[1].dateLabel)
+        assertEquals("更早", entries[2].dateLabel)
+        assertTrue(HistoryLogic.subtitle(entries[0]).contains("看过 2 集"))
+        assertTrue(HistoryLogic.subtitle(entries[0]).contains("最近 S1E2"))
+        assertTrue(HistoryLogic.subtitle(entries[1]).contains("已看完"))
+        // 日期差：跨月/跨年/闰年
+        assertEquals(1, HistoryLogic.daysBetween("2026-12-31", "2027-01-01"))
+        assertEquals(2, HistoryLogic.daysBetween("2024-02-28", "2024-03-01"))
+        assertEquals(1, HistoryLogic.daysBetween("2026-02-28", "2026-03-01"))
+        assertEquals(null, HistoryLogic.daysBetween("bad", "2026-01-01"))
+        assertEquals("本周",
+            HistoryLogic.dateLabel("2026-12-25T00:00:00Z", "2026-12-31"))
+        assertEquals("更早", HistoryLogic.dateLabel(null, "2026-12-31"))
     }
 
     @Test fun configSyncCryptoRoundTrip() {

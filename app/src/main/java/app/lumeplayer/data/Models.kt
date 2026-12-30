@@ -40,6 +40,8 @@ data class MediaItem(
     val albumArtist: String? = null,
     /** 子条目数：专辑曲目数/艺术家专辑数/歌单歌曲数（ChildCount）。 */
     val childCount: Int? = null,
+    /** 最近播放时间 ISO 字符串（UserData.LastPlayedDate，观看记录用）。 */
+    val lastPlayedDate: String? = null,
 ) {
     val isAudio: Boolean get() = type == "Audio"
     val isMusicAlbum: Boolean get() = type == "MusicAlbum"
@@ -608,6 +610,114 @@ object HomeSectionConfigLogic {
         return sections
             .filter { groupKey(it.key) in order }
             .sortedBy { order[groupKey(it.key)] ?: Int.MAX_VALUE }
+    }
+}
+
+/** 观看记录一条（按剧聚合后）：representative 是最近看的那一集/那部片。 */
+data class HistoryEntry(
+    val key: String,
+    val title: String,
+    val representative: MediaItem,
+    val episodeCount: Int,
+    val lastPlayedDate: String?,
+    val dateLabel: String,
+)
+
+/**
+ * 观看记录纯逻辑：单集按剧聚合（同剧多集合并成一条，显示已看集数与
+ * 最近一集），电影/视频单条；按最近播放时间倒序；日期分今天/昨天/
+ * 本周内/更早。日期只取 ISO 前 10 位 yyyy-MM-dd 比较，不做时区换算
+ * （服务器时间与本地差几小时只影响临界归组，可接受）。
+ */
+object HistoryLogic {
+    fun group(items: List<MediaItem>, today: String): List<HistoryEntry> {
+        val watched = items.filter {
+            it.lastPlayedDate != null || it.played ||
+                it.playbackPositionTicks > 0
+        }
+        val groups = LinkedHashMap<String, MutableList<MediaItem>>()
+        for (item in watched) {
+            val key = if (item.type == "Episode" && item.seriesId != null)
+                item.serverKey + "|series|" + item.seriesId
+            else item.serverKey + "|item|" + item.id
+            groups.getOrPut(key) { mutableListOf() } += item
+        }
+        return groups.map { (key, list) ->
+            val sorted = list.sortedByDescending { it.lastPlayedDate ?: "" }
+            val rep = sorted.first()
+            val isSeriesGroup = rep.type == "Episode" && rep.seriesId != null
+            HistoryEntry(
+                key = key,
+                title = if (isSeriesGroup) rep.seriesName ?: rep.name
+                    else rep.name,
+                representative = rep,
+                episodeCount = if (isSeriesGroup) list.size else 0,
+                lastPlayedDate = rep.lastPlayedDate,
+                dateLabel = dateLabel(rep.lastPlayedDate, today),
+            )
+        }.sortedByDescending { it.lastPlayedDate ?: "" }
+    }
+
+    fun dateLabel(iso: String?, today: String): String {
+        val date = iso?.take(10).orEmpty()
+        if (date.length != 10 || today.length != 10) return "更早"
+        val days = daysBetween(date, today) ?: return "更早"
+        return when {
+            days <= 0 -> "今天"
+            days == 1 -> "昨天"
+            days <= 7 -> "本周"
+            else -> "更早"
+        }
+    }
+
+    /** yyyy-MM-dd 相差天数（to - from），格式不对返回 null。 */
+    fun daysBetween(from: String, to: String): Int? {
+        fun parse(d: String): Int? {
+            val parts = d.split("-")
+            if (parts.size != 3) return null
+            val y = parts[0].toIntOrNull() ?: return null
+            val m = parts[1].toIntOrNull() ?: return null
+            val day = parts[2].toIntOrNull() ?: return null
+            if (m !in 1..12 || day !in 1..31) return null
+            // Howard Hinnant days-from-civil，纯整数可单测
+            val yy = if (m <= 2) y - 1 else y
+            val era = if (yy >= 0) yy else yy - 399
+            val yoe = yy - era * 400
+            val mp = (m + 9) % 12
+            val doy = (153 * mp + 2) / 5 + day - 1
+            val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+            return era * 146097 + doe
+        }
+        val a = parse(from) ?: return null
+        val b = parse(to) ?: return null
+        return b - a
+    }
+
+    /** 记录行副标题：剧显示已看集数+最近一集，电影显示年份/已看完。 */
+    fun subtitle(entry: HistoryEntry): String {
+        val rep = entry.representative
+        return if (entry.episodeCount > 0) {
+            listOfNotNull(
+                "看过 ${entry.episodeCount} 集",
+                listOfNotNull(
+                    rep.parentIndexNumber?.let { "S$it" },
+                    rep.indexNumber?.let { "E$it" },
+                ).joinToString("").ifBlank { null }
+                    ?.let { "最近 $it" },
+                if (rep.played) "最近一集已看完"
+                else if (rep.progressFraction > 0f)
+                    "看到 ${(rep.progressFraction * 100).toInt()}%"
+                else null,
+            ).joinToString("  ·  ")
+        } else {
+            listOfNotNull(
+                rep.productionYear?.toString(),
+                if (rep.played) "已看完"
+                else if (rep.progressFraction > 0f)
+                    "看到 ${(rep.progressFraction * 100).toInt()}%"
+                else null,
+            ).joinToString("  ·  ")
+        }
     }
 }
 
