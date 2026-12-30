@@ -69,7 +69,17 @@ class MpvEngine(private val context: Context) : PlayerEngine {
             }
         }
         override fun eventProperty(property: String, value: Double) { notifyState() }
-        override fun eventProperty(property: String, value: Boolean) { notifyState() }
+        override fun eventProperty(property: String, value: Boolean) {
+            // keep-open=yes 时播到片尾只是暂停在最后一帧、文件保持
+            // 打开，END_FILE(EOF) 不保证触发，自动连播就等不到结束
+            // 回调（真机反馈播完不连播）。eof-reached 是 mpv 官方
+            // 的片尾信号：变 true 即播完，与 END_FILE 双路兜底，
+            // 界面层有 endedItemId 防重入。
+            if (property == "eof-reached") {
+                PlaybackLog.log("mpv eof-reached=$value")
+                if (value) onEnded?.invoke()
+            } else notifyState()
+        }
         override fun eventProperty(property: String, value: String) { notifyState() }
     }
 
@@ -142,6 +152,7 @@ class MpvEngine(private val context: Context) : PlayerEngine {
             m.addObserver(observer)
             m.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
             m.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+            m.observeProperty("eof-reached", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
             m.observeProperty("dwidth", MPVLib.MpvFormat.MPV_FORMAT_INT64)
             m.observeProperty("dheight", MPVLib.MpvFormat.MPV_FORMAT_INT64)
             mpv = m

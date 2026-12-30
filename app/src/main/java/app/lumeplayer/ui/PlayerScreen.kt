@@ -126,6 +126,7 @@ import app.lumeplayer.data.Ticks
 import app.lumeplayer.player.CastLogic
 import app.lumeplayer.player.DlnaCast
 import app.lumeplayer.player.DlnaDevice
+import app.lumeplayer.player.EndedLogic
 import app.lumeplayer.player.EngineKind
 import app.lumeplayer.player.ExternalSubtitle
 import app.lumeplayer.player.EngineSelector
@@ -181,7 +182,6 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     var episodes by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var episodesSeriesId by remember { mutableStateOf<String?>(null) }
     val playerSettings = remember { PlayerSettings(context) }
-    val autoPlayNext = remember { playerSettings.autoPlayNext }
     val gesturesEnabled = remember { playerSettings.gesturesEnabled }
     val skipEnabled = remember { playerSettings.skipIntroOutro }
     val manualIntroSec = remember { playerSettings.manualIntroSec }
@@ -208,6 +208,13 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     var hasStartedPlaying by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0) }
     var durationMs by remember { mutableLongStateOf(0) }
+    // 本集峰值位置/最后已知时长：播完后引擎位置可能归零、轮询会把
+    // positionMs 冲成 0，结束判定靠峰值兜底（见 EndedLogic）；
+    // 切集/重新起播时清零。userPaused 区分用户手动暂停与 EOF 暂停：
+    // 集尾兜底只对后者触发连播，用户暂停在片尾不抢播下一集。
+    var peakPositionMs by remember { mutableLongStateOf(0) }
+    var lastKnownDurationMs by remember { mutableLongStateOf(0) }
+    var userPaused by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     // 倍速记住上次档位，下次打开沿用
@@ -420,6 +427,14 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     fun startPlayback(target: MediaItem, targetSource: MediaSource?,
                       startPositionMs: Long, isRetry: Boolean = false,
                       forceTranscode: Boolean = false) {
+        if (!isRetry) {
+            // 新一集：峰值/时长记忆清零，结束判定不串集
+            peakPositionMs = startPositionMs
+            lastKnownDurationMs =
+                target.runTimeTicks?.let { Ticks.ticksToMs(it) } ?: 0
+            userPaused = false
+            hasStartedPlaying = false
+        }
         loadGeneration++
         val generation = loadGeneration
         val eng = engine
@@ -636,29 +651,58 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
      * 一集播完：先以结束位置停止上报/标已看；自动连播开且有下一集时
      * 弹「下一集」卡片倒计时（跨季），否则正常退出（最后一集/电影/关连播）。
      */
+    /** 用户手动播放/暂停（遥控器/按钮/画中画共用）：记 userPaused，
+     *  集尾兜底据此区分用户暂停与 EOF 暂停。 */
+    fun togglePlayPause() {
+        if (playing) { userPaused = true; engine.pause() }
+        else { userPaused = false; engine.play() }
+    }
+
     fun handleEnded(rawPos: Long, rawDur: Long) {
         if (endedItemId == currentItem.id) return
         // 引擎结束回调时位置可能已归零（mpv EOF）或时长不可用，
-        // 用界面轮询的最后已知位置/时长兜底，避免误判「提前结束」
-        // 把自动连播拦下（真机反馈：播完不自动下一集）。
-        val dur = if (rawDur > 0) rawDur else durationMs
-        val pos = maxOf(rawPos, positionMs)
-        if (dur > 0 && pos < dur - 30_000) {
-            // 远未播完就结束：不当作播完退出，提示重试
-            error = "播放提前结束（${Ticks.formatMs(pos)} / ${Ticks.formatMs(dur)}），可点重试"
-            return
+        // 且轮询可能已把 positionMs 冲成 0：用本集峰值位置与最后
+        // 已知时长兜底，避免误判「提前结束」把连播拦下（见 EndedLogic）。
+        val decision = EndedLogic.decide(rawPos, positionMs,
+            peakPositionMs, rawDur,
+            maxOf(durationMs, lastKnownDurationMs))
+        val pos: Long; val dur: Long
+        when (decision) {
+            is EndedLogic.Decision.TooEarly -> {
+                pos = decision.posMs; dur = decision.durMs
+                PlaybackLog.log("ended too-early pos=$pos dur=$dur " +
+                    "peak=$peakPositionMs")
+                // 远未播完就结束：不当作播完退出，提示重试
+                error = "播放提前结束（${Ticks.formatMs(pos)} / ${Ticks.formatMs(dur)}），可点重试"
+                return
+            }
+            is EndedLogic.Decision.Finished -> {
+                pos = decision.posMs; dur = decision.durMs
+            }
         }
         endedItemId = currentItem.id
         reporter?.stopAt(pos, dur); reporter = null
         val finished = currentItem
-        if (!autoPlayNext || finished.type != "Episode" ||
+        // 连播开关现读设置（配置同步可能在播放期间改过），不用进页快照
+        val autoNext = playerSettings.autoPlayNext
+        PlaybackLog.log("ended finished pos=$pos dur=$dur " +
+            "autoNext=$autoNext type=${finished.type} " +
+            "series=${finished.seriesId}")
+        if (!autoNext || finished.type != "Episode" ||
             finished.seriesId.isNullOrBlank()) {
             onBack(); return
         }
         scope.launch {
-            val eps = ensureEpisodes(finished.seriesId)
+            var eps = ensureEpisodes(finished.seriesId)
+            if (eps.isEmpty()) {
+                // 集列表拉取失败不直接退出：等一会儿重试一次，
+                // 否则一次网络抖动就断连播且无任何提示
+                delay(800)
+                eps = ensureEpisodes(finished.seriesId)
+            }
             if (currentItem.id != finished.id) return@launch
             val next = SeriesLogic.nextEpisode(eps, finished)
+            PlaybackLog.log("ended next=${next?.id} eps=${eps.size}")
             if (next == null) onBack()
             else {
                 controlsVisible = false
@@ -728,20 +772,31 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         gestureHint = if (skip.kind == "intro") "已自动跳过片头"
             else "已自动跳过片尾"
         if (skip.kind == "outro") {
-            handleEnded(durationMs, durationMs)
+            val dur = maxOf(durationMs, lastKnownDurationMs)
+            handleEnded(dur, dur)
         } else {
             engine.seekTo(skip.endMs)
             positionMs = skip.endMs
         }
     }
-    // 集尾兜底检测：mpv keep-open 下结束回调不一定触发、DV 结束
-    // 位置也可能异常；轮询到接近片尾（最后 1 秒）且在播就走播完
-    // 流程，保证自动连播。handleEnded 有 endedItemId 防重入。
-    LaunchedEffect(positionMs, durationMs, playing, currentItem.id) {
-        if (playing && durationMs > 0 &&
-            positionMs >= durationMs - 1_000 &&
-            currentItem.type == "Episode") {
-            handleEnded(positionMs, durationMs)
+    // 集尾兜底检测：结束回调没来时（mpv keep-open 旧行为、DV 结束
+    // 位置异常）轮询到片尾就走播完流程。不要求当下正在播放——
+    // EOF 时引擎先暂停、playing 已变 false，旧条件（playing 且最后
+    // 1 秒）因此永远漏触发；只排除用户手动暂停在片尾的情况。
+    // handleEnded 有 endedItemId 防重入。
+    LaunchedEffect(positionMs, durationMs, playing, userPaused,
+        hasStartedPlaying, currentItem.id) {
+        if (EndedLogic.shouldTriggerTail(
+                isEpisode = currentItem.type == "Episode",
+                hasStartedPlaying = hasStartedPlaying,
+                positionMs = positionMs,
+                durationMs = maxOf(durationMs, lastKnownDurationMs),
+                userPaused = userPaused,
+                alreadyEnded = endedItemId == currentItem.id)) {
+            PlaybackLog.log("tail trigger pos=$positionMs " +
+                "dur=$durationMs playing=$playing")
+            handleEnded(positionMs,
+                maxOf(durationMs, lastKnownDurationMs))
         }
     }
     // TV：跳过按钮出现时焦点落上去（确认键即跳），消失后交还根节点/控制栏
@@ -880,7 +935,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             override fun onReceive(c: Context?, intent: Intent?) {
                 when (intent?.getIntExtra(PIP_EXTRA, 0)) {
                     PIP_TOGGLE ->
-                        if (playing) engine.pause() else engine.play()
+                        togglePlayPause()
                     PIP_REWIND -> engine.seekTo(positionMs - 10_000)
                     PIP_FORWARD -> engine.seekTo(positionMs + 10_000)
                 }
@@ -1006,8 +1061,18 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             scope.launch { ensureEpisodes(currentItem.seriesId) }
         }
         while (true) {
-            positionMs = engine.positionMs()
-            durationMs = engine.durationMs()
+            val pos = engine.positionMs()
+            val dur = engine.durationMs()
+            positionMs = pos
+            durationMs = dur
+            // 峰值/最后已知时长只增不减：播完后引擎归零不冲掉，
+            // 结束判定靠它兜底（见 EndedLogic）
+            if (endedItemId != currentItem.id) {
+                peakPositionMs = EndedLogic.updatedPeak(peakPositionMs, pos)
+                if (dur > 0) lastKnownDurationMs =
+                    maxOf(lastKnownDurationMs, dur)
+                if (playing && pos > 0) hasStartedPlaying = true
+            }
             delay(500)
         }
     }
@@ -1142,11 +1207,11 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                         showControls(focusButtons = true); true
                     }
                     PlayerKeyAction.TogglePlayAndShow -> {
-                        if (playing) engine.pause() else engine.play()
+                        togglePlayPause()
                         showControls(focusButtons = true); true
                     }
                     PlayerKeyAction.TogglePlay -> {
-                        if (playing) engine.pause() else engine.play()
+                        togglePlayPause()
                         controlsInteraction++; true
                     }
                     PlayerKeyAction.PassToControls -> {
@@ -1481,7 +1546,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                         if (playing) "暂停" else "播放",
                         size = 76, primary = true,
                         requester = playButtonFocus) {
-                        if (playing) engine.pause() else engine.play()
+                        togglePlayPause()
                         controlsInteraction++
                     }
                     PlayerIconButton(Icons.Filled.Forward10, "快进10秒",
