@@ -44,6 +44,7 @@ import app.lumeplayer.ui.PlayerGestureLogic
 import app.lumeplayer.ui.PlayerKeyAction
 import app.lumeplayer.ui.OrientationMode
 import app.lumeplayer.ui.PipLogic
+import app.lumeplayer.player.PlaybackTuningLogic
 import app.lumeplayer.ui.PlayerOrientation
 import app.lumeplayer.ui.PlayerOrientationLogic
 import app.lumeplayer.ui.PlayerRemoteLogic
@@ -493,6 +494,38 @@ class NativeLogicTest {
         assertEquals(listOf("sub-2.srt"), decoded[0].subtitleFiles)
         assertEquals(0.4f, decoded[0].progress, 0.001f)
         assertTrue(DownloadLogic.decode("bad").isEmpty())
+    }
+
+    @Test fun playbackTuningLogic() {
+        val gb = 1024L * 1024 * 1024
+        assertTrue(PlaybackTuningLogic.mpvCache(8 * gb).demuxerMaxBytes >
+            PlaybackTuningLogic.mpvCache(4 * gb).demuxerMaxBytes)
+        assertTrue(PlaybackTuningLogic.mpvCache(4 * gb).demuxerMaxBytes >
+            PlaybackTuningLogic.mpvCache(2 * gb).demuxerMaxBytes)
+        // 局域网判定
+        assertTrue(PlaybackTuningLogic.isLanUrl("http://192.168.1.10:8096"))
+        assertTrue(PlaybackTuningLogic.isLanUrl("http://10.0.0.5:8096"))
+        assertTrue(PlaybackTuningLogic.isLanUrl("http://172.16.0.2"))
+        assertTrue(PlaybackTuningLogic.isLanUrl("http://nas.local:8096"))
+        assertTrue(PlaybackTuningLogic.isLanUrl("http://localhost:8096"))
+        assertFalse(PlaybackTuningLogic.isLanUrl("https://emby.example.com"))
+        assertFalse(PlaybackTuningLogic.isLanUrl("http://8.8.8.8:8096"))
+        assertFalse(PlaybackTuningLogic.isLanUrl("http://172.32.0.2"))
+        // 局域网起播等待更短
+        assertTrue(PlaybackTuningLogic.dvBuffer(true).bufferForPlaybackMs <
+            PlaybackTuningLogic.dvBuffer(false).bufferForPlaybackMs)
+        // 速度文案与缓冲分级
+        assertEquals(null, PlaybackTuningLogic.formatSpeed(0))
+        assertEquals("512 KB/s",
+            PlaybackTuningLogic.formatSpeed(512 * 1024))
+        assertEquals("12.5 MB/s",
+            PlaybackTuningLogic.formatSpeed(13107200))
+        assertEquals("正在起播…",
+            PlaybackTuningLogic.bufferingLabel(false, 1000))
+        assertEquals("缓冲中…",
+            PlaybackTuningLogic.bufferingLabel(true, 1000))
+        assertEquals("网络较慢，正在缓冲…",
+            PlaybackTuningLogic.bufferingLabel(true, 9000))
     }
 
     @Test fun pipLogic() {
