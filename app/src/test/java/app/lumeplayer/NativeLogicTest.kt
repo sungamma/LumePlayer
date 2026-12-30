@@ -39,6 +39,7 @@ import app.lumeplayer.player.TrackSelectionLogic
 import app.lumeplayer.ui.GestureKind
 import app.lumeplayer.ui.PlayerGestureLogic
 import app.lumeplayer.ui.PlayerKeyAction
+import app.lumeplayer.ui.OrientationMode
 import app.lumeplayer.ui.PlayerOrientation
 import app.lumeplayer.ui.PlayerOrientationLogic
 import app.lumeplayer.ui.PlayerRemoteLogic
@@ -424,6 +425,34 @@ class NativeLogicTest {
             PlayerOrientationLogic.decide(false, 1080, 1920, rotationDegrees = 180))
         assertEquals(0.5625f,
             PlayerOrientationLogic.displayAspect(1920, 1080, 90)!!, 0.0001f)
+    }
+
+    @Test fun orientationModeManualOverride() {
+        // 自动：按视频比例
+        assertEquals(PlayerOrientation.Portrait,
+            PlayerOrientationLogic.decide(OrientationMode.Auto, false, 0.5625f))
+        assertEquals(PlayerOrientation.Landscape,
+            PlayerOrientationLogic.decide(OrientationMode.Auto, false, 1.78f))
+        // 手动锁定：不跟随比例
+        assertEquals(PlayerOrientation.Landscape,
+            PlayerOrientationLogic.decide(
+                OrientationMode.Landscape, false, 0.5625f))
+        assertEquals(PlayerOrientation.Portrait,
+            PlayerOrientationLogic.decide(
+                OrientationMode.Portrait, false, 1.78f))
+        // TV 任何模式都不干预
+        assertEquals(PlayerOrientation.Unspecified,
+            PlayerOrientationLogic.decide(OrientationMode.Portrait, true, 0.5f))
+        // 循环切换与存储解析（坏值回退自动）
+        assertEquals(OrientationMode.Landscape, OrientationMode.Auto.next())
+        assertEquals(OrientationMode.Portrait,
+            OrientationMode.Landscape.next())
+        assertEquals(OrientationMode.Auto, OrientationMode.Portrait.next())
+        assertEquals(OrientationMode.Portrait,
+            OrientationMode.fromStorage("Portrait"))
+        assertEquals(OrientationMode.Auto,
+            OrientationMode.fromStorage("garbage"))
+        assertEquals(OrientationMode.Auto, OrientationMode.fromStorage(null))
     }
 
     @Test fun tvNeverChangesOrientation() {
