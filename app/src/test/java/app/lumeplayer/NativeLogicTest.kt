@@ -25,6 +25,7 @@ import app.lumeplayer.data.ServerSession
 import app.lumeplayer.data.SavedServer
 import app.lumeplayer.data.ServerAccountsLogic
 import app.lumeplayer.data.AggregateLogic
+import app.lumeplayer.player.CastLogic
 import app.lumeplayer.data.SearchResults
 import app.lumeplayer.data.SearchGroup
 import app.lumeplayer.data.LibrarySort
@@ -1531,5 +1532,24 @@ class NativeLogicTest {
         val b = account("http://b:8096", "u2", "wei")
         assertEquals(null, AggregateLogic.sourceLabel(a.key, listOf(a)))
         assertEquals("A服", AggregateLogic.sourceLabel(a.key, listOf(a, b)))
+    }
+
+    @Test fun castResumeSeekVolumeLogic() {
+        // 续播：有进度续播，太靠前/接近片尾从头
+        assertEquals(600_000L, CastLogic.resumePositionMs(600_000L * 10_000, 3_600_000L * 10_000))
+        assertEquals(0L, CastLogic.resumePositionMs(2_000L * 10_000, 3_600_000L * 10_000))
+        assertEquals(0L, CastLogic.resumePositionMs(3_590_000L * 10_000, 3_600_000L * 10_000))
+        assertEquals(0L, CastLogic.resumePositionMs(0, null))
+        // Seek 目标与进度解析互逆
+        assertEquals("1:02:03", CastLogic.seekTarget(3_723_000))
+        assertEquals("0:00:00", CastLogic.seekTarget(-5))
+        assertEquals(3_723_000L, CastLogic.parseTimeMs("1:02:03"))
+        assertEquals(0L, CastLogic.parseTimeMs("NOT_IMPLEMENTED"))
+        // 音量钳制与上报节流
+        assertEquals(100, CastLogic.clampVolume(150))
+        assertEquals(0, CastLogic.clampVolume(-1))
+        assertEquals(true, CastLogic.shouldReport(20_000, 5_000, 60_000))
+        assertEquals(false, CastLogic.shouldReport(12_000, 5_000, 60_000))
+        assertEquals(false, CastLogic.shouldReport(20_000, 5_000, 0))
     }
 }

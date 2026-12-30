@@ -17,7 +17,38 @@ data class DlnaDevice(
     val location: String,
     val avTransportControlUrl: String,
     val udn: String? = null,
+    /** RenderingControl 控制地址（音量/静音）；设备不支持时为 null。 */
+    val renderingControlUrl: String? = null,
 )
+
+/** 投屏纯逻辑（可单测）：续播位置判定、Seek 时间格式、音量钳制、进度解析。 */
+object CastLogic {
+    /** 续播起点：有进度且未接近片尾（剩 >30 秒）才续播，否则从头。 */
+    fun resumePositionMs(playbackPositionTicks: Long, runTimeTicks: Long?): Long {
+        val posMs = playbackPositionTicks / 10_000
+        if (posMs < 5_000) return 0
+        val durMs = (runTimeTicks ?: 0) / 10_000
+        if (durMs > 0 && durMs - posMs < 30_000) return 0
+        return posMs
+    }
+
+    fun seekTarget(positionMs: Long): String {
+        val s = (positionMs.coerceAtLeast(0)) / 1000
+        return "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60)
+    }
+
+    fun parseTimeMs(t: String): Long {
+        val parts = t.trim().split(":").mapNotNull { it.toDoubleOrNull() }
+        if (parts.size != 3) return 0
+        return ((parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000).toLong()
+    }
+
+    fun clampVolume(v: Int): Int = v.coerceIn(0, 100)
+
+    /** 是否该上报进度：距上次上报 >=10 秒且位置有效。 */
+    fun shouldReport(nowMs: Long, lastReportMs: Long, positionMs: Long): Boolean =
+        positionMs > 0 && nowMs - lastReportMs >= 10_000
+}
 
 data class CastState(
     val transportState: String, // PLAYING / PAUSED_PLAYBACK / STOPPED / TRANSITIONING
@@ -72,28 +103,33 @@ object DlnaCast {
         // 找 AVTransport 服务的 controlURL
         val serviceBlocks = Regex("(?s)<service>(.*?)</service>").findAll(xml)
         var control: String? = null
+        var rendering: String? = null
         for (block in serviceBlocks) {
             val body = block.groupValues[1]
-            if (body.contains("AVTransport")) {
-                control = Regex("<controlURL>([^<]+)</controlURL>").find(body)
-                    ?.groupValues?.get(1)?.trim()
-                break
+            val url = Regex("<controlURL>([^<]+)</controlURL>").find(body)
+                ?.groupValues?.get(1)?.trim() ?: continue
+            when {
+                body.contains("AVTransport") && control == null -> control = url
+                body.contains("RenderingControl") && rendering == null -> rendering = url
             }
         }
         val controlUrl = control ?: return null
-        DlnaDevice(name, location, resolve(location, controlUrl), udn)
+        DlnaDevice(name, location, resolve(location, controlUrl), udn,
+            rendering?.let { resolve(location, it) })
     }.getOrNull()
 
     private fun resolve(base: String, ref: String): String =
         if (ref.startsWith("http")) ref else URL(URL(base), ref).toString()
 
-    private suspend fun soap(device: DlnaDevice, action: String, args: String): String =
+    private suspend fun soap(device: DlnaDevice, action: String, args: String,
+                             service: String = "AVTransport",
+                             controlUrl: String = device.avTransportControlUrl): String =
         withContext(Dispatchers.IO) {
             val body = """<?xml version="1.0" encoding="utf-8"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
-<s:Body><u:$action xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">$args</u:$action></s:Body></s:Envelope>"""
-            val req = Request.Builder().url(device.avTransportControlUrl)
-                .header("SOAPACTION", "\"urn:schemas-upnp-org:service:AVTransport:1#$action\"")
+<s:Body><u:$action xmlns:u="urn:schemas-upnp-org:service:$service:1">$args</u:$action></s:Body></s:Envelope>"""
+            val req = Request.Builder().url(controlUrl)
+                .header("SOAPACTION", "\"urn:schemas-upnp-org:service:$service:1#$action\"")
                 .post(body.toRequestBody(XML)).build()
             http.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
@@ -105,12 +141,48 @@ object DlnaCast {
     private fun esc(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;")
         .replace(">", "&gt;").replace("\"", "&quot;")
 
-    suspend fun cast(device: DlnaDevice, url: String, title: String, mimeType: String = "video/x-matroska") {
+    suspend fun cast(device: DlnaDevice, url: String, title: String,
+                     mimeType: String = "video/x-matroska", startPositionMs: Long = 0) {
         val metadata = """&lt;DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"&gt;&lt;item id="0" parentID="-1" restricted="1"&gt;&lt;dc:title&gt;${esc(title)}&lt;/dc:title&gt;&lt;upnp:class&gt;object.item.videoItem&lt;/upnp:class&gt;&lt;res protocolInfo="http-get:*:$mimeType:*"&gt;${esc(url)}&lt;/res&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;"""
         soap(device, "SetAVTransportURI",
             "<InstanceID>0</InstanceID><CurrentURI>${esc(url)}</CurrentURI>" +
             "<CurrentURIMetaData>$metadata</CurrentURIMetaData>")
         play(device)
+        // 续播：部分电视刚起播时 Seek 会被拒（TRANSITIONING），间隔重试几次
+        if (startPositionMs > 0) {
+            var done = false
+            for (waitMs in listOf(800L, 1500L, 2500L)) {
+                kotlinx.coroutines.delay(waitMs)
+                done = runCatching { seek(device, startPositionMs) }.isSuccess
+                if (done) break
+            }
+        }
+    }
+
+    /** 音量 0-100；设备不支持 RenderingControl 时返回 null。 */
+    suspend fun volume(device: DlnaDevice): Int? {
+        val url = device.renderingControlUrl ?: return null
+        val xml = soap(device, "GetVolume",
+            "<InstanceID>0</InstanceID><Channel>Master</Channel>",
+            "RenderingControl", url)
+        return Regex("<CurrentVolume>([^<]*)</CurrentVolume>").find(xml)
+            ?.groupValues?.get(1)?.trim()?.toIntOrNull()
+    }
+
+    suspend fun setVolume(device: DlnaDevice, volume: Int) {
+        val url = device.renderingControlUrl ?: return
+        soap(device, "SetVolume",
+            "<InstanceID>0</InstanceID><Channel>Master</Channel>" +
+            "<DesiredVolume>${CastLogic.clampVolume(volume)}</DesiredVolume>",
+            "RenderingControl", url)
+    }
+
+    suspend fun setMute(device: DlnaDevice, mute: Boolean) {
+        val url = device.renderingControlUrl ?: return
+        soap(device, "SetMute",
+            "<InstanceID>0</InstanceID><Channel>Master</Channel>" +
+            "<DesiredMute>${if (mute) 1 else 0}</DesiredMute>",
+            "RenderingControl", url)
     }
 
     suspend fun play(device: DlnaDevice) =
@@ -123,9 +195,8 @@ object DlnaCast {
         soap(device, "Stop", "<InstanceID>0</InstanceID>").let { }
 
     suspend fun seek(device: DlnaDevice, positionMs: Long) {
-        val s = positionMs / 1000
-        val target = "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60)
-        soap(device, "Seek", "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>$target</Target>")
+        soap(device, "Seek", "<InstanceID>0</InstanceID><Unit>REL_TIME</Unit>" +
+            "<Target>${CastLogic.seekTarget(positionMs)}</Target>")
     }
 
     suspend fun state(device: DlnaDevice): CastState {
@@ -133,15 +204,10 @@ object DlnaCast {
         val position = soap(device, "GetPositionInfo", "<InstanceID>0</InstanceID>")
         fun tag(xml: String, name: String): String =
             Regex("<$name>([^<]*)</$name>").find(xml)?.groupValues?.get(1)?.trim() ?: ""
-        fun parseTime(t: String): Long {
-            val parts = t.split(":").mapNotNull { it.toDoubleOrNull() }
-            if (parts.size != 3) return 0
-            return ((parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000).toLong()
-        }
         return CastState(
             transportState = tag(transport, "CurrentTransportState").ifBlank { "UNKNOWN" },
-            positionMs = parseTime(tag(position, "RelTime")),
-            durationMs = parseTime(tag(position, "TrackDuration")),
+            positionMs = CastLogic.parseTimeMs(tag(position, "RelTime")),
+            durationMs = CastLogic.parseTimeMs(tag(position, "TrackDuration")),
         )
     }
 }
