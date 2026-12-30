@@ -3,7 +3,9 @@ package app.lumeplayer
 import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaSource
+import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaStream
+import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.Ticks
 import app.lumeplayer.data.UpdateManager
 import app.lumeplayer.player.EngineKind
@@ -115,5 +117,58 @@ class NativeLogicTest {
         assertEquals("LumePlayer-v0.1.2-universal.apk",
             UpdateManager.pickApkAsset(assets, listOf("x86_64")))
         assertEquals(null, UpdateManager.pickApkAsset(emptyList(), listOf("arm64-v8a")))
+    }
+
+    private fun episode(season: Int, index: Int, played: Boolean = false,
+                        positionTicks: Long = 0) = MediaItem(
+        id = "s${season}e$index", name = "第${index}集", type = "Episode",
+        seriesId = "series1", seasonId = "season$season",
+        parentIndexNumber = season, indexNumber = index,
+        playbackPositionTicks = positionTicks, played = played,
+    )
+
+    @Test fun continueEpisodePicksInProgressFirst() {
+        val eps = listOf(
+            episode(1, 1, played = true),
+            episode(1, 2, played = true),
+            episode(1, 3, positionTicks = 5_000_000_000L),
+            episode(1, 4),
+        )
+        assertEquals("s1e3", SeriesLogic.pickContinueEpisode(eps)?.id)
+    }
+
+    @Test fun continueEpisodePicksFirstUnplayedAcrossSeasons() {
+        val eps = listOf(
+            episode(2, 1), episode(1, 2, played = true), episode(1, 1, played = true),
+        )
+        // 乱序入参也应按季/集排序后选 S2E1（S1 全看完）
+        assertEquals("s2e1", SeriesLogic.pickContinueEpisode(eps)?.id)
+    }
+
+    @Test fun continueEpisodeAllPlayedFallsBackToFirst() {
+        val eps = listOf(episode(1, 2, played = true), episode(1, 1, played = true))
+        assertEquals("s1e1", SeriesLogic.pickContinueEpisode(eps)?.id)
+        assertEquals(null, SeriesLogic.pickContinueEpisode(emptyList()))
+    }
+
+    @Test fun seasonEpisodeFieldsParse() {
+        val json = """{"Items":[
+          {"Id":"ep1","Name":"第一集","Type":"Episode","SeriesId":"ser1",
+           "SeriesName":"某剧","SeasonId":"sea1","SeasonName":"第 1 季",
+           "IndexNumber":1,"ParentIndexNumber":1,"RunTimeTicks":27000000000,
+           "Overview":"简介","ImageTags":{"Primary":"t1"},
+           "UserData":{"Played":false,"PlaybackPositionTicks":100000000,
+             "PlayedPercentage":37.0,"UnplayedItemCount":5}},
+          {"Id":"sea1","Name":"第 1 季","Type":"Season","IndexNumber":1,
+           "UserData":{"UnplayedItemCount":5}}
+        ]}"""
+        val items = EmbyApi.Parser.parseItems(json)
+        assertEquals(2, items.size)
+        val ep = items[0]
+        assertEquals("ser1", ep.seriesId)
+        assertEquals("sea1", ep.seasonId)
+        assertEquals(1, ep.indexNumber)
+        assertEquals(0.37f, ep.progressFraction, 0.001f)
+        assertEquals(5, items[1].unplayedItemCount)
     }
 }

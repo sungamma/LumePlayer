@@ -110,7 +110,7 @@ class EmbyApi(private val session: ServerSession?) {
         val s = requireSession()
         val raw = requestRaw("GET",
             "/Users/${s.userId}/Items?ParentId=$parentId&Recursive=true" +
-            "&IncludeItemTypes=Movie,Series,Episode,Video&SortBy=SortName&SortOrder=Ascending" +
+            "&IncludeItemTypes=Movie,Series,Video&SortBy=SortName&SortOrder=Ascending" +
             "&StartIndex=$startIndex&Limit=$limit&EnableTotalRecordCount=true&ImageTypeLimit=1&Fields=Overview,MediaSources")
         return Parser.parseItems(raw)
     }
@@ -119,6 +119,28 @@ class EmbyApi(private val session: ServerSession?) {
         val s = requireSession()
         val json = request("GET", "/Users/${s.userId}/Items/$itemId?Fields=Overview,MediaSources")
         return parseItem(json)
+    }
+
+    /** 电视剧的季列表（按季号排序，特别篇季号 0 在最前）。 */
+    suspend fun seasons(seriesId: String): List<MediaItem> {
+        val s = requireSession()
+        val raw = requestRaw("GET",
+            "/Shows/$seriesId/Seasons?UserId=${s.userId}&Fields=Overview")
+        return Parser.parseItems(raw)
+            .sortedBy { it.indexNumber ?: Int.MAX_VALUE }
+    }
+
+    /**
+     * 电视剧的集列表；seasonId 为 null 时返回全部季的集（详情页一次拉全，
+     * 本地按季分组并定位续播集）。带 MediaSources 以便点集直接播放选版本。
+     */
+    suspend fun episodes(seriesId: String, seasonId: String? = null): List<MediaItem> {
+        val s = requireSession()
+        val season = if (seasonId != null) "&SeasonId=$seasonId" else ""
+        val raw = requestRaw("GET",
+            "/Shows/$seriesId/Episodes?UserId=${s.userId}$season" +
+            "&Fields=Overview,MediaSources&EnableUserData=true&ImageTypeLimit=1")
+        return SeriesLogic.sortedEpisodes(Parser.parseItems(raw))
     }
 
     suspend fun search(term: String, limit: Int = 40): List<MediaItem> {
@@ -296,11 +318,17 @@ class EmbyApi(private val session: ServerSession?) {
             primaryImageTag = imageTags?.optString("Primary")?.ifBlank { null },
             backdropImageTag = backdropTags?.optString(0)?.ifBlank { null },
             seriesName = j.optString("SeriesName").ifBlank { null },
+            seriesId = j.optString("SeriesId").ifBlank { null },
             seasonName = j.optString("SeasonName").ifBlank { null },
+            seasonId = j.optString("SeasonId").ifBlank { null },
             indexNumber = j.optInt("IndexNumber").takeIf { j.has("IndexNumber") },
             parentIndexNumber = j.optInt("ParentIndexNumber").takeIf { j.has("ParentIndexNumber") },
             playbackPositionTicks = userData?.optLong("PlaybackPositionTicks") ?: 0,
             played = userData?.optBoolean("Played") ?: false,
+            unplayedItemCount = userData?.optInt("UnplayedItemCount")
+                ?.takeIf { userData.has("UnplayedItemCount") },
+            playedPercentage = userData?.optDouble("PlayedPercentage")
+                ?.takeIf { !it.isNaN() && it > 0 },
             mediaSources = j.optJSONArray("MediaSources").toList().map(::parseSource),
         )
     }

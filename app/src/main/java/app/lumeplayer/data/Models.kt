@@ -12,14 +12,28 @@ data class MediaItem(
     val primaryImageTag: String? = null,
     val backdropImageTag: String? = null,
     val seriesName: String? = null,
+    val seriesId: String? = null,
     val seasonName: String? = null,
+    val seasonId: String? = null,
     val indexNumber: Int? = null,
     val parentIndexNumber: Int? = null,
     val playbackPositionTicks: Long = 0,
     val played: Boolean = false,
+    val unplayedItemCount: Int? = null,
+    val playedPercentage: Double? = null,
     val mediaSources: List<MediaSource> = emptyList(),
 ) {
     val isPlayable: Boolean get() = type in setOf("Movie", "Episode", "Video", "Audio")
+    val isSeries: Boolean get() = type == "Series"
+    /** 播放进度 0~1：优先服务器 PlayedPercentage，其次位置/时长。 */
+    val progressFraction: Float
+        get() = when {
+            playedPercentage != null && playedPercentage > 0 ->
+                (playedPercentage / 100.0).toFloat().coerceIn(0f, 1f)
+            playbackPositionTicks > 0 && (runTimeTicks ?: 0) > 0 ->
+                (playbackPositionTicks.toFloat() / runTimeTicks!!).coerceIn(0f, 1f)
+            else -> 0f
+        }
     val displayTitle: String
         get() = if (type == "Episode" && seriesName != null) {
             val ep = listOfNotNull(
@@ -72,3 +86,23 @@ data class ServerSession(
     val accessToken: String,
     val serverName: String? = null,
 )
+
+/**
+ * 电视剧续播集选择（纯逻辑，可单测）：
+ * 优先有播放进度且未看完的集，其次第一集未看的，全部看完则回到第一集。
+ * 入参应按季号、集号排序；本函数内部再排一次保证稳定。
+ */
+object SeriesLogic {
+    fun sortedEpisodes(episodes: List<MediaItem>): List<MediaItem> =
+        episodes.sortedWith(compareBy(
+            { it.parentIndexNumber ?: Int.MAX_VALUE },
+            { it.indexNumber ?: Int.MAX_VALUE },
+        ))
+
+    fun pickContinueEpisode(episodes: List<MediaItem>): MediaItem? {
+        val sorted = sortedEpisodes(episodes)
+        return sorted.firstOrNull { it.playbackPositionTicks > 0 && !it.played }
+            ?: sorted.firstOrNull { !it.played }
+            ?: sorted.firstOrNull()
+    }
+}
