@@ -80,6 +80,8 @@ import app.lumeplayer.data.SearchHistoryStore
 import app.lumeplayer.data.SearchLogic
 import app.lumeplayer.data.SeriesLogic
 import app.lumeplayer.data.ServerSession
+import app.lumeplayer.data.SavedServer
+import app.lumeplayer.data.AggregateLogic
 import app.lumeplayer.CrashLog
 import app.lumeplayer.data.Ticks
 import coil.compose.AsyncImage
@@ -115,7 +117,11 @@ private fun ErrorBox(message: String, onRetry: () -> Unit) {
 }
 
 @Composable
-fun LoginScreen(onLoggedIn: (ServerSession) -> Unit) {
+fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
+                title: String = "LumePlayer",
+                subtitle: String = "连接你的 Emby / Jellyfin 服务器",
+                submitLabel: String = "登录",
+                onCancel: (() -> Unit)? = null) {
     var server by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -131,8 +137,8 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit) {
             .padding(horizontal = 20.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("LumePlayer", color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Text("连接你的 Emby / Jellyfin 服务器", color = TextDim, fontSize = 14.sp)
+        Text(title, color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text(subtitle, color = TextDim, fontSize = 14.sp)
         Spacer(Modifier.height(36.dp))
         Column(Modifier.fillMaxWidth().width(420.dp)) {
             OutlinedTextField(server, { server = it }, label = { Text("服务器地址") },
@@ -161,7 +167,13 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit) {
                 },
                 enabled = !busy && server.isNotBlank() && user.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().height(50.dp),
-            ) { Text(if (busy) "连接中…" else "登录", fontSize = 16.sp) }
+            ) { Text(if (busy) "连接中…" else submitLabel, fontSize = 16.sp) }
+            if (onCancel != null) {
+                Spacer(Modifier.height(10.dp))
+                TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                    Text("取消", color = TextDim, fontSize = 15.sp)
+                }
+            }
             val crash = remember { CrashLog.latest(context) }
             if (crash != null) {
                 Spacer(Modifier.height(20.dp))
@@ -173,7 +185,7 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit) {
 }
 
 @Composable
-fun HomeScreen(api: EmbyApi, isTv: Boolean,
+fun HomeScreen(hub: ServerHub, isTv: Boolean,
                restoreFocusKey: String? = null,
                onFocusRestored: () -> Unit = {},
                onItem: (section: String, item: MediaItem) -> Unit,
@@ -186,39 +198,79 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
-    LaunchedEffect(reload) {
+    // hub 变化（切换服务器/聚合开关/增删账号）时整页按新范围重拉
+    LaunchedEffect(reload, hub) {
+        loading = true
         error = null
-        // 各板块独立并行加载：一行失败只隐藏该行，不拖垮整页
-        // （Result 是 inline class 不能 lateinit，先 async 再逐个 await）
-        val libJob = async { runCatching { api.libraries() } }
-        val resumeJob = async { runCatching { api.resumeItems() } }
-        val nextUpJob = async { runCatching { api.nextUp() } }
-        val favJob = async { runCatching { api.favoriteItems() } }
-        val randomJob = async { runCatching { api.randomItems() } }
-        val latestJob = async { runCatching { api.latestItems(null) } }
-        val libResult = libJob.await()
-        val resumeResult = resumeJob.await()
-        val nextUpResult = nextUpJob.await()
-        val favResult = favJob.await()
-        val randomResult = randomJob.await()
-        val latestResult = latestJob.await()
-        libraries = libResult.getOrDefault(emptyList())
-        // 按库最新（多取两个库，空行被组装逻辑跳过后仍能凑满上限行数）
-        // 与各库未看数并行拉；单库失败只少一行/少一个数字
-        val rowLibraries = libraries.take(HomeLogic.MAX_LIBRARY_ROWS + 2)
+        // 聚合模式：每个可见服务器并行拉各板块，再交错合并；
+        // 单服务器模式 visibleAccounts 只有当前一台，行为与旧版一致。
+        // 任一服务器失败只少它那份，不拖垮整页；全部失败才报错。
+        data class ServerHome(
+            val account: SavedServer,
+            val libraries: List<LibraryView>,
+            val resume: List<MediaItem>,
+            val nextUp: List<MediaItem>,
+            val favorites: List<MediaItem>,
+            val random: List<MediaItem>,
+            val latest: List<MediaItem>,
+            val failed: Boolean,
+        )
+        val perServer = coroutineScope {
+            hub.visibleAccounts.map { account ->
+                async {
+                    val api = hub.apiFor(account.key)
+                    val libJob = async { runCatching { api.libraries() } }
+                    val resumeJob = async { runCatching { api.resumeItems() } }
+                    val nextUpJob = async { runCatching { api.nextUp() } }
+                    val favJob = async { runCatching { api.favoriteItems() } }
+                    val randomJob = async { runCatching { api.randomItems() } }
+                    val latestJob = async {
+                        runCatching { api.latestItems(null) }
+                    }
+                    val libResult = libJob.await()
+                    val resumeResult = resumeJob.await()
+                    val latestResult = latestJob.await()
+                    ServerHome(
+                        account = account,
+                        libraries = libResult.getOrDefault(emptyList()).map {
+                            it.copy(serverLabel = account.title)
+                        },
+                        resume = resumeResult.getOrDefault(emptyList()),
+                        nextUp = nextUpJob.await().getOrDefault(emptyList()),
+                        favorites = favJob.await().getOrDefault(emptyList()),
+                        random = randomJob.await().getOrDefault(emptyList()),
+                        latest = latestResult.getOrDefault(emptyList()),
+                        failed = libResult.isFailure &&
+                            resumeResult.isFailure && latestResult.isFailure,
+                    )
+                }
+            }.map { it.await() }
+        }
+        libraries = perServer.flatMap { it.libraries }
+        // 按库最新（聚合时每库标题带服务器名）与各库未看数并行拉
+        val rowLibraries = libraries.take(
+            (HomeLogic.MAX_LIBRARY_ROWS + 2) *
+                hub.visibleAccounts.size.coerceAtLeast(1))
         val (libraryRows, counts) = coroutineScope {
             val rows = rowLibraries.map { lib ->
                 async {
-                    HomeSection(HomeLogic.librarySectionKey(lib.id),
-                        "${lib.name}最新添加",
-                        runCatching { api.latestItems(lib.id, 16) }
-                            .getOrDefault(emptyList()))
+                    val title = if (hub.isAggregating)
+                        "${lib.serverLabel} · ${lib.name}最新添加"
+                    else "${lib.name}最新添加"
+                    HomeSection(
+                        HomeLogic.librarySectionKey(
+                            lib.serverKey + "|" + lib.id),
+                        title,
+                        runCatching {
+                            hub.apiFor(lib).latestItems(lib.id, 16)
+                        }.getOrDefault(emptyList()))
                 }
             }
             val countJobs = libraries.map { lib ->
                 async {
-                    lib.id to runCatching { api.libraryUnplayedCount(lib.id) }
-                        .getOrNull()
+                    (lib.serverKey + "|" + lib.id) to runCatching {
+                        hub.apiFor(lib).libraryUnplayedCount(lib.id)
+                    }.getOrNull()
                 }
             }
             rows.map { it.await() } to countJobs.map { it.await() }
@@ -226,25 +278,26 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
         unplayedCounts = counts.mapNotNull { (id, count) ->
             count?.let { id to it }
         }.toMap()
-        val favorites = favResult.getOrDefault(emptyList())
-        val random = randomResult.getOrDefault(emptyList())
-        val latest = latestResult.getOrDefault(emptyList())
+        val favorites = AggregateLogic.mergeItems(
+            perServer.map { it.favorites })
+        val random = AggregateLogic.mergeItems(perServer.map { it.random })
+        val latest = AggregateLogic.mergeItems(perServer.map { it.latest })
         featured = HomeLogic.featuredItems(random, favorites, latest)
         sections = HomeLogic.assemble(
-            resume = resumeResult.getOrDefault(emptyList()),
-            nextUp = nextUpResult.getOrDefault(emptyList()),
+            resume = AggregateLogic.mergeItems(perServer.map { it.resume }),
+            nextUp = AggregateLogic.mergeItems(perServer.map { it.nextUp }),
             favorites = favorites,
             random = random,
             featured = featured,
             libraryRows = libraryRows.map { row ->
-                val libId = row.key.removePrefix("library:")
-                row.copy(unplayedCount = unplayedCounts[libId])
+                val libKey = row.key.removePrefix("library:")
+                row.copy(unplayedCount = unplayedCounts[libKey])
             },
             globalLatest = latest,
         )
         loading = false
-        if (libResult.isFailure && resumeResult.isFailure && latestResult.isFailure) {
-            error = friendlyError(resumeResult.exceptionOrNull() ?: Exception())
+        if (perServer.isNotEmpty() && perServer.all { it.failed }) {
+            error = "加载失败，请检查服务器连接后重试"
         }
     }
     when {
@@ -254,11 +307,16 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
             item {
                 Text("首页", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(start = 12.dp, top = 10.dp))
+                if (hub.isAggregating) {
+                    Text("聚合 ${hub.accounts.size} 个服务器的内容",
+                        color = TextDim, fontSize = 13.sp,
+                        modifier = Modifier.padding(start = 12.dp, top = 2.dp))
+                }
             }
             if (featured.isNotEmpty()) {
                 item { SectionTitle("精选推荐") }
                 item {
-                    FeaturedCarousel(api, featured, isTv,
+                    FeaturedCarousel(hub, featured, isTv,
                         restoreItemId = PlayerRemoteLogic
                             .restoreIdForSection(restoreFocusKey, "featured"),
                         onFocusRestored = onFocusRestored,
@@ -270,14 +328,19 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.padding(horizontal = 12.dp)) {
-                        items(libraries) { lib ->
+                        items(libraries, key = {
+                            it.serverKey + "|" + it.id
+                        }) { lib ->
                             LibraryCard(
                                 name = lib.name,
                                 subLabel = listOfNotNull(
+                                    if (hub.isAggregating) lib.serverLabel
+                                    else null,
                                     HomeLogic.libraryTypeLabel(lib.collectionType),
-                                    HomeLogic.unplayedLabel(unplayedCounts[lib.id]),
+                                    HomeLogic.unplayedLabel(
+                                        unplayedCounts[lib.serverKey + "|" + lib.id]),
                                 ).joinToString(" · ").ifBlank { null },
-                                imageUrl = api.libraryImageUrl(lib),
+                                imageUrl = hub.apiFor(lib).libraryImageUrl(lib),
                                 isTv = isTv,
                             ) { onLibrary(lib) }
                         }
@@ -293,8 +356,7 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
                     val restoreId = PlayerRemoteLogic
                         .restoreIdForSection(restoreFocusKey, section.key)
                     if (section.key == "resume" || section.key == "nextup") {
-                        // 继续观看/接下来用横版剧照卡带进度；接下来点集直接播放
-                        WidePosterRow(api, section.items, isTv,
+                        WidePosterRow(hub, section.items, isTv,
                             restoreItemId = restoreId,
                             onFocusRestored = onFocusRestored,
                         ) { item ->
@@ -302,7 +364,7 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
                             else onItem(section.key, item)
                         }
                     } else {
-                        PosterRow(api, section.items, isTv,
+                        PosterRow(hub, section.items, isTv,
                             restoreItemId = restoreId,
                             onFocusRestored = onFocusRestored,
                         ) { onItem(section.key, it) }
@@ -320,11 +382,12 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FeaturedCarousel(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
+private fun FeaturedCarousel(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                              restoreItemId: String? = null,
                              onFocusRestored: () -> Unit = {},
                              onItem: (MediaItem) -> Unit) {
-    val restoreIndex = items.indexOfFirst { it.id == restoreItemId }
+    val restoreIndex = items.indexOfFirst {
+        it.serverKey + "|" + it.id == restoreItemId }
     val pagerState = rememberPagerState(
         initialPage = restoreIndex.coerceAtLeast(0), pageCount = { items.size })
     val restoreFocus = remember { FocusRequester() }
@@ -356,7 +419,7 @@ private fun FeaturedCarousel(api: EmbyApi, items: List<MediaItem>, isTv: Boolean
                 .then(if (page == restoreIndex) Modifier.focusRequester(restoreFocus)
                       else Modifier)
                 .focusableClickable { onItem(item) }) {
-                api.wideImageUrl(item, maxWidth = 1280)?.let { url ->
+                hub.apiFor(item).wideImageUrl(item, maxWidth = 1280)?.let { url ->
                     SafeAsyncImage(url, item.name, Modifier.matchParentSize())
                 }
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
@@ -366,6 +429,7 @@ private fun FeaturedCarousel(api: EmbyApi, items: List<MediaItem>, isTv: Boolean
                         fontWeight = FontWeight.Bold, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                     val sub = listOfNotNull(
+                        hub.sourceLabel(item),
                         item.productionYear?.toString(),
                         item.communityRating?.let { "★ %.1f".format(it) },
                         item.genres.take(3).joinToString(" / ").ifBlank { null },
@@ -401,17 +465,18 @@ private fun FeaturedCarousel(api: EmbyApi, items: List<MediaItem>, isTv: Boolean
 
 /** 横版剧照行（继续观看/接下来），焦点恢复机制与 PosterRow 一致。 */
 @Composable
-private fun WidePosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
+private fun WidePosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                           restoreItemId: String? = null,
                           onFocusRestored: () -> Unit = {},
                           onItem: (MediaItem) -> Unit) {
     val listState = rememberLazyListState()
     val restoreFocus = remember { FocusRequester() }
     val targetId = PlayerRemoteLogic.restoreTargetId(
-        restoreItemId, items.map { it.id })
+        restoreItemId, items.map { it.serverKey + "|" + it.id })
     LaunchedEffect(items, targetId) {
         if (targetId != null) {
-            listState.scrollToItem(items.indexOfFirst { it.id == targetId })
+            listState.scrollToItem(items.indexOfFirst {
+                it.serverKey + "|" + it.id == targetId })
             delay(50)
             if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
                 onFocusRestored()
@@ -421,8 +486,10 @@ private fun WidePosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
     LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.padding(horizontal = 12.dp)) {
         items(items) { item ->
-            WidePosterCard(item, api.wideImageUrl(item), isTv,
-                requester = if (item.id == targetId) restoreFocus else null,
+            WidePosterCard(item, hub.apiFor(item).wideImageUrl(item), isTv,
+                requester = if (item.serverKey + "|" + item.id == targetId)
+                    restoreFocus else null,
+                sourceLabel = hub.sourceLabel(item),
             ) { onItem(item) }
         }
     }
@@ -430,6 +497,19 @@ private fun WidePosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
 
 @Composable
 private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
+                      contentPaddingDp: Int = 12,
+                      onItem: (MediaItem) -> Unit) {
+    // 详情页相似推荐等单服务器场景：图片走该连接、无来源角标
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.padding(horizontal = contentPaddingDp.dp)) {
+        items(items, key = { it.serverKey + "|" + it.id }) { item ->
+            PosterCard(item, api.imageUrl(item), isTv) { onItem(item) }
+        }
+    }
+}
+
+@Composable
+private fun PosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                       restoreItemId: String? = null,
                       onFocusRestored: () -> Unit = {},
                       contentPaddingDp: Int = 12,
@@ -439,10 +519,11 @@ private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
     val listState = rememberLazyListState()
     val restoreFocus = remember { FocusRequester() }
     val targetId = PlayerRemoteLogic.restoreTargetId(
-        restoreItemId, items.map { it.id })
+        restoreItemId, items.map { it.serverKey + "|" + it.id })
     LaunchedEffect(items, targetId) {
         if (targetId != null) {
-            listState.scrollToItem(items.indexOfFirst { it.id == targetId })
+            listState.scrollToItem(items.indexOfFirst {
+                it.serverKey + "|" + it.id == targetId })
             delay(50)
             if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
                 onFocusRestored()
@@ -451,31 +532,57 @@ private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
     }
     LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.padding(horizontal = contentPaddingDp.dp)) {
-        items(items) { item ->
-            PosterCard(item, api.imageUrl(item), isTv,
-                requester = if (item.id == targetId) restoreFocus else null,
+        items(items, key = { it.serverKey + "|" + it.id }) { item ->
+            PosterCard(item, hub.apiFor(item).imageUrl(item), isTv,
+                requester = if (item.serverKey + "|" + item.id == targetId)
+                    restoreFocus else null,
+                sourceLabel = hub.sourceLabel(item),
             ) { onItem(item) }
         }
     }
 }
 
 @Composable
-fun LibrariesScreen(api: EmbyApi, isTv: Boolean, onLibrary: (LibraryView) -> Unit) {
-    var libraries by remember { mutableStateOf<List<LibraryView>?>(null) }
+fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
+                    onLibrary: (LibraryView) -> Unit) {
+    // 聚合模式按服务器分组展示全部媒体库；单服务器只显示当前一台
+    var groups by remember {
+        mutableStateOf<List<Pair<SavedServer, List<LibraryView>>>?>(null)
+    }
     var unplayedCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
-    LaunchedEffect(reload) {
-        runCatching { libraries = api.libraries() }
-            .onFailure { error = friendlyError(it) }
-        // 未看数与首页一致：单库失败只少一个数字，不阻断列表
-        val libs = libraries.orEmpty()
+    LaunchedEffect(reload, hub) {
+        error = null
+        val results = coroutineScope {
+            hub.visibleAccounts.map { account ->
+                async {
+                    account to runCatching {
+                        hub.apiFor(account.key).libraries().map {
+                            it.copy(serverLabel = account.title)
+                        }
+                    }
+                }
+            }.map { it.await() }
+        }
+        if (results.isNotEmpty() && results.all { it.second.isFailure }) {
+            error = friendlyError(
+                results.first().second.exceptionOrNull() ?: Exception())
+            groups = emptyList()
+            return@LaunchedEffect
+        }
+        val loaded = results.map { (account, result) ->
+            account to result.getOrDefault(emptyList())
+        }.filter { it.second.isNotEmpty() }
+        groups = loaded
+        val libs = loaded.flatMap { it.second }
         if (libs.isNotEmpty()) {
             unplayedCounts = coroutineScope {
                 libs.map { lib ->
                     async {
-                        lib.id to runCatching { api.libraryUnplayedCount(lib.id) }
-                            .getOrNull()
+                        (lib.serverKey + "|" + lib.id) to runCatching {
+                            hub.apiFor(lib).libraryUnplayedCount(lib.id)
+                        }.getOrNull()
                     }
                 }.map { it.await() }
             }.mapNotNull { (id, count) -> count?.let { id to it } }.toMap()
@@ -483,24 +590,40 @@ fun LibrariesScreen(api: EmbyApi, isTv: Boolean, onLibrary: (LibraryView) -> Uni
     }
     when {
         error != null -> ErrorBox(error!!) { reload++ }
-        libraries == null -> LoadingBox()
+        groups == null -> LoadingBox()
         else -> Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text("媒体库", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            if (hub.isAggregating) {
+                Text("聚合 ${hub.accounts.size} 个服务器的媒体库",
+                    color = TextDim, fontSize = 13.sp)
+            }
             Spacer(Modifier.height(16.dp))
             LazyVerticalGrid(GridCells.Adaptive(if (isTv) 220.dp else 160.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                items(libraries!!) { lib ->
-                    LibraryCard(
-                        name = lib.name,
-                        subLabel = listOfNotNull(
-                            HomeLogic.libraryTypeLabel(lib.collectionType),
-                            HomeLogic.unplayedLabel(unplayedCounts[lib.id]),
-                        ).joinToString(" · ").ifBlank { null },
-                        imageUrl = api.libraryImageUrl(lib),
-                        isTv = isTv,
-                        fillWidth = true,
-                    ) { onLibrary(lib) }
+                groups!!.forEach { (account, libs) ->
+                    if (hub.isAggregating) {
+                        item(span = { GridItemSpan(maxLineSpan) },
+                            key = "group-${account.key}") {
+                            Text(AggregateLogic.libraryGroupTitle(account),
+                                color = TextMain, fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 8.dp))
+                        }
+                    }
+                    items(libs, key = { it.serverKey + "|" + it.id }) { lib ->
+                        LibraryCard(
+                            name = lib.name,
+                            subLabel = listOfNotNull(
+                                HomeLogic.libraryTypeLabel(lib.collectionType),
+                                HomeLogic.unplayedLabel(
+                                    unplayedCounts[lib.serverKey + "|" + lib.id]),
+                            ).joinToString(" · ").ifBlank { null },
+                            imageUrl = hub.apiFor(lib).libraryImageUrl(lib),
+                            isTv = isTv,
+                            fillWidth = true,
+                        ) { onLibrary(lib) }
+                    }
                 }
             }
         }
@@ -1024,7 +1147,8 @@ private fun PeopleRow(api: EmbyApi, people: List<Person>, isTv: Boolean,
 
 /** 人物卡：头像（无图显示首字）+ 姓名 + 角色/职务，整卡可聚焦点击。 */
 @Composable
-private fun PersonCard(api: EmbyApi, person: Person, onClick: () -> Unit) {
+private fun PersonCard(api: EmbyApi, person: Person,
+                       sourceLabel: String? = null, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)
             .clip(RoundedCornerShape(10.dp)).background(Surface2)
@@ -1036,6 +1160,7 @@ private fun PersonCard(api: EmbyApi, person: Person, onClick: () -> Unit) {
             } else {
                 Text(person.name.take(1), color = TextDim, fontSize = 28.sp)
             }
+            SourceBadge(sourceLabel, Modifier.align(Alignment.TopStart))
         }
         Spacer(Modifier.height(6.dp))
         Text(person.name, color = TextMain, fontSize = 13.sp,
@@ -1311,7 +1436,7 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean, onClick: () -
  * 防抖自动搜的中间词不记录。
  */
 @Composable
-fun SearchScreen(api: EmbyApi, isTv: Boolean,
+fun SearchScreen(hub: ServerHub, isTv: Boolean,
                  onItem: (MediaItem) -> Unit, onPerson: (Person) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val historyStore = remember { SearchHistoryStore(context) }
@@ -1320,10 +1445,11 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
     var hints by remember { mutableStateOf<List<app.lumeplayer.data.SearchHint>>(emptyList()) }
     var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var people by remember { mutableStateOf<List<Person>>(emptyList()) }
-    var serverTotal by remember { mutableStateOf<Int?>(null) }
+    // 聚合搜索分页状态按服务器分别记（key=账号键，值=总数/下一页/上页条数）
+    var pageStates by remember {
+        mutableStateOf<Map<String, Triple<Int, Int, Int>>>(emptyMap())
+    }
     var localExtra by remember { mutableStateOf(0) }
-    var nextStart by remember { mutableStateOf(0) }
-    var lastPageSize by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1336,9 +1462,10 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
     val generation = remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val results = SearchLogic.group(items, people)
-    val hasMore = serverTotal != null &&
-        LibraryPaging.hasMore(nextStart, serverTotal!!, lastPageSize)
-    val displayTotal = (serverTotal ?: items.size) + localExtra
+    val hasMore = pageStates.values.any { (total, next, lastSize) ->
+        LibraryPaging.hasMore(next, total, lastSize)
+    }
+    val displayTotal = pageStates.values.sumOf { it.first } + localExtra
 
     fun runSearch(termRaw: String, record: Boolean) {
         val term = termRaw.trim()
@@ -1350,27 +1477,45 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
         loading = true; loadingMore = false
         error = null; loadMoreError = null
         scope.launch {
-            // 条目与演职员并行搜；演职员失败不拖垮条目结果
-            val (pageResult, peopleResult) = coroutineScope {
-                val page = async { runCatching { api.searchFirstPage(term) } }
-                val persons = async { runCatching { api.searchPeople(term) } }
-                page.await() to persons.await()
+            // 聚合：每个可见服务器并行搜条目+演职员，再交错合并；
+            // 单台失败只少它那份，全部失败才报错
+            val perServer = coroutineScope {
+                hub.visibleAccounts.map { account ->
+                    async {
+                        val api = hub.apiFor(account.key)
+                        val page = async {
+                            runCatching { api.searchFirstPage(term) }
+                        }
+                        val persons = async {
+                            runCatching { api.searchPeople(term) }
+                        }
+                        Triple(account, page.await(), persons.await())
+                    }
+                }.map { it.await() }
             }
             if (gen != generation.value) return@launch
-            pageResult.onSuccess { fetch ->
-                items = fetch.items
-                serverTotal = fetch.serverTotal
-                localExtra = fetch.localExtraCount
-                nextStart = fetch.nextStart
-                lastPageSize = fetch.lastPageSize
-                people = peopleResult.getOrDefault(emptyList())
-                searchedTerm = term
-                hasSearched = true
-            }.onFailure {
-                error = friendlyError(it)
-                searchedTerm = term
-                hasSearched = true
+            val successes = perServer.filter { it.second.isSuccess }
+            if (successes.isEmpty()) {
+                error = friendlyError(
+                    perServer.firstOrNull()?.second?.exceptionOrNull()
+                        ?: Exception())
+            } else {
+                items = AggregateLogic.mergeItems(
+                    successes.map { it.second.getOrThrow().items })
+                people = AggregateLogic.mergePeople(
+                    successes.map { it.third.getOrDefault(emptyList()) })
+                pageStates = successes.associate { (account, pageResult, _) ->
+                    val fetch = pageResult.getOrThrow()
+                    account.key to Triple(fetch.serverTotal, fetch.nextStart,
+                        fetch.lastPageSize)
+                }
+                localExtra = successes.sumOf {
+                    it.second.getOrThrow().localExtraCount
+                }
+                error = null
             }
+            searchedTerm = term
+            hasSearched = true
             loading = false
         }
     }
@@ -1378,25 +1523,43 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
     fun loadMore() {
         if (loading || loadingMore || !hasMore || searchedTerm.isBlank()) return
         val gen = generation.value
-        val start = nextStart
         val term = searchedTerm
+        val targets = pageStates.filter { (_, state) ->
+            LibraryPaging.hasMore(state.second, state.first, state.third)
+        }
+        if (targets.isEmpty()) return
         loadingMore = true; loadMoreError = null
         scope.launch {
-            runCatching { api.searchPage(term, start) }
-                .onSuccess { page ->
-                    if (gen == generation.value) {
-                        items = LibraryPaging.mergePage(items, page.items)
-                        serverTotal = page.totalRecordCount
-                        nextStart = page.startIndex + page.items.size
-                        lastPageSize = page.items.size
+            val results = coroutineScope {
+                targets.map { (key, state) ->
+                    async {
+                        key to runCatching {
+                            hub.apiFor(key).searchPage(term, state.second)
+                        }
+                    }
+                }.map { it.await() }
+            }
+            if (gen == generation.value) {
+                var merged = items
+                val newStates = pageStates.toMutableMap()
+                var anySuccess = false
+                for ((key, result) in results) {
+                    result.onSuccess { page ->
+                        anySuccess = true
+                        merged = LibraryPaging.mergePage(merged, page.items)
+                        newStates[key] = Triple(page.totalRecordCount,
+                            page.startIndex + page.items.size,
+                            page.items.size)
                     }
                 }
-                .onFailure {
-                    if (gen == generation.value) {
-                        loadMoreError = "加载更多失败，点此重试"
-                    }
+                if (anySuccess) {
+                    items = merged
+                    pageStates = newStates
+                } else {
+                    loadMoreError = "加载更多失败，点此重试"
                 }
-            if (gen == generation.value) loadingMore = false
+                loadingMore = false
+            }
         }
     }
 
@@ -1424,7 +1587,7 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
             generation.value += 1
             pendingTerm = null; searchedTerm = ""; hasSearched = false
             items = emptyList(); people = emptyList(); hints = emptyList()
-            serverTotal = null; localExtra = 0; nextStart = 0; lastPageSize = 0
+            pageStates = emptyMap(); localExtra = 0
             loading = false; loadingMore = false
             error = null; loadMoreError = null
             return@LaunchedEffect
@@ -1441,8 +1604,16 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
             return@LaunchedEffect
         }
         delay(300)
-        val fetched = runCatching { api.searchHints(term) }
-            .getOrDefault(emptyList())
+        // 联想词聚合各服务器后去重（同词只留一个 Chip）
+        val fetched = coroutineScope {
+            hub.visibleAccounts.map { account ->
+                async {
+                    runCatching {
+                        hub.apiFor(account.key).searchHints(term)
+                    }.getOrDefault(emptyList())
+                }
+            }.map { it.await() }
+        }.flatten().let { SearchLogic.dedupeHints(it, term) }
         if (query.trim() == term) hints = fetched
     }
 
@@ -1561,8 +1732,11 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
                                 modifier = Modifier.padding(bottom = 14.dp)) {
                                 row.forEach { item ->
                                     Box(Modifier.weight(1f)) {
-                                        PosterCard(item, api.imageUrl(item), isTv,
-                                            fillWidth = true) { openItem(item) }
+                                        PosterCard(item,
+                                            hub.apiFor(item).imageUrl(item),
+                                            isTv, fillWidth = true,
+                                            sourceLabel = hub.sourceLabel(item),
+                                        ) { openItem(item) }
                                     }
                                 }
                                 repeat(columns - row.size) {
@@ -1585,7 +1759,8 @@ fun SearchScreen(api: EmbyApi, isTv: Boolean,
                                 modifier = Modifier.padding(bottom = 14.dp)) {
                                 row.forEach { person ->
                                     Box(Modifier.weight(1f)) {
-                                        PersonCard(api, person) { openPerson(person) }
+                                        PersonCard(hub.apiFor(person), person,
+                                            hub.sourceLabel(person)) { openPerson(person) }
                                     }
                                 }
                                 repeat(columns - row.size) {
@@ -1795,7 +1970,14 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
 }
 
 @Composable
-fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) {
+fun SettingsScreen(hub: ServerHub, isTv: Boolean,
+                   onSwitchServer: (String) -> Unit,
+                   onAddServer: () -> Unit,
+                   onRemoveServer: (String) -> Unit,
+                   onRenameServer: (String, String?) -> Unit,
+                   onAggregateChange: (Boolean) -> Unit,
+                   onLogout: () -> Unit) {
+    val session = hub.current?.session
     val context = androidx.compose.ui.platform.LocalContext.current
     val playerSettings = remember { PlayerSettings(context) }
     var autoPlayNext by remember { mutableStateOf(playerSettings.autoPlayNext) }
@@ -1814,21 +1996,128 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
         Text("设置", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(20.dp))
-        // 纯展示卡片不可聚焦，遥控器焦点只落在有动作的按钮上
+        // 多服务器管理：模式开关（聚合/单服务器）+ 账号列表切换/改名/删除/添加
+        var renameTarget by remember { mutableStateOf<SavedServer?>(null) }
+        var renameText by remember { mutableStateOf("") }
+        var deleteTarget by remember { mutableStateOf<SavedServer?>(null) }
         StaticCard {
             Column(Modifier.fillMaxWidth().padding(18.dp)) {
-                Text("服务器", color = TextDim, fontSize = 13.sp)
-                Text(session.serverUrl, color = TextMain, fontSize = 16.sp)
-                Spacer(Modifier.height(8.dp))
-                Text("服务器类型", color = TextDim, fontSize = 13.sp)
-                Text(session.serverLabel, color = TextMain, fontSize = 16.sp)
-                Spacer(Modifier.height(8.dp))
-                Text("账号", color = TextDim, fontSize = 13.sp)
-                Text(session.userName, color = TextMain, fontSize = 16.sp)
-                Spacer(Modifier.height(8.dp))
+                Text("服务器", color = TextMain, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("聚合模式把全部服务器的首页、媒体库和搜索汇总展示，条目带来源标识；" +
+                    "单服务器模式只看当前切换到的服务器。两种模式随时可换。",
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Chip("聚合全部服务器", selected = hub.aggregate) {
+                        onAggregateChange(true)
+                    }
+                    Chip("单服务器", selected = !hub.aggregate) {
+                        onAggregateChange(false)
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                hub.accounts.forEach { account ->
+                    val isCurrent = account.key == hub.current?.key
+                    Column(Modifier.fillMaxWidth()
+                        .background(
+                            if (isCurrent) Accent.copy(alpha = 0.12f)
+                            else Surface2,
+                            RoundedCornerShape(10.dp))
+                        .padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    account.title +
+                                        if (isCurrent) "（当前）" else "",
+                                    color = if (isCurrent) Accent
+                                        else TextMain,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold)
+                                Text(account.subtitle, color = TextDim,
+                                    fontSize = 12.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement =
+                            Arrangement.spacedBy(8.dp)) {
+                            if (!isCurrent) {
+                                Button(onClick = {
+                                    onSwitchServer(account.key)
+                                }) { Text("切换到此服务器") }
+                            }
+                            TextButton(onClick = {
+                                renameTarget = account
+                                renameText = account.displayName ?: ""
+                            }) { Text("改备注名", color = TextDim) }
+                            TextButton(onClick = {
+                                deleteTarget = account
+                            }) {
+                                Text("删除", color = Color(0xFFFF7A7A))
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                Button(onClick = onAddServer,
+                    modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Text("＋ 添加服务器 / 账号", fontSize = 15.sp)
+                }
+                Spacer(Modifier.height(10.dp))
                 Text("设备类型", color = TextDim, fontSize = 13.sp)
-                Text(if (isTv) "Android TV" else "手机/平板", color = TextMain, fontSize = 16.sp)
+                Text(if (isTv) "Android TV" else "手机/平板",
+                    color = TextMain, fontSize = 16.sp)
             }
+        }
+        renameTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { renameTarget = null },
+                title = { Text("服务器备注名") },
+                text = {
+                    OutlinedTextField(renameText, { renameText = it },
+                        label = { Text("备注名（留空恢复服务器名）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth())
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        onRenameServer(target.key,
+                            renameText.trim().ifBlank { null })
+                        renameTarget = null
+                    }) { Text("保存") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { renameTarget = null }) {
+                        Text("取消")
+                    }
+                },
+            )
+        }
+        deleteTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { deleteTarget = null },
+                title = { Text("删除这个服务器账号？") },
+                text = {
+                    Text("「${target.title} · ${target.session.userName}」" +
+                        "的登录态会被移除，其他服务器不受影响。" +
+                        if (target.key == hub.current?.key &&
+                            hub.accounts.size > 1)
+                            "删的是当前服务器，会自动切到列表第一个。"
+                        else "")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        onRemoveServer(target.key)
+                        deleteTarget = null
+                    }) { Text("删除", color = Color(0xFFFF7A7A)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteTarget = null }) {
+                        Text("取消")
+                    }
+                },
+            )
         }
         Spacer(Modifier.height(16.dp))
         StaticCard {
@@ -2037,7 +2326,8 @@ fun SettingsScreen(session: ServerSession, isTv: Boolean, onLogout: () -> Unit) 
         UpdateSettingsCard()
         Spacer(Modifier.height(24.dp))
         Button(onClick = onLogout, modifier = Modifier.height(50.dp)) {
-            Text("退出登录", fontSize = 16.sp)
+            Text(if (hub.accounts.size > 1) "退出当前服务器账号"
+                else "退出登录", fontSize = 16.sp)
         }
     }
 }

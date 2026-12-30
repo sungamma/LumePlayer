@@ -35,12 +35,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.LibraryView
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
-import app.lumeplayer.data.ServerSession
+import app.lumeplayer.data.PlayerSettings
+import app.lumeplayer.data.SavedServer
 import app.lumeplayer.data.SessionStore
 
 sealed interface Screen {
@@ -49,7 +49,8 @@ sealed interface Screen {
     data object Search : Screen
     data object Settings : Screen
     data class LibraryItems(val library: LibraryView) : Screen
-    data class Detail(val itemId: String) : Screen
+    data class Detail(val itemId: String,
+                      val serverKey: String = "") : Screen
     data class PersonWorks(val person: Person) : Screen
     data class Player(val item: MediaItem, val source: MediaSource?) : Screen
     data class Cast(val item: MediaItem, val source: MediaSource?) : Screen
@@ -60,7 +61,25 @@ fun LumePlayerApp() {
     LumePlayerTheme {
         val context = LocalContext.current
         val store = remember { SessionStore(context) }
-        var session by remember { mutableStateOf(store.load()) }
+        val playerSettings = remember { PlayerSettings(context) }
+        // 多服务器状态：账号列表 + 当前键 + 聚合/单服务器模式
+        var accounts by remember {
+            mutableStateOf(store.loadAccounts().first)
+        }
+        var currentKey by remember {
+            mutableStateOf(store.loadAccounts().second)
+        }
+        var aggregate by remember {
+            mutableStateOf(playerSettings.aggregateServers)
+        }
+        var addingServer by remember { mutableStateOf(false) }
+        val hub = remember(accounts, currentKey, aggregate) {
+            ServerHub(accounts, currentKey, aggregate)
+        }
+        fun applyAccounts(result: Pair<List<SavedServer>, String?>) {
+            accounts = result.first
+            currentKey = result.second
+        }
         val isTv = rememberIsTv()
         val backStack = remember { mutableStateListOf<Screen>(Screen.Home) }
         val current = backStack.last()
@@ -83,13 +102,28 @@ fun LumePlayerApp() {
         // 启动自动检查更新（24 小时节流），发现新版弹窗提示并可在线更新
         AutoUpdateHost()
 
-        if (session == null) {
+        if (accounts.isEmpty() || addingServer) {
             Box(Modifier.fillMaxSize().background(Bg).statusBarsPadding().navigationBarsPadding()) {
-                LoginScreen(onLoggedIn = { s -> store.save(s); session = s })
+                LoginScreen(
+                    onLoggedIn = { s ->
+                        applyAccounts(store.addOrUpdate(s))
+                        addingServer = false
+                        homeRestoreKey = null
+                        libraryRestoreIds = emptyMap()
+                        switchTab(Screen.Home)
+                    },
+                    title = if (addingServer) "添加服务器" else "LumePlayer",
+                    subtitle = if (addingServer)
+                        "登录另一台 Emby / Jellyfin，或同服务器的另一个账号"
+                    else "连接你的 Emby / Jellyfin 服务器",
+                    submitLabel = if (addingServer) "添加并切换" else "登录",
+                    onCancel = if (addingServer) {
+                        { addingServer = false }
+                    } else null,
+                )
             }
             return@LumePlayerTheme
         }
-        val api = remember(session) { EmbyApi(session) }
         val inPlayer = current is Screen.Player || current is Screen.Cast
 
         Row(Modifier.fillMaxSize().background(Bg)) {
@@ -103,33 +137,63 @@ fun LumePlayerApp() {
                     .then(if (inPlayer) Modifier else Modifier.statusBarsPadding())
                     .then(if (isTv && !inPlayer) Modifier.padding(horizontal = 20.dp, vertical = 10.dp) else Modifier)) {
                     when (val screen = current) {
-                        Screen.Home -> HomeScreen(api, isTv,
+                        Screen.Home -> HomeScreen(hub, isTv,
                             restoreFocusKey = homeRestoreKey,
                             onFocusRestored = { homeRestoreKey = null },
                             onItem = { section, item ->
-                                homeRestoreKey = "$section:${item.id}"
-                                navigate(Screen.Detail(item.id))
+                                homeRestoreKey = "$section:${item.serverKey}|${item.id}"
+                                navigate(Screen.Detail(item.id, item.serverKey))
                             },
                             onPlayNextUp = { item ->
-                                homeRestoreKey = "nextup:${item.id}"
+                                homeRestoreKey = "nextup:${item.serverKey}|${item.id}"
                                 // 有版本信息直接播放该集；没有则进详情选集，
                                 // 与继续观看进详情的行为一致、不崩
                                 if (item.mediaSources.isNotEmpty()) {
                                     navigate(Screen.Player(
                                         item, item.mediaSources.first()))
                                 } else {
-                                    navigate(Screen.Detail(item.seriesId ?: item.id))
+                                    navigate(Screen.Detail(item.seriesId ?: item.id,
+                                            item.serverKey))
                                 }
                             },
                             onLibrary = { navigate(Screen.LibraryItems(it)) })
-                        Screen.Libraries -> LibrariesScreen(api, isTv,
+                        Screen.Libraries -> LibrariesScreen(hub, isTv,
                             onLibrary = { navigate(Screen.LibraryItems(it)) })
-                        Screen.Search -> SearchScreen(api, isTv,
-                            onItem = { navigate(Screen.Detail(it.id)) },
+                        Screen.Search -> SearchScreen(hub, isTv,
+                            onItem = { navigate(Screen.Detail(it.id, it.serverKey)) },
                             onPerson = { navigate(Screen.PersonWorks(it)) })
-                        Screen.Settings -> SettingsScreen(session!!, isTv,
-                            onLogout = { store.clear(); session = null; switchTab(Screen.Home) })
-                        is Screen.LibraryItems -> LibraryItemsScreen(api, screen.library, isTv,
+                        Screen.Settings -> SettingsScreen(hub, isTv,
+                            onSwitchServer = { key ->
+                                applyAccounts(store.setCurrent(key))
+                                homeRestoreKey = null
+                                libraryRestoreIds = emptyMap()
+                                switchTab(Screen.Home)
+                            },
+                            onAddServer = { addingServer = true },
+                            onRemoveServer = { key ->
+                                applyAccounts(store.remove(key))
+                                homeRestoreKey = null
+                                libraryRestoreIds = emptyMap()
+                            },
+                            onRenameServer = { key, name ->
+                                applyAccounts(store.rename(key, name))
+                            },
+                            onAggregateChange = { value ->
+                                aggregate = value
+                                playerSettings.aggregateServers = value
+                                homeRestoreKey = null
+                                libraryRestoreIds = emptyMap()
+                            },
+                            onLogout = {
+                                hub.current?.let {
+                                    applyAccounts(store.remove(it.key))
+                                }
+                                homeRestoreKey = null
+                                libraryRestoreIds = emptyMap()
+                                switchTab(Screen.Home)
+                            })
+                        is Screen.LibraryItems -> LibraryItemsScreen(
+                            hub.apiFor(screen.library), screen.library, isTv,
                             restoreItemId = libraryRestoreIds[screen.library.id],
                             onFocusRestored = {
                                 libraryRestoreIds = libraryRestoreIds - screen.library.id
@@ -137,25 +201,30 @@ fun LumePlayerApp() {
                             onItem = { item ->
                                 libraryRestoreIds =
                                     libraryRestoreIds + (screen.library.id to item.id)
-                                navigate(Screen.Detail(item.id))
+                                navigate(Screen.Detail(item.id, item.serverKey))
                             }, onBack = ::goBack)
-                        is Screen.Detail -> DetailScreen(api, screen.itemId, isTv,
+                        is Screen.Detail -> DetailScreen(hub.apiFor(screen.serverKey),
+                            screen.itemId, isTv,
                             onPlay = { item, source -> navigate(Screen.Player(item, source)) },
                             onCast = { item, source -> navigate(Screen.Cast(item, source)) },
                             // 相似推荐点进详情：压栈新详情，返回回到当前详情
-                            onItem = { item -> navigate(Screen.Detail(item.id)) },
+                            onItem = { item -> navigate(
+                                Screen.Detail(item.id, item.serverKey)) },
                             // 演职员点进人物作品页，返回回到当前详情
                             onPerson = { person ->
                                 navigate(Screen.PersonWorks(person))
                             },
                             onBack = ::goBack)
                         is Screen.PersonWorks -> PersonWorksScreen(
-                            api, screen.person, isTv,
-                            onItem = { navigate(Screen.Detail(it.id)) },
+                            hub.apiFor(screen.person), screen.person, isTv,
+                            onItem = { navigate(
+                                Screen.Detail(it.id, it.serverKey)) },
                             onBack = ::goBack)
-                        is Screen.Player -> PlayerScreen(api, screen.item, screen.source, isTv,
+                        is Screen.Player -> PlayerScreen(hub.apiFor(screen.item),
+                            screen.item, screen.source, isTv,
                             onBack = ::goBack)
-                        is Screen.Cast -> CastScreen(api, screen.item, screen.source, isTv,
+                        is Screen.Cast -> CastScreen(hub.apiFor(screen.item),
+                            screen.item, screen.source, isTv,
                             onBack = ::goBack)
                     }
                 }

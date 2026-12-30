@@ -42,7 +42,8 @@ fun SafeAsyncImage(url: String, contentDescription: String?, modifier: Modifier 
 
 @Composable
 fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boolean = false,
-               requester: FocusRequester? = null, onClick: () -> Unit) {
+               requester: FocusRequester? = null,
+               sourceLabel: String? = null, onClick: () -> Unit) {
     Column(if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(if (isTv) 150.dp else 124.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f)
@@ -66,6 +67,7 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
                     color = Accent, trackColor = Color.Black.copy(alpha = 0.5f),
                 )
             }
+            SourceBadge(sourceLabel, Modifier.align(Alignment.TopStart))
         }
         Text(item.displayTitle, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
@@ -125,7 +127,8 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
  */
 @Composable
 fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
-                   requester: FocusRequester? = null, onClick: () -> Unit) {
+                   requester: FocusRequester? = null,
+                   sourceLabel: String? = null, onClick: () -> Unit) {
     Column(Modifier.width(if (isTv) 300.dp else 240.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
@@ -148,6 +151,7 @@ fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
                     color = Accent, trackColor = Color.Black.copy(alpha = 0.5f),
                 )
             }
+            SourceBadge(sourceLabel, Modifier.align(Alignment.TopStart))
         }
         Text(item.displayTitle, color = TextMain, fontSize = 13.sp,
             fontWeight = FontWeight.Medium, maxLines = 1,
@@ -196,5 +200,18 @@ fun LibraryCard(name: String, subLabel: String?, imageUrl: String?,
                     overflow = TextOverflow.Ellipsis)
             }
         }
+    }
+}
+
+/** 聚合模式的服务器来源角标（左上角小标签）；单服务器时传 null 不显示。 */
+@Composable
+fun SourceBadge(label: String?, modifier: Modifier = Modifier) {
+    if (label.isNullOrBlank()) return
+    Box(modifier.padding(6.dp)
+        .clip(RoundedCornerShape(6.dp))
+        .background(Color.Black.copy(alpha = 0.65f))
+        .padding(horizontal = 6.dp, vertical = 2.dp)) {
+        Text(label, color = Color.White, fontSize = 10.sp, maxLines = 1,
+            overflow = TextOverflow.Ellipsis)
     }
 }
