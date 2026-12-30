@@ -2,7 +2,7 @@ package app.lumeplayer.ui
 
 import android.view.SurfaceView
 import android.view.WindowManager
-import androidx.activity.compose.LocalActivity
+import android.app.Activity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -73,7 +73,7 @@ import kotlinx.coroutines.launch
 fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolean,
                  onBack: () -> Unit) {
     val context = LocalContext.current
-    val activity = LocalActivity.current
+    val activity = context as? Activity
     val scope = rememberCoroutineScope()
     val engineKind = remember(source) { EngineSelector.select(source) }
     val engine = remember(engineKind) { EngineSelector.create(context, engineKind) }
