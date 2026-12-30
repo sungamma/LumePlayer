@@ -1,16 +1,30 @@
 package app.lumeplayer.player
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionResult
 import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MusicLogic
@@ -31,8 +45,10 @@ import kotlin.random.Random
  * 不转码。独立于 mpv/DV 视频内核：进视频播放页前界面会先停音乐，
  * 避免两路声音叠加；视频内核释放不影响本控制器。
  * 队列可跨服务器（聚合）：每首按其 serverKey 找对应 EmbyApi 拼
- * 直连地址并上报进度。后台播放与通知栏控制在下一版接入
- * MediaSessionService，本版切出播放页音乐继续播（迷你播放条控制）。
+ * 直连地址并上报进度。后台播放走 MusicPlaybackService +
+ * MediaSession：通知栏/锁屏控制、耳机线控与蓝牙媒体键、切后台
+ * 不中断；队列由本控制器手动推进（单曲 MediaItem），会话的
+ * 上一首/下一首命令回调到 next()/previous()。
  */
 object MusicPlayer {
     var queue by mutableStateOf<List<MediaItem>>(emptyList())
@@ -54,6 +70,18 @@ object MusicPlayer {
     val hasQueue: Boolean get() = queue.isNotEmpty() && current != null
 
     private var player: ExoPlayer? = null
+    private var session: MediaSession? = null
+    private var appContext: Context? = null
+    private val reportHandler = Handler(Looper.getMainLooper())
+    private val reportRunnable = object : Runnable {
+        override fun run() {
+            // 后台/锁屏时界面 tick 不跑，这里自带周期上报（内部节流）
+            if (hasQueue) {
+                tickReport()
+                reportHandler.postDelayed(this, 10_000)
+            }
+        }
+    }
     private var apis: Map<String, EmbyApi> = emptyMap()
     private var playSessionId: String = ""
     private var lastReportAtMs: Long = 0
@@ -69,6 +97,13 @@ object MusicPlayer {
         ).setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
         exo.setWakeMode(C.WAKE_MODE_NETWORK)
+        // 音频焦点：来电/其他 App 播放时自动暂停或压低，拔耳机自动暂停
+        exo.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build(), true)
+        exo.setHandleAudioBecomingNoisy(true)
         exo.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -92,6 +127,45 @@ object MusicPlayer {
         return exo
     }
 
+    /** MediaSession（服务与通知栏/媒体键共用），不存在则连同播放器一起建。 */
+    fun sessionOrCreate(context: Context): MediaSession {
+        session?.let { return it }
+        appContext = context.applicationContext
+        val exo = ensurePlayer(context)
+        val created = MediaSession.Builder(context.applicationContext, exo)
+            .setId("lume_music")
+            .setCallback(object : MediaSession.Callback {
+                override fun onConnect(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                ): MediaSession.ConnectionResult {
+                    // 队列手动推进：向控制器宣告上一首/下一首可用，
+                    // 通知栏与媒体键才会出现切歌按钮
+                    val playerCommands =
+                        MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+                            .add(Player.COMMAND_SEEK_TO_NEXT)
+                            .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                            .build()
+                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                        .setAvailablePlayerCommands(playerCommands)
+                        .build()
+                }
+
+                override fun onPlayerCommandRequest(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                    playerCommand: Int,
+                ): Int = when (playerCommand) {
+                    Player.COMMAND_SEEK_TO_NEXT -> { next(); SessionResult.RESULT_SUCCESS }
+                    Player.COMMAND_SEEK_TO_PREVIOUS -> { previous(); SessionResult.RESULT_SUCCESS }
+                    else -> SessionResult.RESULT_SUCCESS
+                }
+            })
+            .build()
+        session = created
+        return created
+    }
+
     /**
      * 播放一列曲目：tracks 为队列，startIndex 为起始曲；
      * apis 按 serverKey 提供各服务器连接（聚合跨服队列用）。
@@ -102,7 +176,16 @@ object MusicPlayer {
         this.apis = apis
         queue = tracks
         if (shuffleFirst) shuffle = true
-        ensurePlayer(context)
+        appContext = context.applicationContext
+        sessionOrCreate(context)
+        requestNotificationPermission(context)
+        // 拉起前台服务保后台播放与通知栏控制（播放由前台界面触发，合规）
+        runCatching {
+            ContextCompat.startForegroundService(
+                context, Intent(context, MusicPlaybackService::class.java))
+        }
+        reportHandler.removeCallbacks(reportRunnable)
+        reportHandler.postDelayed(reportRunnable, 10_000)
         playIndex(startIndex.coerceIn(0, tracks.lastIndex))
     }
 
@@ -115,7 +198,19 @@ object MusicPlayer {
         error = null
         playSessionId = UUID.randomUUID().toString()
         lastReportAtMs = 0
-        exo.setMediaItem(ExoMediaItem.fromUri(api.audioStreamUrl(track.id)))
+        // 带元数据（歌名/艺术家/专辑/封面）：通知栏与锁屏据此展示
+        exo.setMediaItem(
+            ExoMediaItem.Builder()
+                .setUri(api.audioStreamUrl(track.id))
+                .setMediaId(track.id)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(track.name)
+                        .setArtist(track.artistLabel)
+                        .setAlbumTitle(track.album)
+                        .setArtworkUri(api.imageUrl(track)?.let { Uri.parse(it) })
+                        .build())
+                .build())
         exo.prepare()
         exo.play()
         report(progress = false)
@@ -168,6 +263,11 @@ object MusicPlayer {
     /** 停止并清空队列（进视频播放/退出登录时调用，避免声音叠加）。 */
     fun stopAndClear() {
         reportStopped()
+        reportHandler.removeCallbacks(reportRunnable)
+        // 停前台服务撤通知栏，与视频播放互斥不叠声
+        appContext?.let {
+            runCatching { it.stopService(Intent(it, MusicPlaybackService::class.java)) }
+        }
         player?.stop()
         player?.clearMediaItems()
         queue = emptyList()
@@ -183,6 +283,20 @@ object MusicPlayer {
         if (now - lastReportAtMs < 10_000) return
         lastReportAtMs = now
         report(progress = true)
+    }
+
+    /** Android 13+ 通知权限：首次播音乐时申请，拒绝则无通知栏但后台照常播。 */
+    private fun requestNotificationPermission(context: Context) {
+        if (Build.VERSION.SDK_INT < 33) return
+        val activity = context as? Activity ?: return
+        if (ContextCompat.checkSelfPermission(
+                activity, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED) {
+            runCatching {
+                ActivityCompat.requestPermissions(
+                    activity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4102)
+            }
+        }
     }
 
     private fun report(progress: Boolean) {

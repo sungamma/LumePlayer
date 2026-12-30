@@ -168,6 +168,7 @@ dependencies {
     implementation("androidx.media3:media3-datasource:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-ui:$media3")
+    implementation("androidx.media3:media3-session:$media3")
     // mpv 内核：libmpv AAR（GPL-3.0-or-later，见 LICENSES.md）
     // 其完整版 FFmpeg 是双内核共用的那套（NextLib 精简版已被 transform 剥离）
     implementation("io.github.midasvo:libmpv:1.5.1")
