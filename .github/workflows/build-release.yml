@@ -1,10 +1,16 @@
 name: 编译并发布 LumePlayer
 
-# 两种触发方式：
-# 1. 版本升级：推送 v 开头的标签（如 v0.2.0），自动编译并发布 Release
-# 2. 手动：在 Actions 页面点 Run workflow，填版本号，可选是否发布 Release
+# 三种触发方式：
+# 1. 版本升级：把 app/build.gradle.kts 里的默认版本号改大并推送到 master，
+#    自动编译、自动打 v版本号 标签、自动发布 Release
+#    （版本号没变、标签已存在时自动跳过，不重复发布）
+# 2. 推送 v 开头的标签（如 v0.2.0），自动编译并发布 Release
+# 3. 手动：在 Actions 页面点 Run workflow，填版本号，可选是否发布 Release
+#    （勾选发布时会自动创建 v版本号 标签）
 on:
   push:
+    branches:
+      - master
     tags:
       - "v*.*.*"
   workflow_dispatch:
@@ -14,7 +20,7 @@ on:
         required: true
         default: "0.1.0"
       publish_release:
-        description: "编译后发布到 GitHub Release"
+        description: "编译后发布到 GitHub Release（自动打标签）"
         type: boolean
         required: true
         default: true
@@ -38,19 +44,36 @@ jobs:
         id: version
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
-            VERSION="${{ inputs.version }}"
+            # 推送 master 时，从 app/build.gradle.kts 的默认版本号读取
+            VERSION=$(grep -oE 'lumeVersionName.*\?: "[0-9]+\.[0-9]+\.[0-9]+"' app/build.gradle.kts | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          fi
+          if [ -z "$VERSION" ]; then
+            echo "无法确定版本号，退出"
+            exit 1
           fi
           # versionCode 由版本号推导：0.2.1 -> 201，1.0.0 -> 10000
           IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
           CODE=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
-          echo "本次编译版本：$VERSION (versionCode=$CODE)"
+          # 推送 master 时，如果这个版本的标签已经存在，说明已发布过，跳过编译
+          SHOULD_RUN=true
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "branch" ]; then
+            if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null 2>&1; then
+              SHOULD_RUN=false
+              echo "v$VERSION 已发布过，本次跳过。想发布新版请先改大版本号。"
+            fi
+          fi
+          echo "should_run=$SHOULD_RUN" >> "$GITHUB_OUTPUT"
+          echo "本次编译版本：$VERSION (versionCode=$CODE)，should_run=$SHOULD_RUN"
 
       - name: 安装 JDK 17
+        if: steps.version.outputs.should_run == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -59,22 +82,29 @@ jobs:
       # 仓库里没有 gradle-wrapper.jar，这里直接安装指定版本 Gradle，
       # 后面用 gradle 命令编译，不依赖 ./gradlew
       - name: 安装 Gradle 8.14.3
+        if: steps.version.outputs.should_run == 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.3"
 
-      - name: 安装 Android SDK 35
-        uses: android-actions/setup-android@v3
-
+      # GitHub 的 ubuntu 机器自带 Android SDK，直接用它自带的 sdkmanager，
+      # 不再用 android-actions/setup-android（它会去装已下架的 tools 包导致失败）
       - name: 安装 SDK 平台与构建工具
+        if: steps.version.outputs.should_run == 'true'
         shell: bash
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(command -v sdkmanager)
+          fi
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
 
       # 可选：配置了签名 Secrets 时用正式签名，否则用 debug 签名
       # 需要的 Secrets：KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD
       - name: 准备签名（可选）
+        if: steps.version.outputs.should_run == 'true'
         id: signing
         shell: bash
         env:
@@ -91,10 +121,12 @@ jobs:
           fi
 
       - name: 运行单元测试
+        if: steps.version.outputs.should_run == 'true'
         shell: bash
         run: gradle testDebugUnitTest --stacktrace
 
       - name: 编译 Release APK
+        if: steps.version.outputs.should_run == 'true'
         shell: bash
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -107,6 +139,7 @@ jobs:
             --stacktrace
 
       - name: 整理 APK 文件名
+        if: steps.version.outputs.should_run == 'true'
         shell: bash
         run: |
           mkdir -p dist
@@ -119,14 +152,16 @@ jobs:
           ls -lh dist/
 
       - name: 上传编译产物
+        if: steps.version.outputs.should_run == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: LumePlayer-v${{ steps.version.outputs.version }}
           path: dist/*.apk
           if-no-files-found: error
 
-      - name: 发布到 GitHub Release
-        if: github.event_name == 'push' || inputs.publish_release
+      # 发布 Release 时自动创建 v版本号 标签，指向本次编译的提交
+      - name: 发布到 GitHub Release（自动打标签）
+        if: steps.version.outputs.should_run == 'true' && (github.event_name == 'push' || inputs.publish_release)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -136,6 +171,7 @@ jobs:
             gh release upload "$TAG" dist/*.apk --clobber
           else
             gh release create "$TAG" dist/*.apk \
+              --target "$GITHUB_SHA" \
               --title "LumePlayer $TAG" \
               --generate-notes
           fi
