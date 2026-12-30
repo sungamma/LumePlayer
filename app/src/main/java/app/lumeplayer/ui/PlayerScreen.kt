@@ -398,11 +398,16 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         val generation = loadGeneration
         val eng = engine
         scope.launch {
-            val negotiation = if (!isRetry || forceTranscode)
+            // 离线播放：本地文件直放，不协商、不上报、不转码回退
+            val localPath = target.localPath
+            val negotiation = if (localPath != null) null
+                else if (!isRetry || forceTranscode)
                 api.negotiatePlayback(target.id, targetSource?.id,
                     forceTranscode = forceTranscode) else null
             if (generation != loadGeneration) return@launch
-            val url = if (forceTranscode) {
+            val url = if (localPath != null) {
+                localPath
+            } else if (forceTranscode) {
                 negotiation?.transcodingUrl
             } else {
                 api.directStreamUrl(target.id,
@@ -471,7 +476,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     ?: playerSettings.playbackSpeed)
             eng.load(PlayRequest(
                 url = url,
-                headers = api.streamHeaders(),
+                headers = if (localPath != null) emptyMap()
+                    else api.streamHeaders(),
                 title = target.displayTitle,
                 startPositionMs = startPositionMs,
                 externalSubtitle = rememberedExternal,
@@ -556,7 +562,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 }
             }
             eng.setSpeed(speed)
-            if (!isRetry || forceTranscode) {
+            if (localPath == null && (!isRetry || forceTranscode)) {
                 if (forceTranscode) {
                     reporter?.stopForTranscodeFallback(startPositionMs)
                 }
@@ -865,7 +871,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 if (eng !== engine || playerDisposed) return@post
                 // 直连失败自动转码回退一次：从当前进度续播；
                 // DV 内核不支持 HLS 转码流，切 mpv（该次无杜比效果）
-                if (transcodingItemId != currentItem.id &&
+                if (currentItem.localPath == null &&
+                    transcodingItemId != currentItem.id &&
                     transcodeFallbackItemId != currentItem.id) {
                     transcodeFallbackItemId = currentItem.id
                     val pos = eng.positionMs().takeIf { it > 0 }
