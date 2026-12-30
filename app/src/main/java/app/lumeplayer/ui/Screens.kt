@@ -179,23 +179,19 @@ fun HomeScreen(api: EmbyApi, isTv: Boolean,
     LaunchedEffect(reload) {
         error = null
         // 各板块独立并行加载：一行失败只隐藏该行，不拖垮整页
-        lateinit var libResult: Result<List<LibraryView>>
-        lateinit var resumeResult: Result<List<MediaItem>>
-        lateinit var nextUpResult: Result<List<MediaItem>>
-        lateinit var favResult: Result<List<MediaItem>>
-        lateinit var randomResult: Result<List<MediaItem>>
-        lateinit var latestResult: Result<List<MediaItem>>
-        coroutineScope {
-            val lib = async { runCatching { api.libraries() } }
-            val resume = async { runCatching { api.resumeItems() } }
-            val nextUp = async { runCatching { api.nextUp() } }
-            val fav = async { runCatching { api.favoriteItems() } }
-            val random = async { runCatching { api.randomItems() } }
-            val latest = async { runCatching { api.latestItems(null) } }
-            libResult = lib.await(); resumeResult = resume.await()
-            nextUpResult = nextUp.await(); favResult = fav.await()
-            randomResult = random.await(); latestResult = latest.await()
-        }
+        // （Result 是 inline class 不能 lateinit，先 async 再逐个 await）
+        val libJob = async { runCatching { api.libraries() } }
+        val resumeJob = async { runCatching { api.resumeItems() } }
+        val nextUpJob = async { runCatching { api.nextUp() } }
+        val favJob = async { runCatching { api.favoriteItems() } }
+        val randomJob = async { runCatching { api.randomItems() } }
+        val latestJob = async { runCatching { api.latestItems(null) } }
+        val libResult = libJob.await()
+        val resumeResult = resumeJob.await()
+        val nextUpResult = nextUpJob.await()
+        val favResult = favJob.await()
+        val randomResult = randomJob.await()
+        val latestResult = latestJob.await()
         libraries = libResult.getOrDefault(emptyList())
         // 按库最新（多取两个库，空行被组装逻辑跳过后仍能凑满上限行数）
         // 与各库未看数并行拉；单库失败只少一行/少一个数字
