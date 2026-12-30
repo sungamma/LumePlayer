@@ -59,6 +59,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.lumeplayer.data.DetailLogic
+import app.lumeplayer.data.DownloadManager
+import app.lumeplayer.data.DownloadStatus
 import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.LibraryFilter
@@ -917,6 +919,22 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                     Spacer(Modifier.height(12.dp))
                     DetailToggleRow(api, current, onItemChanged = { item = it }) {
                         ActionChip("投屏", selected = false) { onCast(current, source) }
+                        val downloadEntry = DownloadManager.entryFor(
+                            current.serverKey, current.id, source?.id)
+                        ActionChip(
+                            when (downloadEntry?.status) {
+                                DownloadStatus.Done -> "已下载"
+                                DownloadStatus.Downloading ->
+                                    "下载中 ${(downloadEntry.progress * 100).toInt()}%"
+                                DownloadStatus.Paused -> "继续下载"
+                                DownloadStatus.Failed -> "重试下载"
+                                else -> "下载"
+                            },
+                            selected = downloadEntry?.status ==
+                                DownloadStatus.Done) {
+                            DownloadManager.init(detailContext)
+                            DownloadManager.enqueue(api, current, source)
+                        }
                         ActionChip("在线字幕", selected = false) {
                             onlineSubtitleDialog = true
                         }
@@ -1422,6 +1440,27 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean, onClick: () -
                     Text(it, color = TextDim, fontSize = 13.sp, lineHeight = 18.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+            }
+            // 单集下载（离线）：状态随 DownloadManager 变化刷新
+            val epContext = androidx.compose.ui.platform
+                .LocalContext.current
+            val epSource = ep.mediaSources.firstOrNull()
+            val epDownload = DownloadManager.entryFor(
+                ep.serverKey, ep.id, epSource?.id)
+            TextButton(onClick = {
+                DownloadManager.init(epContext)
+                DownloadManager.enqueue(api, ep, epSource)
+            }) {
+                Text(
+                    when (epDownload?.status) {
+                        DownloadStatus.Done -> "已下载"
+                        DownloadStatus.Downloading ->
+                            "${(epDownload.progress * 100).toInt()}%"
+                        DownloadStatus.Paused -> "继续下载"
+                        DownloadStatus.Failed -> "重试"
+                        else -> "⬇ 下载"
+                    },
+                    color = Accent, fontSize = 13.sp)
             }
         }
     }
@@ -2356,6 +2395,89 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         Button(onClick = onLogout, modifier = Modifier.height(50.dp)) {
             Text(if (hub.accounts.size > 1) "退出当前服务器账号"
                 else "退出登录", fontSize = 16.sp)
+        }
+    }
+}
+
+/**
+ * 离线下载管理：列表显示进度，可暂停/继续/删除，
+ * 下载完成点「离线播放」走本地文件（不联网、不上报）。
+ * TV 遥控器可聚焦操作全部按钮。
+ */
+@Composable
+fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
+                    onPlay: (MediaItem, MediaSource?) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) { DownloadManager.init(context) }
+    Column(Modifier.fillMaxSize().padding(20.dp)) {
+        Text("离线下载", color = TextMain, fontSize = 26.sp,
+            fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Text("在详情页点「下载」把片子存到本机，外挂字幕一并下载；" +
+            "下载支持断点续传，离线播放不联网。",
+            color = TextDim, fontSize = 13.sp)
+        Spacer(Modifier.height(16.dp))
+        if (DownloadManager.entries.isEmpty()) {
+            Text("还没有下载。去任意电影详情页点「下载」试试。",
+                color = TextDim, fontSize = 15.sp)
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(DownloadManager.entries, key = { it.key }) { entry ->
+                StaticCard {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text(entry.item.displayTitle, color = TextMain,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        hub.sourceLabel(entry.item.serverKey)?.let { label ->
+                            Text(label, color = TextDim, fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(entry.progressLabel, color = TextDim,
+                            fontSize = 13.sp)
+                        if (entry.status == DownloadStatus.Downloading ||
+                            entry.status == DownloadStatus.Paused) {
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { entry.progress },
+                                modifier = Modifier.fillMaxWidth())
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement =
+                            Arrangement.spacedBy(10.dp)) {
+                            if (entry.status == DownloadStatus.Done) {
+                                Button(onClick = {
+                                    val file = DownloadManager
+                                        .videoFile(entry)
+                                    onPlay(entry.item.copy(
+                                        localPath = file.absolutePath),
+                                        entry.source)
+                                }) { Text("▶ 离线播放") }
+                            }
+                            if (entry.status ==
+                                DownloadStatus.Downloading) {
+                                Button(onClick = {
+                                    DownloadManager.pause(entry.key)
+                                }) { Text("暂停") }
+                            }
+                            if (entry.status == DownloadStatus.Paused ||
+                                entry.status == DownloadStatus.Failed ||
+                                entry.status == DownloadStatus.Queued) {
+                                Button(onClick = {
+                                    DownloadManager.start(
+                                        hub.apiFor(entry.item.serverKey),
+                                        entry.key)
+                                }) { Text("继续下载") }
+                            }
+                            TextButton(onClick = {
+                                DownloadManager.delete(entry.key)
+                            }) {
+                                Text("删除",
+                                    color = androidx.compose.ui.graphics
+                                        .Color(0xFFFF7A7A))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

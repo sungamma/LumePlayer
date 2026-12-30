@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +42,7 @@ import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.SavedServer
+import app.lumeplayer.data.DownloadManager
 import app.lumeplayer.data.SessionStore
 
 sealed interface Screen {
@@ -48,6 +50,7 @@ sealed interface Screen {
     data object Libraries : Screen
     data object Search : Screen
     data object Settings : Screen
+    data object Downloads : Screen
     data class LibraryItems(val library: LibraryView) : Screen
     data class Detail(val itemId: String,
                       val serverKey: String = "") : Screen
@@ -61,6 +64,7 @@ fun LumePlayerApp() {
     LumePlayerTheme {
         val context = LocalContext.current
         val store = remember { SessionStore(context) }
+        remember { DownloadManager.init(context) }
         val playerSettings = remember { PlayerSettings(context) }
         // 多服务器状态：账号列表 + 当前键 + 聚合/单服务器模式
         var accounts by remember {
@@ -162,6 +166,10 @@ fun LumePlayerApp() {
                         Screen.Search -> SearchScreen(hub, isTv,
                             onItem = { navigate(Screen.Detail(it.id, it.serverKey)) },
                             onPerson = { navigate(Screen.PersonWorks(it)) })
+                        Screen.Downloads -> DownloadsScreen(hub, isTv,
+                            onPlay = { item, source ->
+                                navigate(Screen.Player(item, source))
+                            })
                         Screen.Settings -> SettingsScreen(hub, isTv,
                             onSwitchServer = { key ->
                                 applyAccounts(store.setCurrent(key))
@@ -248,6 +256,7 @@ private val navEntries = listOf(
     NavEntry(Screen.Home, "首页", Icons.Filled.Home),
     NavEntry(Screen.Libraries, "媒体库", Icons.Filled.LibraryBooks),
     NavEntry(Screen.Search, "搜索", Icons.Filled.Search),
+    NavEntry(Screen.Downloads, "下载", Icons.Filled.Download),
     NavEntry(Screen.Settings, "设置", Icons.Filled.Settings),
 )
 
