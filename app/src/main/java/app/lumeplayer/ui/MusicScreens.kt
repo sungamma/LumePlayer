@@ -215,9 +215,10 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                 Spacer(Modifier.height(16.dp))
                 Button(onClick = { reload++ }) { Text("重试") }
             }
-            items == null -> Box(Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Accent)
+            items == null -> Box(Modifier.fillMaxSize()) {
+                DelayedSkeleton(
+                    if (tab == MusicTab.Songs) SkeletonKind.MusicList
+                    else SkeletonKind.MusicGrid, isTv)
             }
             hasMusicLibrary == false -> Box(Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center) {
@@ -480,9 +481,8 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                 Spacer(Modifier.height(16.dp))
                 Button(onClick = { reload++ }) { Text("重试") }
             }
-            tracks == null -> Box(Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Accent)
+            tracks == null -> Box(Modifier.fillMaxSize()) {
+                DelayedSkeleton(SkeletonKind.MusicList, isTv)
             }
             else -> {
                 // 快照后组合：tracks 状态变化（切艺术家/重载）时

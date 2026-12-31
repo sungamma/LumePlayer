@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
@@ -21,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -71,53 +75,373 @@ fun SafeAsyncImage(url: String, contentDescription: String?, modifier: Modifier 
 }
 
 /**
- * 骨架屏占位块：动画增强开时呼吸微光，关时静态灰块。
- * 整页加载用它代替转圈，版式先占住、海报回来不跳动。
+ * 骨架屏（wei 反馈修复）：此前每个骨架块各自跑一个无限呼吸动画，
+ * 几十个动画同时驱动整页重组，明显卡顿；且骨架形状与真实界面
+ * 对不上。现在：
+ * - 全屏只有一个共享呼吸状态，经 graphicsLayer 在绘制层改透明度，
+ *   不触发重组；动画增强关/低性能设备完全静态；
+ * - 延迟 250ms 才显示，加载快时直接出内容不闪骨架；
+ * - 每种骨架按对应页面真实排版绘制（尺寸/间距/圆角/标题行一致），
+ *   内容回来时版式不跳。
  */
-@Composable
-fun SkeletonBox(modifier: Modifier = Modifier) {
-    val enhanced = LocalAnimationEnhanced.current
-    val alpha = if (enhanced) {
-        val transition = rememberInfiniteTransition(label = "skeleton")
-        val a by transition.animateFloat(
-            initialValue = 0.45f, targetValue = 0.9f,
-            animationSpec = infiniteRepeatable(
-                tween(700), RepeatMode.Reverse),
-            label = "skeletonAlpha")
-        a
-    } else 0.7f
-    Box(modifier.alpha(alpha)
-        .clip(RoundedCornerShape(16.dp)).background(Surface2))
+enum class SkeletonKind {
+    Home, Libraries, PosterGrid, PosterGridHeader, Detail,
+    History, Search, MusicGrid, MusicList,
 }
 
-/** 海报墙骨架：标题条 + 一排海报形状占位，整页加载时显示。 */
+private val LocalSkeletonPulse =
+    androidx.compose.runtime.compositionLocalOf<
+        androidx.compose.runtime.State<Float>?> { null }
+
 @Composable
-fun PosterWallSkeleton(isTv: Boolean) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-        Spacer(Modifier.height(18.dp))
-        SkeletonBox(Modifier.width(140.dp).height(22.dp))
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            repeat(if (isTv) 6 else 3) {
-                Column(Modifier.width(if (isTv) 150.dp else 124.dp)) {
-                    SkeletonBox(Modifier.fillMaxWidth().aspectRatio(2f / 3f))
-                    Spacer(Modifier.height(8.dp))
-                    SkeletonBox(Modifier.fillMaxWidth(0.8f).height(14.dp))
-                    Spacer(Modifier.height(6.dp))
-                    SkeletonBox(Modifier.fillMaxWidth(0.5f).height(11.dp))
+fun SkeletonBox(modifier: Modifier = Modifier,
+                corner: androidx.compose.ui.unit.Dp = 16.dp) {
+    val pulse = LocalSkeletonPulse.current
+    Box(modifier
+        .then(if (pulse != null) Modifier.graphicsLayer {
+            // 在绘制层读动画值：不重组、不重排版
+            alpha = SkeletonLogic.pulseAlpha(pulse.value)
+        } else Modifier)
+        .clip(RoundedCornerShape(corner))
+        .background(Surface2.copy(alpha = if (pulse != null) 1f else 0.6f)))
+}
+
+/** 延迟显示骨架：250ms 内加载完就什么都不画，直接换真实内容。 */
+@Composable
+fun DelayedSkeleton(kind: SkeletonKind, isTv: Boolean) {
+    var show by remember(kind) { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(kind) {
+        kotlinx.coroutines.delay(SkeletonLogic.DELAY_MS)
+        show = true
+    }
+    if (!show) return
+    val enhanced = LocalAnimationEnhanced.current
+    if (enhanced) {
+        // 全屏唯一呼吸动画（此前每块一个，是卡顿主因）
+        val transition = rememberInfiniteTransition(label = "skeletonPulse")
+        val phase = transition.animateFloat(
+            initialValue = 0f, targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                tween(1400), RepeatMode.Restart),
+            label = "skeletonPhase")
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalSkeletonPulse provides phase) {
+            SkeletonContent(kind, isTv)
+        }
+    } else {
+        SkeletonContent(kind, isTv)
+    }
+}
+
+@Composable
+private fun SkeletonContent(kind: SkeletonKind, isTv: Boolean) {
+    when (kind) {
+        SkeletonKind.Home -> HomeSkeleton(isTv)
+        SkeletonKind.Libraries -> LibrariesSkeleton(isTv)
+        SkeletonKind.PosterGrid -> PosterGridSkeleton(isTv)
+        SkeletonKind.PosterGridHeader -> Column(Modifier.fillMaxSize()
+            .padding(horizontal = 12.dp, vertical = 10.dp)) {
+            // 与 ItemGridScreen 头部一致：返回 + 标题 + 计数
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SkeletonBox(Modifier.width(56.dp).height(20.dp), 8.dp)
+                Spacer(Modifier.width(12.dp))
+                SkeletonBox(Modifier.width(120.dp).height(28.dp), 8.dp)
+                Spacer(Modifier.width(12.dp))
+                SkeletonBox(Modifier.width(64.dp).height(16.dp), 6.dp)
+            }
+            Spacer(Modifier.height(12.dp))
+            PosterGridSkeleton(isTv)
+        }
+        SkeletonKind.Detail -> DetailSkeleton(isTv)
+        SkeletonKind.History -> HistorySkeleton(isTv)
+        SkeletonKind.Search -> SearchSkeleton(isTv)
+        SkeletonKind.MusicGrid -> MusicGridSkeleton(isTv)
+        SkeletonKind.MusicList -> MusicListSkeleton()
+    }
+}
+
+/** 板块标题骨架：与 SectionTitle 同 padding（上14下8）同字高。 */
+@Composable
+private fun SectionTitleSkeleton(widthDp: Int = 110) {
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp,
+            top = 14.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        SkeletonBox(Modifier.width(widthDp.dp).height(23.dp), 6.dp)
+    }
+}
+
+/** 海报卡骨架：与 PosterCard 同宽/2:3/圆角16/标题行间距。 */
+@Composable
+private fun PosterCardSkeleton(width: androidx.compose.ui.unit.Dp?) {
+    Column(if (width != null) Modifier.width(width)
+           else Modifier.fillMaxWidth()) {
+        SkeletonBox(Modifier.fillMaxWidth().aspectRatio(2f / 3f))
+        Spacer(Modifier.height(6.dp))
+        SkeletonBox(Modifier.fillMaxWidth(0.8f).height(16.dp), 5.dp)
+        Spacer(Modifier.height(3.dp))
+        SkeletonBox(Modifier.fillMaxWidth(0.5f).height(13.dp), 4.dp)
+    }
+}
+
+/** 横版卡骨架：与 WidePosterCard 同宽/16:9/标题行。 */
+@Composable
+private fun WideCardSkeleton(isTv: Boolean) {
+    Column(Modifier.width(if (isTv) 300.dp else 240.dp)) {
+        SkeletonBox(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+        Spacer(Modifier.height(6.dp))
+        SkeletonBox(Modifier.fillMaxWidth(0.75f).height(16.dp), 5.dp)
+        Spacer(Modifier.height(3.dp))
+        SkeletonBox(Modifier.fillMaxWidth(0.45f).height(13.dp), 4.dp)
+    }
+}
+
+/** 首页骨架：标题/轮播/媒体库行/继续观看行/海报行与真实首页一致。 */
+@Composable
+private fun HomeSkeleton(isTv: Boolean) {
+    Column(Modifier.fillMaxSize().clipToBounds()) {
+        // 「首页」标题：26sp，start12 top10
+        SkeletonBox(Modifier.padding(start = 12.dp, top = 10.dp)
+            .width(72.dp).height(31.dp), 8.dp)
+        SectionTitleSkeleton(96)
+        // 精选轮播：横 padding12，高 TV220/手机210，圆角16 + 指示点
+        Column(Modifier.padding(horizontal = 12.dp)) {
+            SkeletonBox(Modifier.fillMaxWidth()
+                .height(if (isTv) 220.dp else 210.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.Center) {
+                repeat(5) { index ->
+                    SkeletonBox(Modifier.padding(horizontal = 3.dp)
+                        .width(if (index == 0) 18.dp else 8.dp)
+                        .height(8.dp), 4.dp)
                 }
             }
         }
-        Spacer(Modifier.height(26.dp))
-        SkeletonBox(Modifier.width(110.dp).height(22.dp))
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            repeat(if (isTv) 4 else 2) {
-                Column(Modifier.width(if (isTv) 300.dp else 240.dp)) {
-                    SkeletonBox(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
-                    Spacer(Modifier.height(8.dp))
-                    SkeletonBox(Modifier.fillMaxWidth(0.7f).height(14.dp))
+        SectionTitleSkeleton(72)
+        // 媒体库行：卡宽 TV230/手机180，16:9，间距12，横 padding12
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp)) {
+            repeat(if (isTv) 5 else 3) {
+                SkeletonBox(Modifier.width(if (isTv) 230.dp else 180.dp)
+                    .aspectRatio(16f / 9f))
+            }
+        }
+        SectionTitleSkeleton(96)
+        // 继续观看行：横版卡间距14，横 padding12
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.padding(horizontal = 12.dp)) {
+            repeat(if (isTv) 4 else 2) { WideCardSkeleton(isTv) }
+        }
+        SectionTitleSkeleton(96)
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.padding(horizontal = 12.dp)) {
+            repeat(if (isTv) 7 else 3) {
+                PosterCardSkeleton(if (isTv) 150.dp else 124.dp)
+            }
+        }
+    }
+}
+
+/** 媒体库页骨架：标题 + Adaptive 网格（与真实列数/间距一致）。 */
+@Composable
+private fun LibrariesSkeleton(isTv: Boolean) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp,
+            vertical = 10.dp).clipToBounds()) {
+        SkeletonBox(Modifier.width(88.dp).height(31.dp), 8.dp)
+        Spacer(Modifier.height(16.dp))
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            Modifier.fillMaxSize()) {
+            val minCell = if (isTv) 220f else 160f
+            val columns = SkeletonLogic.columnsForWidth(
+                maxWidth.value, minCell, 14f)
+            val cellWidth = (maxWidth - 14.dp * (columns - 1)) / columns
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                repeat(3) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        repeat(columns) {
+                            SkeletonBox(Modifier.width(cellWidth)
+                                .aspectRatio(16f / 9f))
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 海报网格骨架：与媒体库/查看全部网格一致——格宽随紧凑密度设置、
+ * 列数按 Adaptive 计算、横间距10纵间距14、海报卡同尺寸。
+ */
+@Composable
+private fun PosterGridSkeleton(isTv: Boolean) {
+    val context = LocalContext.current
+    val compact = remember {
+        app.lumeplayer.data.PlayerSettings(context).posterCompact }
+    val minCell = when {
+        isTv && compact -> 140f
+        isTv -> 170f
+        compact -> 88f
+        else -> 104f
+    }
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        Modifier.fillMaxSize().clipToBounds()) {
+        val columns = SkeletonLogic.columnsForWidth(
+            maxWidth.value, minCell, 10f)
+        val cellWidth = (maxWidth - 10.dp * (columns - 1)) / columns
+        val rowHeight = cellWidth.value * 1.5f + 38f
+        val rows = (maxHeight.value / (rowHeight + 14f)).toInt()
+            .coerceIn(1, 6)
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            repeat(rows) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    repeat(columns) {
+                        Box(Modifier.width(cellWidth)) {
+                            PosterCardSkeleton(null)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 详情骨架：背景图/标题/元信息/类型标签/播放按钮/图标行/简介。 */
+@Composable
+private fun DetailSkeleton(isTv: Boolean) {
+    Column(Modifier.fillMaxSize().clipToBounds()) {
+        SkeletonBox(Modifier.fillMaxWidth()
+            .then(if (isTv) Modifier.height(300.dp)
+                  else Modifier.aspectRatio(16f / 9f)), 0.dp)
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            SkeletonBox(Modifier.fillMaxWidth(0.6f).height(31.dp), 8.dp)
+            Spacer(Modifier.height(6.dp))
+            SkeletonBox(Modifier.fillMaxWidth(0.45f).height(17.dp), 5.dp)
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                repeat(3) {
+                    SkeletonBox(Modifier.width(64.dp).height(32.dp), 20.dp)
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            SkeletonBox(Modifier.fillMaxWidth().height(52.dp), 26.dp)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                repeat(5) {
+                    SkeletonBox(Modifier.size(44.dp), 22.dp)
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            SkeletonBox(Modifier.width(56.dp).height(21.dp), 6.dp)
+            Spacer(Modifier.height(8.dp))
+            repeat(3) {
+                SkeletonBox(Modifier.fillMaxWidth(
+                    if (it == 2) 0.7f else 1f).height(15.dp), 5.dp)
+                Spacer(Modifier.height(7.dp))
+            }
+        }
+    }
+}
+
+/** 观看记录骨架：日期分组标题 + 横版缩略图卡行（与真实卡一致）。 */
+@Composable
+private fun HistorySkeleton(isTv: Boolean) {
+    Column(Modifier.fillMaxSize().clipToBounds()) {
+        SkeletonBox(Modifier.padding(top = 14.dp, bottom = 8.dp)
+            .width(56.dp).height(21.dp), 6.dp)
+        repeat(4) {
+            Row(Modifier.fillMaxWidth()
+                .background(Surface1, RoundedCornerShape(16.dp))
+                .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                SkeletonBox(Modifier.width(if (isTv) 190.dp else 140.dp)
+                    .aspectRatio(16f / 9f), 8.dp)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    SkeletonBox(Modifier.fillMaxWidth(0.55f)
+                        .height(20.dp), 6.dp)
+                    Spacer(Modifier.height(4.dp))
+                    SkeletonBox(Modifier.fillMaxWidth(0.4f)
+                        .height(16.dp), 5.dp)
+                    Spacer(Modifier.height(6.dp))
+                    SkeletonBox(Modifier.fillMaxWidth(0.9f)
+                        .height(16.dp), 5.dp)
+                    Spacer(Modifier.height(2.dp))
+                    SkeletonBox(Modifier.fillMaxWidth(0.7f)
+                        .height(16.dp), 5.dp)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+/** 搜索结果骨架：分组标题 + chunked 列数（TV6/手机3）海报行。 */
+@Composable
+private fun SearchSkeleton(isTv: Boolean) {
+    val columns = if (isTv) 6 else 3
+    Column(Modifier.fillMaxSize().clipToBounds()) {
+        SkeletonBox(Modifier.padding(top = 10.dp, bottom = 10.dp)
+            .width(120.dp).height(22.dp), 6.dp)
+        repeat(2) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(bottom = 14.dp)) {
+                repeat(columns) {
+                    Box(Modifier.weight(1f)) { PosterCardSkeleton(null) }
+                }
+            }
+        }
+    }
+}
+
+/** 音乐网格骨架：方形封面卡，Adaptive 180/140、间距14。 */
+@Composable
+private fun MusicGridSkeleton(isTv: Boolean) {
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        Modifier.fillMaxSize().clipToBounds()) {
+        val minCell = if (isTv) 180f else 140f
+        val columns = SkeletonLogic.columnsForWidth(
+            maxWidth.value, minCell, 14f)
+        val cellWidth = (maxWidth - 14.dp * (columns - 1)) / columns
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            repeat(2) {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    repeat(columns) {
+                        Column(Modifier.width(cellWidth)) {
+                            SkeletonBox(Modifier.fillMaxWidth()
+                                .aspectRatio(1f))
+                            Spacer(Modifier.height(6.dp))
+                            SkeletonBox(Modifier.fillMaxWidth(0.8f)
+                                .height(17.dp), 5.dp)
+                            Spacer(Modifier.height(3.dp))
+                            SkeletonBox(Modifier.fillMaxWidth(0.5f)
+                                .height(13.dp), 4.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 歌曲列表骨架：48dp 方封面 + 歌名/副标题行，行间距4。 */
+@Composable
+private fun MusicListSkeleton() {
+    Column(Modifier.fillMaxSize().clipToBounds(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        repeat(8) {
+            Row(Modifier.fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                SkeletonBox(Modifier.size(48.dp), 8.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    SkeletonBox(Modifier.fillMaxWidth(0.5f)
+                        .height(18.dp), 5.dp)
+                    Spacer(Modifier.height(3.dp))
+                    SkeletonBox(Modifier.fillMaxWidth(0.35f)
+                        .height(15.dp), 4.dp)
+                }
+                SkeletonBox(Modifier.width(36.dp).height(15.dp), 4.dp)
             }
         }
     }

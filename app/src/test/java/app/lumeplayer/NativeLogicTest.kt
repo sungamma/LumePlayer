@@ -35,6 +35,7 @@ import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.player.CastLogic
 import app.lumeplayer.ui.AnimationLogic
 import app.lumeplayer.ui.FocusMemoryLogic
+import app.lumeplayer.ui.SkeletonLogic
 import app.lumeplayer.data.SearchResults
 import app.lumeplayer.data.SearchGroup
 import app.lumeplayer.data.LibrarySort
@@ -2106,5 +2107,23 @@ class NativeLogicTest {
         assertTrue(FocusMemoryLogic.isVisibleIndex(3, listOf(2, 3, 4)))
         assertTrue(!FocusMemoryLogic.isVisibleIndex(9, listOf(2, 3, 4)))
         assertTrue(!FocusMemoryLogic.isVisibleIndex(-1, listOf(0, 1)))
+    }
+
+    @Test fun skeletonLogic() {
+        // 延迟250ms才显示骨架：快加载不闪现
+        assertTrue(!SkeletonLogic.shouldShowSkeleton(0))
+        assertTrue(!SkeletonLogic.shouldShowSkeleton(249))
+        assertTrue(SkeletonLogic.shouldShowSkeleton(250))
+        assertTrue(SkeletonLogic.shouldShowSkeleton(2000))
+        // 列数与 GridCells.Adaptive 一致（格宽+间距装得下几列）
+        assertEquals(1, SkeletonLogic.columnsForWidth(100f, 170f, 10f))
+        assertEquals(5, SkeletonLogic.columnsForWidth(920f, 170f, 10f))
+        assertEquals(3, SkeletonLogic.columnsForWidth(360f, 104f, 10f))
+        assertEquals(1, SkeletonLogic.columnsForWidth(0f, 104f, 10f))
+        // 呼吸透明度三角波 0.45..0.8，越界钳制
+        assertEquals(0.45f, SkeletonLogic.pulseAlpha(0f), 0.001f)
+        assertEquals(0.8f, SkeletonLogic.pulseAlpha(0.5f), 0.001f)
+        assertEquals(0.45f, SkeletonLogic.pulseAlpha(1f), 0.001f)
+        assertEquals(0.45f, SkeletonLogic.pulseAlpha(-1f), 0.001f)
     }
 }

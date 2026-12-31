@@ -132,11 +132,11 @@ internal fun friendlyError(e: Throwable): String = when (e) {
 }
 
 @Composable
-private fun LoadingBox() {
-    // 骨架屏占位代替转圈：版式先占住，海报回来不跳动；
-    // 微光呼吸受「动画增强」开关控制，低性能设备静态占位。
+private fun LoadingBox(kind: SkeletonKind = SkeletonKind.PosterGrid) {
+    // 按页真实排版的骨架（延迟250ms显示防闪现，单共享呼吸不卡顿；
+    // 动画增强关时静态）。kind 必须与所在页真实布局对应。
     Box(Modifier.fillMaxSize()) {
-        PosterWallSkeleton(rememberIsTv())
+        DelayedSkeleton(kind, rememberIsTv())
     }
 }
 
@@ -499,7 +499,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
     }
     when {
         error != null -> ErrorBox(error!!) { loading = true; reload++ }
-        loading -> LoadingBox()
+        loading -> LoadingBox(SkeletonKind.Home)
         else -> LazyColumn(state = rememberSaveable(
             saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
             androidx.compose.foundation.lazy.LazyListState() },
@@ -1030,7 +1030,7 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
     }
     when {
         error != null -> ErrorBox(error!!) { reload++ }
-        groups == null -> LoadingBox()
+        groups == null -> LoadingBox(SkeletonKind.Libraries)
         else -> Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text("媒体库", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
             if (hub.isAggregating) {
@@ -1483,7 +1483,7 @@ fun GenreItemsScreen(hub: ServerHub, genre: String, serverKey: String,
     }
     when {
         error != null -> ErrorBox(error!!) { reload++ }
-        items == null -> LoadingBox()
+        items == null -> LoadingBox(SkeletonKind.PosterGridHeader)
         else -> ItemGridScreen(hub, genre, items!!, isTv, onItem, onBack)
     }
 }
@@ -1670,7 +1670,7 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
     val current = item
     when {
         error != null -> ErrorBox(error!!) { reload++ }
-        current == null -> LoadingBox()
+        current == null -> LoadingBox(SkeletonKind.Detail)
         current.isSeries -> SeriesDetailScreen(api, current, similar, isTv,
             onPlay, onCast, onItem, onPerson, onGenre, onBack)
         else -> {
@@ -2134,7 +2134,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
     val seas = seasons
     when {
         error != null -> ErrorBox(error!!) { reload++ }
-        eps == null || seas == null -> LoadingBox()
+        eps == null || seas == null -> LoadingBox(SkeletonKind.Detail)
         else -> {
             val continueEp = SeriesLogic.pickContinueEpisode(eps)
             // 预取继续观看集的播放协商，点播放直接命中
@@ -2761,7 +2761,7 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
             error != null -> Box(Modifier.weight(1f)) {
                 ErrorBox(error!!) { runSearch(query, record = false) }
             }
-            loading && results.isEmpty -> Box(Modifier.weight(1f)) { LoadingBox() }
+            loading && results.isEmpty -> Box(Modifier.weight(1f)) { LoadingBox(SkeletonKind.Search) }
             hasSearched && results.isEmpty && !loading -> Box(
                 Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center,
@@ -3954,7 +3954,7 @@ fun HistoryScreen(hub: ServerHub, isTv: Boolean,
             modifier = Modifier.padding(top = 2.dp, bottom = 12.dp))
         when {
             error != null -> ErrorBox(error!!) { reload++ }
-            entries == null -> LoadingBox()
+            entries == null -> LoadingBox(SkeletonKind.History)
             entries!!.isEmpty() -> Text(
                 "还没有观看记录。看一部片或一集剧，这里就会出现。",
                 color = TextDim, fontSize = 14.sp)
