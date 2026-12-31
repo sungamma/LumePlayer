@@ -39,6 +39,8 @@ data class PlayRequest(
     val subtitleDelayMs: Long = 0,
     /** 整季记忆为关闭字幕时，加载后不自动选字幕轨。 */
     val subtitleOff: Boolean = false,
+    /** A9 音频直通开关（默认关）：开才允许原码流交功放/电视解码。 */
+    val audioPassthrough: Boolean = false,
 )
 
 /**

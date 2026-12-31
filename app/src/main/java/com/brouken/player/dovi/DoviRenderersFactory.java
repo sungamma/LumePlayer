@@ -10,6 +10,7 @@ package com.brouken.player.dovi;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.media.MediaCrypto;
+import android.media.AudioFormat;
 import android.media.MediaFormat;
 import android.os.Handler;
 
@@ -23,6 +24,9 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
+import androidx.media3.exoplayer.audio.AudioCapabilities;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
 
@@ -53,6 +57,7 @@ public class DoviRenderersFactory extends NextRenderersFactory {
     private static volatile boolean lastHdr10PlusProfileSet;
 
     private final boolean tunnelingEnabled;
+    private final boolean audioPassthrough;
 
     /**
      * Returns the MIME type the last video decoder was configured with, e.g. video/dolby-vision or
@@ -68,11 +73,41 @@ public class DoviRenderersFactory extends NextRenderersFactory {
     }
 
     public DoviRenderersFactory(Context context, boolean tunnelingEnabled) {
+        this(context, tunnelingEnabled, false);
+    }
+
+    public DoviRenderersFactory(Context context, boolean tunnelingEnabled,
+                                boolean audioPassthrough) {
         super(context);
+        this.audioPassthrough = audioPassthrough;
         // EXTENSION_RENDERER_MODE_ON：硬件解码优先，FFmpeg 扩展仅作兜底，
         // 不影响杜比视界视频走硬件解码器。
         setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON);
         this.tunnelingEnabled = tunnelingEnabled;
+    }
+
+    /**
+     * A9 音频直通开关：开时走默认 AudioSink，Media3 按设备/HDMI
+     * 报告的 AudioCapabilities 决定直通，设备不支持的编码自动
+     * 回退解码器（含 NextLib FFmpeg 兜底）出声，不会无声；
+     * 关时把能力收窄到仅 PCM，强制本机解码，避免电视误报
+     * 支持直通却不出声。
+     */
+    @Override
+    protected AudioSink buildAudioSink(Context context,
+                                       boolean enableFloatOutput,
+                                       boolean enableAudioTrackPlaybackParams) {
+        if (audioPassthrough) {
+            return super.buildAudioSink(context, enableFloatOutput,
+                    enableAudioTrackPlaybackParams);
+        }
+        return new DefaultAudioSink.Builder(context)
+                .setAudioCapabilities(new AudioCapabilities(
+                        new int[]{AudioFormat.ENCODING_PCM_16BIT}, 8))
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(
+                        enableAudioTrackPlaybackParams)
+                .build();
     }
 
     @Override

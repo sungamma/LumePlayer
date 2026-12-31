@@ -2,6 +2,8 @@ package app.lumeplayer.player
 
 import android.app.ActivityManager
 import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioManager
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.media3.common.text.Cue
@@ -191,6 +193,15 @@ class MpvEngine(private val context: Context) : PlayerEngine {
             .joinToString(",") { "${it.key}: ${it.value}" }
         if (headerFields.isNotBlank()) m.setPropertyString("http-header-fields", headerFields)
         PlaybackLog.log("mpv loadfile headers=${headerFields.substringBefore(':')}...")
+        // A9 音频直通：只把设备（HDMI/功放等输出）明确报告支持的
+        // 编码写进 audio-spdif；开关关/设备不支持时空串=本机解码，
+        // 不无声。每次 loadfile 前设置，切集/改设置下次起播生效。
+        val spdif = AudioPassthroughLogic.mpvSpdif(
+            request.audioPassthrough, deviceAudioCodecs())
+        runCatching { m.setPropertyString("audio-spdif", spdif) }
+            .onFailure { PlaybackLog.log("mpv audio-spdif set failed: ${it.message}") }
+        PlaybackLog.log("mpv audio passthrough=${request.audioPassthrough} " +
+            "spdif=${spdif.ifBlank { "(decode)" }}")
         m.setPropertyString("force-media-title", request.title)
         if (request.startPositionMs > 0) {
             m.setPropertyString("start", "+${request.startPositionMs / 1000.0}")
@@ -286,6 +297,23 @@ class MpvEngine(private val context: Context) : PlayerEngine {
         mpv?.setPropertyDouble("sub-delay",
             SubtitleStyleLogic.clampDelayMs(delayMs) / 1000.0)
     }
+
+    /** 设备输出报告支持的直通编码名（HDMI 功放/电视/回音壁）。 */
+    private fun deviceAudioCodecs(): List<String> = runCatching {
+        val am = context.getSystemService(Context.AUDIO_SERVICE)
+            as? AudioManager ?: return emptyList()
+        val names = mapOf(
+            AudioFormat.ENCODING_AC3 to "ac3",
+            AudioFormat.ENCODING_E_AC3 to "eac3",
+            AudioFormat.ENCODING_E_AC3_JOC to "eac3",
+            AudioFormat.ENCODING_DTS to "dts",
+            AudioFormat.ENCODING_DTS_HD to "dts-hd",
+            AudioFormat.ENCODING_DOLBY_TRUEHD to "truehd",
+        )
+        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .flatMap { it.encodings.toList() }
+            .mapNotNull { names[it] }.distinct()
+    }.getOrDefault(emptyList())
 
     override fun release() {
         mpv?.removeObserver(observer)

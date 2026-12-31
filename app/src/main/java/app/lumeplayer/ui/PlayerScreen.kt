@@ -583,6 +583,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 subtitleStyle = subtitleStyle,
                 subtitleDelayMs = subtitleDelayMs,
                 subtitleOff = remembered == SubtitleChoice.Off,
+                audioPassthrough = playerSettings.audioPassthrough,
             ))
             // 整季记忆在线字幕：自动按本集片名搜最佳匹配下载挂载，
             // 失败静默（不阻断播放，用户可手动再搜）

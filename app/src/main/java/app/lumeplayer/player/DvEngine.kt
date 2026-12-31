@@ -84,7 +84,15 @@ class DvEngine(private val context: Context) : PlayerEngine {
             .build()
         val meter = DefaultBandwidthMeter.Builder(context).build()
         bandwidthMeter = meter
-        val exo = ExoPlayer.Builder(context, DoviRenderersFactory(context, false))
+        // A9 音频直通：开=按设备/HDMI 报告能力直通（不支持自动解码
+        // 兜底，含 NextLib FFmpeg）；关=强制本机解码（见工厂）
+        PlaybackLog.log("dv audio passthrough=${request.audioPassthrough} " +
+            "capabilities=" + runCatching {
+                androidx.media3.exoplayer.audio.AudioCapabilities
+                    .getCapabilities(context).toString()
+            }.getOrDefault("unknown"))
+        val exo = ExoPlayer.Builder(context,
+            DoviRenderersFactory(context, false, request.audioPassthrough))
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
             .setLoadControl(loadControl)
             .setBandwidthMeter(meter)
