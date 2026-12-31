@@ -50,7 +50,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.graphics.asImageBitmap
 
 /**
  * 海报图统一走这里：allowHardware(false) 兜底，窗口即使落到软件渲染
@@ -58,20 +58,81 @@ import androidx.compose.ui.graphics.painter.ColorPainter
  */
 @Composable
 fun SafeAsyncImage(url: String, contentDescription: String?, modifier: Modifier = Modifier,
-                   crossfade: Boolean = true) {
+                   crossfade: Boolean = true, blurHash: String? = null,
+                   placeholderSeed: String? = null) {
     val context = LocalContext.current
     // 海报淡入受「动画增强」开关控制；关时直接显示保流畅。
-    // 占位/失败都垫 Surface2 色块，不闪白、不塌陷。
+    // 占位/失败垫 BlurHash 模糊图（服务器给了才有），没给垫按种子
+    // 生成的主色渐变：快速滚动不闪白块、加载失败也不塌陷（A10）。
     val enhanced = LocalAnimationEnhanced.current
     val request = androidx.compose.runtime.remember(url, enhanced, crossfade) {
         ImageRequest.Builder(context).data(url).allowHardware(false)
             .crossfade(if (enhanced && crossfade) 300 else 0)
             .build()
     }
+    val placeholder = androidx.compose.runtime.remember(
+        blurHash, placeholderSeed, url) {
+        placeholderPainter(blurHash, placeholderSeed ?: url)
+    }
     AsyncImage(request, contentDescription, modifier,
         contentScale = ContentScale.Crop,
-        placeholder = ColorPainter(Surface2),
-        error = ColorPainter(Surface2))
+        placeholder = placeholder,
+        error = placeholder)
+}
+
+/** BlurHash 解码小图缓存：滚动回收反复进出不重复解码，限量防内存涨。 */
+private val blurHashCache =
+    android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(96)
+
+/**
+ * 占位画笔：有合法 BlurHash 解码成模糊小图拉满框（与原图同色调），
+ * 没有/解码失败用种子主色渐变。两种都不闪白。
+ */
+private fun placeholderPainter(
+    blurHash: String?, seed: String,
+): androidx.compose.ui.graphics.painter.Painter {
+    if (BlurHashLogic.isValid(blurHash)) {
+        val bitmap = blurHashCache.get(blurHash!!) ?: runCatching {
+            val size = BlurHashLogic.DECODE_SIZE
+            val pixels = BlurHashLogic.decode(blurHash)
+                ?: return@runCatching null
+            android.graphics.Bitmap.createBitmap(
+                pixels, size, size, android.graphics.Bitmap.Config.ARGB_8888)
+                .asImageBitmap()
+        }.getOrNull()?.also { blurHashCache.put(blurHash, it) }
+        if (bitmap != null) return BlurPlaceholderPainter(bitmap)
+    }
+    val (top, bottom) = BlurHashLogic.placeholderColors(seed)
+    return GradientPlaceholderPainter(Color(top), Color(bottom))
+}
+
+/** 把 BlurHash 小图拉满绘制区（本来就模糊，拉伸看不出来）。 */
+private class BlurPlaceholderPainter(
+    private val bitmap: androidx.compose.ui.graphics.ImageBitmap,
+) : androidx.compose.ui.graphics.painter.Painter() {
+    override val intrinsicSize: androidx.compose.ui.geometry.Size =
+        androidx.compose.ui.geometry.Size(
+            bitmap.width.toFloat(), bitmap.height.toFloat())
+
+    override fun androidx.compose.ui.graphics.drawscope.DrawScope.onDraw() {
+        drawImage(bitmap,
+            dstSize = androidx.compose.ui.unit.IntSize(
+                size.width.toInt().coerceAtLeast(1),
+                size.height.toInt().coerceAtLeast(1)))
+    }
+}
+
+/** 无 BlurHash 时的主色渐变占位（种子定色，同条目永远同色）。 */
+private class GradientPlaceholderPainter(
+    private val top: Color, private val bottom: Color,
+) : androidx.compose.ui.graphics.painter.Painter() {
+    override val intrinsicSize: androidx.compose.ui.geometry.Size =
+        androidx.compose.ui.geometry.Size.Unspecified
+
+    override fun androidx.compose.ui.graphics.drawscope.DrawScope.onDraw() {
+        drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(
+            listOf(top, bottom)))
+    }
 }
 
 /**
@@ -463,7 +524,9 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
                 .focusableClickable(onLongClick, onFocused, onClick)
         ) {
             if (imageUrl != null) {
-                SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize())
+                SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize(),
+                    blurHash = item.primaryBlurHash,
+                    placeholderSeed = item.serverKey + "|" + item.id)
             } else {
                 Text(item.name, color = TextDim, fontSize = 13.sp,
                     modifier = Modifier.align(Alignment.Center).padding(8.dp),
@@ -597,7 +660,10 @@ fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
                 .focusableClickable(onLongClick, onFocused, onClick)
         ) {
             if (imageUrl != null) {
-                SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize())
+                SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize(),
+                    blurHash = item.backdropBlurHash
+                        ?: item.primaryBlurHash,
+                    placeholderSeed = item.serverKey + "|" + item.id)
             } else {
                 Text(item.name, color = TextDim, fontSize = 13.sp,
                     modifier = Modifier.align(Alignment.Center).padding(8.dp),
@@ -638,6 +704,7 @@ fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
 @Composable
 fun LibraryCard(name: String, subLabel: String?, imageUrl: String?,
                 isTv: Boolean, fillWidth: Boolean = false,
+                blurHash: String? = null,
                 requester: FocusRequester? = null,
                 onLongClick: (() -> Unit)? = null,
                 onFocused: (() -> Unit)? = null, onClick: () -> Unit) {
@@ -655,7 +722,8 @@ fun LibraryCard(name: String, subLabel: String?, imageUrl: String?,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.align(Alignment.Center))
         if (imageUrl != null) {
-            SafeAsyncImage(imageUrl, name, Modifier.matchParentSize())
+            SafeAsyncImage(imageUrl, name, Modifier.matchParentSize(),
+                blurHash = blurHash, placeholderSeed = name)
         }
         Column(
             Modifier.align(Alignment.BottomStart).fillMaxWidth()

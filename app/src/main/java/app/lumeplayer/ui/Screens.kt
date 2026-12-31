@@ -836,7 +836,7 @@ private fun HomeLibrariesRow(hub: ServerHub, libraries: List<LibraryView>,
                     HomeLogic.unplayedLabel(unplayedCounts[key]),
                 ).joinToString(" · ").ifBlank { null },
                 imageUrl = hub.apiFor(lib).libraryImageUrl(lib),
-                isTv = isTv,
+                isTv = isTv, blurHash = lib.coverBlurHash,
                 requester = when {
                     key == targetId -> restoreFocus
                     key == focusedKey -> memoryFocus
@@ -917,7 +917,10 @@ private fun FeaturedCarousel(hub: ServerHub, items: List<MediaItem>, isTv: Boole
                 ) { onItem(item) }) {
                 hub.apiFor(item).wideImageUrl(item, maxWidth = 1280)?.let { url ->
                     SafeAsyncImage(url, item.name, Modifier.matchParentSize(),
-                        crossfade = false)
+                        crossfade = false,
+                        blurHash = item.backdropBlurHash
+                            ?: item.primaryBlurHash,
+                        placeholderSeed = item.serverKey + "|" + item.id)
                 }
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
                     .background(Color.Black.copy(alpha = 0.68f))
@@ -1288,7 +1291,7 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
                                     unplayedCounts[lib.serverKey + "|" + lib.id]),
                             ).joinToString(" · ").ifBlank { null },
                             imageUrl = hub.apiFor(lib).libraryImageUrl(lib),
-                            isTv = isTv,
+                            isTv = isTv, blurHash = lib.coverBlurHash,
                             fillWidth = true,
                             requester = when {
                                 lib.serverKey + "|" + lib.id ==
@@ -2006,7 +2009,9 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                             else Modifier.aspectRatio(16f / 9f))
                     .background(Surface2)) {
                     api.imageUrl(current, "Backdrop", if (isTv) 1280 else 960)?.let {
-                        SafeAsyncImage(it, current.name, Modifier.matchParentSize())
+                        SafeAsyncImage(it, current.name, Modifier.matchParentSize(),
+                            blurHash = current.backdropBlurHash,
+                            placeholderSeed = current.id)
                     }
                     TextButton(onClick = onBack, modifier = Modifier.padding(8.dp)) {
                         Text("‹ 返回", color = Color.White, fontSize = 16.sp)
@@ -2618,7 +2623,9 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                             else Modifier.aspectRatio(16f / 9f))
                     .background(Surface2)) {
                     api.imageUrl(seriesState, "Backdrop", if (isTv) 1280 else 960)?.let {
-                        SafeAsyncImage(it, seriesState.name, Modifier.matchParentSize())
+                        SafeAsyncImage(it, seriesState.name, Modifier.matchParentSize(),
+                            blurHash = seriesState.backdropBlurHash,
+                            placeholderSeed = seriesState.id)
                     }
                     TextButton(onClick = onBack, modifier = Modifier.padding(8.dp)) {
                         Text("‹ 返回", color = Color.White, fontSize = 16.sp)
@@ -2940,7 +2947,9 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
                         SafeAsyncImage(it, epState.name,
                             Modifier.matchParentSize()
                                 .then(if (hideSpoiler) Modifier.blur(18.dp)
-                                      else Modifier))
+                                      else Modifier),
+                            blurHash = epState.primaryBlurHash,
+                            placeholderSeed = epState.id)
                     }
                     if (epState.progressFraction > 0f && !epState.played) {
                         LinearProgressIndicator(

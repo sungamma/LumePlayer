@@ -986,6 +986,25 @@ class EmbyApi(private val session: ServerSession?) {
             )
         }
 
+        /**
+         * ImageBlurHashes 形如 {Primary:{图片tag:BlurHash串},Backdrop:{...}}：
+         * 优先取与当前图片 tag 对应的那串，tag 对不上/没 tag 时取该类型
+         * 第一串（同类型换图色调也接近）；字段缺失（多数 Emby）返回 null。
+         */
+        fun blurHashFor(j: JSONObject, type: String,
+                                tag: String?): String? {
+            val byTag = j.optJSONObject("ImageBlurHashes")
+                ?.optJSONObject(type) ?: return null
+            if (tag != null) byTag.optString(tag).ifBlank { null }
+                ?.let { return it }
+            val keys = byTag.keys()
+            while (keys.hasNext()) {
+                byTag.optString(keys.next()).ifBlank { null }
+                    ?.let { return it }
+            }
+            return null
+        }
+
         fun parseLibraries(raw: Any?): List<LibraryView> {
             val array = when (raw) {
                 is JSONArray -> raw
@@ -1007,6 +1026,13 @@ class EmbyApi(private val session: ServerSession?) {
                             ?.optString("Primary")?.ifBlank { null },
                         backdropImageTag = obj.optJSONArray("BackdropImageTags")
                             ?.optString(0)?.ifBlank { null },
+                        coverBlurHash = blurHashFor(obj, "Backdrop",
+                            obj.optJSONArray("BackdropImageTags")
+                                ?.optString(0)?.ifBlank { null })
+                            ?: blurHashFor(obj, "Primary",
+                                obj.optJSONObject("ImageTags")
+                                    ?.optString("Primary")
+                                    ?.ifBlank { null }),
                     )
                 }.getOrNull()?.takeIf { it.id.isNotBlank() }
             }
@@ -1140,6 +1166,10 @@ class EmbyApi(private val session: ServerSession?) {
             runTimeTicks = j.optLong("RunTimeTicks").takeIf { it > 0 },
             primaryImageTag = imageTags?.optString("Primary")?.ifBlank { null },
             backdropImageTag = backdropTags?.optString(0)?.ifBlank { null },
+            primaryBlurHash = Parser.blurHashFor(j, "Primary",
+                imageTags?.optString("Primary")?.ifBlank { null }),
+            backdropBlurHash = Parser.blurHashFor(j, "Backdrop",
+                backdropTags?.optString(0)?.ifBlank { null }),
             seriesName = j.optString("SeriesName").ifBlank { null },
             seriesId = j.optString("SeriesId").ifBlank { null },
             seasonName = j.optString("SeasonName").ifBlank { null },

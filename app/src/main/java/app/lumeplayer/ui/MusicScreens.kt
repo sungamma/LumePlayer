@@ -308,7 +308,9 @@ private fun MusicCard(hub: ServerHub, item: MediaItem, isTv: Boolean,
             .focusableClickable(onClick = onClick)) {
             val url = hub.apiFor(item).imageUrl(item, "Primary", 400)
             if (url != null && item.primaryImageTag != null) {
-                SafeAsyncImage(url, item.name, Modifier.matchParentSize())
+                SafeAsyncImage(url, item.name, Modifier.matchParentSize(),
+                    blurHash = item.primaryBlurHash,
+                    placeholderSeed = item.serverKey + "|" + item.id)
             } else {
                 Icon(musicIcon(item.type), item.name, tint = TextDim,
                     modifier = Modifier.align(Alignment.Center).size(48.dp))
@@ -433,7 +435,9 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                 .clip(RoundedCornerShape(16.dp)).background(Surface2)) {
                 val url = hub.apiFor(item).imageUrl(item, "Primary", 600)
                 if (url != null && item.primaryImageTag != null) {
-                    SafeAsyncImage(url, item.name, Modifier.matchParentSize())
+                    SafeAsyncImage(url, item.name, Modifier.matchParentSize(),
+                    blurHash = item.primaryBlurHash,
+                    placeholderSeed = item.serverKey + "|" + item.id)
                 } else {
                     Icon(musicIcon(item.type), item.name, tint = TextDim,
                         modifier = Modifier.align(Alignment.Center).size(56.dp))

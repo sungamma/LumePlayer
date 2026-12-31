@@ -11,6 +11,10 @@ data class MediaItem(
     val runTimeTicks: Long? = null,
     val primaryImageTag: String? = null,
     val backdropImageTag: String? = null,
+    /** 服务器 BlurHash 占位串（ImageBlurHashes，Jellyfin 有、
+     *  Emby 若返回同字段也认；没有为 null，占位走渐变色）。 */
+    val primaryBlurHash: String? = null,
+    val backdropBlurHash: String? = null,
     val seriesName: String? = null,
     val seriesId: String? = null,
     val seasonName: String? = null,
@@ -190,6 +194,8 @@ data class LibraryView(
     val collectionType: String? = null,
     val primaryImageTag: String? = null,
     val backdropImageTag: String? = null,
+    /** 封面 BlurHash 占位串（同 MediaItem，服务器没给为 null）。 */
+    val coverBlurHash: String? = null,
     /** 来源服务器账号键与显示名（P1-8 聚合分组/标识用）。 */
     val serverKey: String = "",
     val serverLabel: String? = null,

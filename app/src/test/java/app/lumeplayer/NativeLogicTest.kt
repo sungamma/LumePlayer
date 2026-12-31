@@ -40,6 +40,7 @@ import app.lumeplayer.player.FrameRateLogic
 import app.lumeplayer.player.AudioPassthroughLogic
 import app.lumeplayer.ui.AnimationLogic
 import app.lumeplayer.ui.HomeBackdropLogic
+import app.lumeplayer.ui.BlurHashLogic
 import app.lumeplayer.ui.EpisodeJumpLogic
 import app.lumeplayer.ui.FocusMemoryLogic
 import app.lumeplayer.ui.SkeletonLogic
@@ -2516,5 +2517,74 @@ class NativeLogicTest {
             AudioPassthroughLogic.describe(false, "ac3", listOf("ac3")))
         assertEquals("本机解码（该编码不直通）",
             AudioPassthroughLogic.describe(true, "flac", listOf("ac3")))
+    }
+
+    @Test fun blurHashDecodeValidAndSolidColor() {
+        // 1x1 分量纯红：直流色 FF0000，解出每像素都应接近纯红
+        val red = BlurHashLogic.decode("00TI:j", 8, 8)!!
+        assertEquals(64, red.size)
+        for (pixel in red) {
+            assertEquals(0xFF, pixel ushr 24)
+            assertTrue(((pixel shr 16) and 0xFF) > 240)
+            assertTrue(((pixel shr 8) and 0xFF) < 16)
+            assertTrue((pixel and 0xFF) < 16)
+        }
+        // 常见 4x3 分量串结构合法、能解出整幅小图且不全同色
+        val hash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+        assertTrue(BlurHashLogic.isValid(hash))
+        val pixels = BlurHashLogic.decode(hash)!!
+        assertEquals(BlurHashLogic.DECODE_SIZE *
+            BlurHashLogic.DECODE_SIZE, pixels.size)
+        assertTrue(pixels.distinct().size > 8)
+        assertTrue(pixels.all { (it ushr 24) == 0xFF })
+    }
+
+    @Test fun blurHashInvalidFallsBack() {
+        assertEquals(false, BlurHashLogic.isValid(null))
+        assertEquals(false, BlurHashLogic.isValid(""))
+        assertEquals(false, BlurHashLogic.isValid("00TI")) // 太短
+        assertEquals(false, BlurHashLogic.isValid("00TI:jx")) // 长度对不上
+        assertEquals(false, BlurHashLogic.isValid("00TI:é")) // 表外字符
+        assertEquals(null, BlurHashLogic.decode("not-a-hash!"))
+        assertEquals(null, BlurHashLogic.decode(null))
+    }
+
+    @Test fun placeholderColorsDeterministicAndMuted() {
+        val a = BlurHashLogic.placeholderColors("server|item-1")
+        assertEquals(a, BlurHashLogic.placeholderColors("server|item-1"))
+        // 不同种子大概率不同色；两色都不刺眼（明度受控、不接近纯白）
+        assertTrue(a != BlurHashLogic.placeholderColors("server|item-2"))
+        for (color in listOf(a.first, a.second)) {
+            assertEquals(0xFF, color ushr 24)
+            val maxChannel = maxOf((color shr 16) and 0xFF,
+                (color shr 8) and 0xFF, color and 0xFF)
+            assertTrue(maxChannel in 40..170)
+        }
+    }
+
+    @Test fun parseImageBlurHashes() {
+        val json = """{"Items":[{
+            "Id":"m1","Name":"片","Type":"Movie",
+            "ImageTags":{"Primary":"ptag"},
+            "BackdropImageTags":["btag"],
+            "ImageBlurHashes":{
+              "Primary":{"other":"00AAAA","ptag":"00TI:j"},
+              "Backdrop":{"btag":"LEHV6nWB2yk8pyo0adR*.7kCMdnj"}}}]}"""
+        val item = EmbyApi.Parser.parseItems(json)[0]
+        // 优先取与当前图片 tag 对应的那串
+        assertEquals("00TI:j", item.primaryBlurHash)
+        assertEquals("LEHV6nWB2yk8pyo0adR*.7kCMdnj",
+            item.backdropBlurHash)
+        // 服务器没给字段（多数 Emby）：为 null，走渐变占位
+        val plain = EmbyApi.Parser.parseItems(
+            """{"Items":[{"Id":"m2","Name":"片2","Type":"Movie"}]}""")[0]
+        assertEquals(null, plain.primaryBlurHash)
+        assertEquals(null, plain.backdropBlurHash)
+        // 媒体库封面同理
+        val libs = EmbyApi.Parser.parseLibraries(
+            """{"Items":[{"Id":"lib1","Name":"电影",
+              "BackdropImageTags":["bt"],
+              "ImageBlurHashes":{"Backdrop":{"bt":"00TI:j"}}}]}""")
+        assertEquals("00TI:j", libs[0].coverBlurHash)
     }
 }
