@@ -175,6 +175,34 @@ class NativeLogicTest {
         assertEquals(null, UpdateManager.pickApkAsset(emptyList(), listOf("arm64-v8a")))
     }
 
+    @Test fun updateResumeDecision() {
+        // 有残片 + 206 -> 续传追加
+        assertEquals(UpdateManager.ResumeAction.APPEND,
+            UpdateManager.resumeAction(1024, 206))
+        // 有残片但服务器回 200 全量 -> 从头写
+        assertEquals(UpdateManager.ResumeAction.RESTART,
+            UpdateManager.resumeAction(1024, 200))
+        // 无残片正常下载
+        assertEquals(UpdateManager.ResumeAction.RESTART,
+            UpdateManager.resumeAction(0, 200))
+        // 416 残片已是全量
+        assertEquals(UpdateManager.ResumeAction.ALREADY_COMPLETE,
+            UpdateManager.resumeAction(1024, 416))
+        // 错误码失败重试
+        assertEquals(UpdateManager.ResumeAction.FAIL,
+            UpdateManager.resumeAction(1024, 500))
+        assertEquals(UpdateManager.ResumeAction.FAIL,
+            UpdateManager.resumeAction(0, 404))
+    }
+
+    @Test fun updateCompletenessCheck() {
+        assertTrue(UpdateManager.isComplete(100, 100, null, null))
+        assertTrue(!UpdateManager.isComplete(99, 100, null, null))
+        assertTrue(!UpdateManager.isComplete(0, 0, null, null))
+        assertTrue(UpdateManager.isComplete(100, 0, "ABC", "abc"))
+        assertTrue(!UpdateManager.isComplete(100, 100, "abc", "def"))
+    }
+
     private fun episode(season: Int, index: Int, played: Boolean = false,
                         positionTicks: Long = 0) = MediaItem(
         id = "s${season}e$index", name = "第${index}集", type = "Episode",
