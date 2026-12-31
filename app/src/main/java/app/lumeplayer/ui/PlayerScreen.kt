@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -120,6 +121,9 @@ import app.lumeplayer.data.SubtitleParser
 import app.lumeplayer.data.SubtitleStyle
 import app.lumeplayer.data.SubtitleStyleLogic
 import app.lumeplayer.data.SkipLogic
+import app.lumeplayer.data.TrickplayLogic
+import app.lumeplayer.data.EndsAtLogic
+import app.lumeplayer.data.NextUpLogic
 import app.lumeplayer.data.OnlineSubtitleClient
 import app.lumeplayer.data.OnlineSubtitleLogic
 import app.lumeplayer.data.AudioTrackCandidate
@@ -147,6 +151,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import androidx.compose.ui.layout.ContentScale
 
 // 画中画远程操作广播
 private const val PIP_ACTION = "app.lumeplayer.PIP_ACTION"
@@ -199,6 +206,12 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     }
     var nextPrompt by remember { mutableStateOf<MediaItem?>(null) }
     var nextCountdown by remember { mutableStateOf(10) }
+    // Trickplay 档位（切集刷新，详情补拉）；拖动预览目标/增量/序号
+    // （序号驱动自动消失，连续拖动/连按左右键不断刷新显示时长）
+    var trickplayInfos by remember { mutableStateOf(item.trickplay) }
+    var seekPreviewMs by remember { mutableStateOf<Long?>(null) }
+    var seekPreviewDeltaMs by remember { mutableStateOf<Long?>(null) }
+    var seekPreviewSeq by remember { mutableStateOf(0) }
     var episodeDialog by remember { mutableStateOf(false) }
     var chapterDialog by remember { mutableStateOf(false) }
     var loadGeneration by remember { mutableStateOf(0) }
@@ -296,6 +309,14 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         controlsVisible = true
         controlsInteraction++
         if (focusButtons) focusButtonsOnShow = true
+    }
+
+    /** 显示拖动预览（Trickplay/章节图/剧照/纯时间，见下方浮层）。 */
+    fun showSeekPreview(targetMs: Long, deltaMs: Long? = null) {
+        seekPreviewMs = if (durationMs > 0)
+            targetMs.coerceIn(0, durationMs) else targetMs.coerceAtLeast(0)
+        seekPreviewDeltaMs = deltaMs
+        seekPreviewSeq++
     }
 
     // 手势检测器读最新状态（不因状态变化重启检测器）
@@ -759,19 +780,39 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     LaunchedEffect(currentItem.id) {
         serverSegments = emptyList()
         itemChapters = currentItem.chapters
+        trickplayInfos = currentItem.trickplay
         seasonIntroSec = playerSettings.seasonIntroSec(
             currentItem.seriesId, currentItem.parentIndexNumber)
         seasonOutroSec = playerSettings.seasonOutroSec(
             currentItem.seriesId, currentItem.parentIndexNumber)
-        if (!skipEnabled) return@LaunchedEffect
         val targetId = currentItem.id
-        val segs = runCatching { api.mediaSegments(targetId) }
-            .getOrDefault(emptyList())
-        if (currentItem.id == targetId) serverSegments = segs
-        if (itemChapters.isEmpty()) {
+        if (skipEnabled) {
+            val segs = runCatching { api.mediaSegments(targetId) }
+                .getOrDefault(emptyList())
+            if (currentItem.id == targetId) serverSegments = segs
+        }
+        // 章节图（跳过/降级预览）与 Trickplay 档位缺失时补拉详情；
+        // 与跳过开关无关，关跳过也要有拖动预览。本地文件不拉。
+        if (currentItem.localPath == null &&
+            (itemChapters.isEmpty() ||
+                (api.isJellyfin && trickplayInfos.isEmpty()))) {
             val detail = runCatching { api.itemDetail(targetId) }.getOrNull()
-            if (detail != null && currentItem.id == targetId)
-                itemChapters = detail.chapters
+            if (detail != null && currentItem.id == targetId) {
+                if (detail.chapters.isNotEmpty())
+                    itemChapters = detail.chapters
+                if (detail.trickplay.isNotEmpty())
+                    trickplayInfos = detail.trickplay
+            }
+        }
+    }
+    // 拖动预览自动消失：每次拖动/连按刷新序号，停手 2.5 秒后收起
+    LaunchedEffect(seekPreviewSeq) {
+        if (seekPreviewSeq == 0) return@LaunchedEffect
+        val seq = seekPreviewSeq
+        delay(2_500)
+        if (seekPreviewSeq == seq) {
+            seekPreviewMs = null
+            seekPreviewDeltaMs = null
         }
     }
     val skipSegments = remember(serverSegments, itemChapters, durationMs,
@@ -1258,11 +1299,15 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     trackDialog != null || episodeDialog || chapterDialog || nextPrompt != null,
                     remoteKey)) {
                     PlayerKeyAction.SeekBack -> {
-                        engine.seekTo(positionMs - 10_000)
+                        val target = (positionMs - 10_000).coerceAtLeast(0)
+                        engine.seekTo(target)
+                        showSeekPreview(target, -10_000)
                         showControls(focusButtons = true); true
                     }
                     PlayerKeyAction.SeekForward -> {
-                        engine.seekTo(positionMs + 10_000)
+                        val target = positionMs + 10_000
+                        engine.seekTo(target)
+                        showSeekPreview(target, 10_000)
                         showControls(focusButtons = true); true
                     }
                     PlayerKeyAction.ShowControls -> {
@@ -1346,10 +1391,14 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                         }
                         kind = GestureKind.None
                         gestureHint = null
+                        seekPreviewMs = null
+                        seekPreviewDeltaMs = null
                     },
                     onDragCancel = {
                         kind = GestureKind.None
                         gestureHint = null
+                        seekPreviewMs = null
+                        seekPreviewDeltaMs = null
                     },
                 ) { change, dragAmount ->
                     if (!gesturesActive()) return@detectDragGestures
@@ -1382,13 +1431,10 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                                     durationState.value, velocity))
                                 .coerceIn(0L,
                                     durationState.value.coerceAtLeast(0L))
-                            val deltaSec =
-                                (seekTargetMs - startPositionMs) / 1000
-                            val sign = if (deltaSec >= 0) "+" else ""
-                            gestureHint = "${if (deltaSec >= 0) "⏩" else "⏪"} " +
-                                "${Ticks.formatMs(seekTargetMs)} / " +
-                                "${Ticks.formatMs(durationState.value)}" +
-                                "（$sign${deltaSec}s）"
+                            // 画面预览浮层显示目标画面+时间+增量，
+                            // 不再用纯文字提示（无图时浮层只显时间）
+                            showSeekPreview(seekTargetMs,
+                                seekTargetMs - startPositionMs)
                         }
                         GestureKind.Brightness -> {
                             val fraction = PlayerGestureLogic.adjustedFraction(
@@ -1599,7 +1645,9 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     verticalAlignment = Alignment.CenterVertically) {
                     PlayerIconButton(Icons.Filled.Replay10, "后退10秒",
                         size = 64) {
-                        engine.seekTo(positionMs - 10_000)
+                        val target = (positionMs - 10_000).coerceAtLeast(0)
+                        engine.seekTo(target)
+                        showSeekPreview(target, -10_000)
                         controlsInteraction++
                     }
                     PlayerIconButton(
@@ -1613,7 +1661,9 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     }
                     PlayerIconButton(Icons.Filled.Forward10, "快进10秒",
                         size = 64) {
-                        engine.seekTo(positionMs + 10_000)
+                        val target = positionMs + 10_000
+                        engine.seekTo(target)
+                        showSeekPreview(target, 10_000)
                         controlsInteraction++
                     }
                 }
@@ -1695,14 +1745,31 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                             value = if (durationMs > 0)
                                 positionMs.toFloat() / durationMs else 0f,
                             onValueChange = { fraction ->
-                                if (durationMs > 0) engine.seekTo(
-                                    (fraction * durationMs).toLong())
+                                if (durationMs > 0) {
+                                    val target =
+                                        (fraction * durationMs).toLong()
+                                    engine.seekTo(target)
+                                    showSeekPreview(target)
+                                }
                             },
                             modifier = Modifier.weight(1f)
                                 .padding(horizontal = 12.dp),
                         )
                         Text(Ticks.formatMs(durationMs),
                             color = Color.White, fontSize = 13.sp)
+                    }
+                    // 预计结束时间：按当前倍速折算（位置轮询驱动刷新）
+                    EndsAtLogic.label(System.currentTimeMillis(),
+                        positionMs, durationMs, speed)?.let { endsLabel ->
+                        val remaining = EndsAtLogic.remainingLabel(
+                            positionMs, durationMs, speed)
+                        Row(Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End) {
+                            Text(if (remaining != null)
+                                "$endsLabel · $remaining" else endsLabel,
+                                color = Color.White.copy(alpha = 0.75f),
+                                fontSize = 12.sp)
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1753,6 +1820,81 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     controlsInteraction++
                     PlaybackLog.log("skip ${skip.kind} to $target")
                 }
+            }
+        }
+        seekPreviewMs?.let { targetMs ->
+            // 拖动预览浮层：Jellyfin Trickplay 图集裁切一格；
+            // Emby/未生成降级最近章节图，再降级剧照/背景图，
+            // 都没有只显示时间，不崩不空白。双内核共用（纯界面层）。
+            val info = TrickplayLogic.pick(trickplayInfos, currentSource?.id)
+            val tile = info?.let { TrickplayLogic.locate(it, targetMs) }
+            val tileUrl = if (info != null && tile != null)
+                api.trickplayTileUrl(currentItem.id, info, tile.tileIndex)
+            else null
+            val chapterIndex = if (tileUrl == null)
+                TrickplayLogic.fallbackChapterIndex(itemChapters, targetMs)
+            else null
+            val fallbackUrl = when {
+                tileUrl != null -> null
+                chapterIndex != null -> api.chapterImageUrl(
+                    currentItem.id, chapterIndex,
+                    itemChapters[chapterIndex].imageTag)
+                else -> api.wideImageUrl(currentItem, 480)
+            }
+            val hasImage = tileUrl != null || fallbackUrl != null
+            Column(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = if (controlsVisible) 150.dp else 44.dp)
+                    .width(if (hasImage) (if (isTv) 300.dp else 240.dp)
+                        else 220.dp)
+                    .background(Color.Black.copy(alpha = 0.78f),
+                        RoundedCornerShape(12.dp))
+                    .padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (info != null && tile != null && tileUrl != null) {
+                    BoxWithConstraints(
+                        Modifier.fillMaxWidth()
+                            .aspectRatio(info.width.toFloat() / info.height)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Surface2)) {
+                        val request = remember(tileUrl) {
+                            ImageRequest.Builder(context).data(tileUrl)
+                                .allowHardware(false).crossfade(0).build()
+                        }
+                        AsyncImage(request, "拖动预览",
+                            Modifier.width(maxWidth * info.tileWidth)
+                                .height(maxHeight * info.tileHeight)
+                                .offset(x = -maxWidth * tile.column,
+                                    y = -maxHeight * tile.row),
+                            contentScale = ContentScale.FillBounds)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                } else if (fallbackUrl != null) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Surface2)) {
+                        SafeAsyncImage(fallbackUrl, "拖动预览",
+                            Modifier.matchParentSize(), crossfade = false)
+                        Text(if (chapterIndex != null) "章节预览" else "剧照",
+                            color = Color.White, fontSize = 11.sp,
+                            modifier = Modifier.align(Alignment.BottomStart)
+                                .padding(6.dp)
+                                .background(Color.Black.copy(alpha = 0.6f),
+                                    RoundedCornerShape(4.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                val deltaSec = seekPreviewDeltaMs?.let { it / 1000 }
+                Text(
+                    "${Ticks.formatMs(targetMs)} / " +
+                        Ticks.formatMs(durationMs) +
+                        if (deltaSec != null && deltaSec != 0L)
+                            "（${if (deltaSec > 0) "+" else ""}${deltaSec}s）"
+                        else "",
+                    color = Color.White, fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold)
             }
         }
         gestureHint?.let { hint ->
