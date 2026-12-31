@@ -75,6 +75,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -121,6 +122,8 @@ import app.lumeplayer.data.AggregateLogic
 import app.lumeplayer.CrashLog
 import app.lumeplayer.data.Ticks
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -378,6 +381,63 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
         HomeSectionConfigLogic.parse(
             PlayerSettings(homeContext).homeSectionConfig)
     }
+    // 首页焦点联动背景（A4）：仅 TV，默认跟随动画增强（低性能默认关），
+    // 设置「外观与动画」可单独开关；手机不跟踪焦点、排版不变。
+    // 焦点在轮播区时背景跟随轮播条目（与轮播大图一致），移到下方行
+    // 时跟随行内条目，移到媒体库行/查看全部时保持上一背景不闪烁。
+    val animationEnhanced = LocalAnimationEnhanced.current
+    val backdropEnabled = HomeBackdropLogic.shouldTrack(isTv,
+        HomeBackdropLogic.resolveEnabled(
+            remember { PlayerSettings(homeContext).homeFocusBackdropChoice },
+            animationEnhanced))
+    var backdropCandidate by remember {
+        mutableStateOf<Pair<MediaItem, List<MediaItem>>?>(null) }
+    var backdropShown by remember { mutableStateOf<MediaItem?>(null) }
+    var backdropShownUrl by remember { mutableStateOf<String?>(null) }
+    val onBackdropFocus: ((MediaItem, List<MediaItem>) -> Unit)? =
+        if (backdropEnabled) {
+            { item, row -> backdropCandidate = item to row }
+        } else null
+    LaunchedEffect(backdropCandidate, backdropEnabled) {
+        if (!backdropEnabled) {
+            backdropShown = null
+            backdropShownUrl = null
+            return@LaunchedEffect
+        }
+        val (item, row) = backdropCandidate ?: return@LaunchedEffect
+        val candidateKey = item.serverKey + "|" + item.id
+        val shownKey = backdropShown?.let { it.serverKey + "|" + it.id }
+        // 防抖：焦点停留满 300ms 才切换，快速移动时本协程被新焦点
+        // 取消，背景保持不动、不频繁切换不闪烁
+        delay(HomeBackdropLogic.DWELL_MS)
+        if (!HomeBackdropLogic.shouldSwitch(shownKey, candidateKey,
+                HomeBackdropLogic.DWELL_MS)) return@LaunchedEffect
+        val url = hub.apiFor(item).wideImageUrl(item,
+            HomeBackdropLogic.BACKDROP_WIDTH) ?: return@LaunchedEffect
+        val loader = homeContext.imageLoader
+        // 预取同行相邻条目背景图进 Coil 缓存，焦点慢慢挪时直接命中
+        val center = row.indexOfFirst {
+            it.serverKey + "|" + it.id == candidateKey }
+        HomeBackdropLogic.preloadIndices(center, row.size).forEach { idx ->
+            hub.apiFor(row[idx]).wideImageUrl(row[idx],
+                HomeBackdropLogic.BACKDROP_WIDTH)?.let { neighborUrl ->
+                loader.enqueue(ImageRequest.Builder(homeContext)
+                    .data(neighborUrl).allowHardware(false)
+                    .size(HomeBackdropLogic.BACKDROP_WIDTH, 720).build())
+            }
+        }
+        // 当前图先载入缓存、成功才切换：慢网/加载失败时保持旧背景，
+        // 不闪占位色块；请求尺寸与背景层一致，切换时命中内存缓存
+        val result = runCatching {
+            loader.execute(ImageRequest.Builder(homeContext).data(url)
+                .allowHardware(false)
+                .size(HomeBackdropLogic.BACKDROP_WIDTH, 720).build())
+        }.getOrNull()
+        if (result is coil.request.SuccessResult) {
+            backdropShown = item
+            backdropShownUrl = url
+        }
+    }
     // hub 变化（切换服务器/聚合开关/增删账号）时整页按新范围重拉
     LaunchedEffect(reload, hub) {
         loading = true
@@ -509,6 +569,10 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             runCatching { initialFocus.requestFocus() }
         }
     }
+    Box(Modifier.fillMaxSize()) {
+        // 焦点联动背景垫在内容之下（不抢焦点、不挡遥控）；
+        // 关闭/手机时为空，现有排版完全不变
+        HomeFocusBackdrop(backdropShown, backdropShownUrl, animationEnhanced)
     when {
         error != null -> ErrorBox(error!!) { loading = true; reload++ }
         loading -> LoadingBox(SkeletonKind.Home)
@@ -539,6 +603,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                                 initialFocusRequester =
                                     if (firstFocusableBlock == "featured")
                                         initialFocus else null,
+                                onFocusedItem = onBackdropFocus,
                                 onLongItem = { menuTarget = "featured" to it },
                             ) { onItem("featured", it) }
                         }
@@ -583,6 +648,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                                         restoreItemId = restoreId,
                                         onFocusRestored = ::focusRestored,
                                         initialFocusRequester = rowInitialFocus,
+                                        onFocusedItem = onBackdropFocus,
                                         onLongItem = {
                                             menuTarget = section.key to it },
                                     ) { item ->
@@ -595,6 +661,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                                         restoreItemId = restoreId,
                                         onFocusRestored = ::focusRestored,
                                         initialFocusRequester = rowInitialFocus,
+                                        onFocusedItem = onBackdropFocus,
                                         onLongItem = {
                                             menuTarget = section.key to it },
                                     ) { onItem(section.key, it) }
@@ -606,6 +673,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             }
             item { Spacer(Modifier.height(16.dp)) }
         }
+    }
     }
     menuTarget?.let { (section, target) ->
         // 移除/标已看后首页立即去掉该条目，焦点落同行邻居（A1/A5）
@@ -638,6 +706,74 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             },
             onOpenDetail = { menuTarget = null
                 onItem(section, it) })
+    }
+}
+
+/**
+ * 首页焦点联动背景层（A4）：全页背景图 + 压暗渐变 + 右上角
+ * 标题/信息/简介，垫在首页内容之下。Crossfade 保留旧图交叉
+ * 淡入（动画增强关时直接切换）；图已由 HomeScreen 预载进缓存
+ * 才切换到这里，占位/失败透明，不闪色块。无条目时完全透明，
+ * 手机与关开关时排版与旧版一致。
+ */
+@Composable
+private fun HomeFocusBackdrop(item: MediaItem?, url: String?,
+                              animationEnhanced: Boolean) {
+    androidx.compose.animation.Crossfade(
+        targetState = if (item != null && url != null) item to url else null,
+        animationSpec = androidx.compose.animation.core.tween(
+            HomeBackdropLogic.fadeMs(animationEnhanced)),
+        label = "homeFocusBackdrop",
+    ) { state ->
+        if (state == null) {
+            Box(Modifier.fillMaxSize())
+            return@Crossfade
+        }
+        val (shown, shownUrl) = state
+        Box(Modifier.fillMaxSize()) {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val request = remember(shownUrl) {
+                ImageRequest.Builder(context).data(shownUrl)
+                    .allowHardware(false)
+                    .size(HomeBackdropLogic.BACKDROP_WIDTH, 720)
+                    .crossfade(0).build()
+            }
+            AsyncImage(request, shown.name, Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop)
+            // 压暗：下方行文字与海报在背景图上仍清晰可读
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                listOf(Bg.copy(alpha = 0.38f), Bg.copy(alpha = 0.74f),
+                    Bg.copy(alpha = 0.93f)))))
+            // 右上角信息区再压一层，保证标题简介可读
+            Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
+                0.45f to Color.Transparent,
+                1f to Color.Black.copy(alpha = 0.42f))))
+            Column(Modifier.align(Alignment.TopEnd)
+                .widthIn(max = 560.dp)
+                .padding(start = 24.dp, end = 28.dp, top = 14.dp),
+                horizontalAlignment = Alignment.End) {
+                Text(shown.displayTitle, color = Color.White,
+                    fontSize = 26.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                val meta = HomeBackdropLogic.metaLine(
+                    shown.productionYear, shown.communityRating, shown.genres)
+                if (meta.isNotBlank()) {
+                    Text(meta, color = Color.White.copy(alpha = 0.88f),
+                        fontSize = 13.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        modifier = Modifier.padding(top = 3.dp))
+                }
+                shown.overview?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 13.sp, lineHeight = 17.sp, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
     }
 }
 
@@ -719,6 +855,7 @@ private fun FeaturedCarousel(hub: ServerHub, items: List<MediaItem>, isTv: Boole
                              restoreItemId: String? = null,
                              onFocusRestored: () -> Unit = {},
                              initialFocusRequester: FocusRequester? = null,
+                             onFocusedItem: ((MediaItem, List<MediaItem>) -> Unit)? = null,
                              onLongItem: ((MediaItem) -> Unit)? = null,
                              onItem: (MediaItem) -> Unit) {
     // 恢复目标已不在轮播里时落第一张，焦点不丢（A1）
@@ -768,7 +905,10 @@ private fun FeaturedCarousel(hub: ServerHub, items: List<MediaItem>, isTv: Boole
                     else -> Modifier
                 })
                 .focusableClickableNoScale(
-                    onLongItem?.let { cb -> { cb(item) } }) { onItem(item) }) {
+                    onLongClick = onLongItem?.let { cb -> { cb(item) } },
+                    // 焦点在轮播区：背景跟随当前轮播条目，与大图一致
+                    onFocused = { onFocusedItem?.invoke(item, items) },
+                ) { onItem(item) }) {
                 hub.apiFor(item).wideImageUrl(item, maxWidth = 1280)?.let { url ->
                     SafeAsyncImage(url, item.name, Modifier.matchParentSize(),
                         crossfade = false)
@@ -822,6 +962,7 @@ private fun WidePosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                           restoreItemId: String? = null,
                           onFocusRestored: () -> Unit = {},
                           initialFocusRequester: FocusRequester? = null,
+                          onFocusedItem: ((MediaItem, List<MediaItem>) -> Unit)? = null,
                           onLongItem: ((MediaItem) -> Unit)? = null,
                           onItem: (MediaItem) -> Unit) {
     // 行滚动位置跨 LazyColumn 回收保留（saveable），上下进出行
@@ -869,7 +1010,10 @@ private fun WidePosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                 },
                 sourceLabel = hub.sourceLabel(item),
                 onLongClick = onLongItem?.let { cb -> { cb(item) } },
-                onFocused = { focusedKey = key },
+                onFocused = {
+                    focusedKey = key
+                    onFocusedItem?.invoke(item, items)
+                },
             ) { onItem(item) }
         }
     }
@@ -937,6 +1081,7 @@ private fun PosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                       onFocusRestored: () -> Unit = {},
                       initialFocusRequester: FocusRequester? = null,
                       contentPaddingDp: Int = 12,
+                      onFocusedItem: ((MediaItem, List<MediaItem>) -> Unit)? = null,
                       onLongItem: ((MediaItem) -> Unit)? = null,
                       onItem: (MediaItem) -> Unit) {
     // 从详情返回时焦点回到原海报：先滚到它（懒列表没滚到就不组合），
@@ -984,7 +1129,10 @@ private fun PosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                 },
                 sourceLabel = hub.sourceLabel(item),
                 onLongClick = onLongItem?.let { cb -> { cb(item) } },
-                onFocused = { focusedKey = key },
+                onFocused = {
+                    focusedKey = key
+                    onFocusedItem?.invoke(item, items)
+                },
             ) { onItem(item) }
         }
     }
@@ -3719,6 +3867,32 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     playerSettings.animationEnhancedChoice = it
                     onAnimationChange(it)
                 })
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        StaticCard {
+            // 首页焦点背景（A4）：默认跟随动画增强，手动拨过以手动为准
+            var backdropChoice by remember {
+                mutableStateOf(playerSettings.homeFocusBackdropChoice) }
+            Row(Modifier.fillMaxWidth().padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("首页焦点背景（电视）", color = TextMain,
+                        fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("电视首页焦点停留片刻后，全页背景淡入该片的" +
+                        "背景图并显示标题简介，快速移动不频繁切换。" +
+                        "默认跟随动画增强（低性能设备默认关），" +
+                        "关闭动画增强时直接切换不淡入；手机不生效。",
+                        color = TextDim, fontSize = 13.sp)
+                }
+                Spacer(Modifier.width(16.dp))
+                LumeSwitch(
+                    checked = HomeBackdropLogic.resolveEnabled(
+                        backdropChoice, animationEnhanced),
+                    onCheckedChange = {
+                        backdropChoice = it
+                        playerSettings.homeFocusBackdropChoice = it
+                    })
             }
         }
         Spacer(Modifier.height(14.dp))
