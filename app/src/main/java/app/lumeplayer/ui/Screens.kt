@@ -1500,7 +1500,10 @@ private fun DetailIconButton(icon: ImageVector, label: String,
                              onClick: () -> Unit) {
     Box(contentAlignment = Alignment.TopEnd) {
         Box(
-            Modifier.size(52.dp)
+            // 紧凑尺寸：图标行最多 6 个按钮（收藏/已看/从头/投屏/
+            // 下载/字幕），52dp+12dp 间距超出窄屏宽度，末尾按钮
+            // 被挤成一条线；44dp+8dp 间距整行约 304dp，完整可见。
+            Modifier.size(44.dp)
                 .clip(androidx.compose.foundation.shape.CircleShape)
                 .background(if (selected) Accent else Surface2)
                 .focusableClickable { if (enabled) onClick() },
@@ -1512,7 +1515,7 @@ private fun DetailIconButton(icon: ImageVector, label: String,
                     selected -> Color.White
                     else -> TextMain
                 },
-                modifier = Modifier.size(26.dp))
+                modifier = Modifier.size(22.dp))
         }
         if (badge != null) {
             Text(badge, color = Color.White, fontSize = 10.sp,
@@ -1583,7 +1586,7 @@ private fun DetailToggleRow(api: EmbyApi, item: MediaItem,
     }
 
     Column {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DetailIconButton(
                 if (item.isFavorite) Icons.Filled.Favorite
                 else Icons.Filled.FavoriteBorder,
