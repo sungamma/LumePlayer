@@ -55,6 +55,7 @@ import app.lumeplayer.data.Person
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.ResumeLogic
 import app.lumeplayer.data.DisplayLogic
+import app.lumeplayer.data.LibraryVisibilityLogic
 import app.lumeplayer.data.SavedServer
 import app.lumeplayer.data.DownloadManager
 import app.lumeplayer.data.SessionStore
@@ -131,7 +132,42 @@ fun LumePlayerApp() {
             currentKey = result.second
         }
         val isTv = rememberIsTv()
-        val backStack = remember { mutableStateListOf<Screen>(Screen.Home) }
+        // 启动恢复上次位置（B8）：上次媒体库直达（库还在且未隐藏），
+        // 否则回上次页签；关开关或无记录从首页开始
+        val backStack = remember {
+            val initial = mutableListOf<Screen>(Screen.Home)
+            if (accounts.isNotEmpty() &&
+                playerSettings.restoreLastPosition) {
+                val last = LibraryVisibilityLogic.decodeLastPosition(
+                    playerSettings.lastPosition)
+                val lib = last?.library
+                val account = lib?.let { l ->
+                    accounts.firstOrNull { it.key == l.serverKey } }
+                when {
+                    lib != null && account != null &&
+                        LibraryVisibilityLogic.keyFor(lib) !in
+                            playerSettings.hiddenLibraryKeys -> {
+                        initial.clear()
+                        initial.add(Screen.Libraries)
+                        initial.add(Screen.LibraryItems(
+                            lib.copy(serverLabel = account.title)))
+                    }
+                    last != null -> {
+                        initial.clear()
+                        initial.add(when (last.tab) {
+                            "Libraries" -> Screen.Libraries
+                            "Search" -> Screen.Search
+                            "History" -> Screen.History
+                            "Music" -> Screen.Music
+                            "Downloads" -> Screen.Downloads
+                            "Settings" -> Screen.Settings
+                            else -> Screen.Home
+                        })
+                    }
+                }
+            }
+            mutableStateListOf<Screen>().apply { addAll(initial) }
+        }
         val current = backStack.last()
         // 焦点恢复记忆（只记最近点过的海报，存在导航层才能跨页面保留）：
         // 首页记 "板块:条目id"，媒体库按库记条目id；恢复成功后清除，
@@ -143,10 +179,35 @@ fun LumePlayerApp() {
         // 从媒体库返回媒体库页时焦点回刚进的那个库（A1）
         var librariesRestoreKey by remember { mutableStateOf<String?>(null) }
 
-        fun navigate(screen: Screen) { backStack.add(screen) }
-        fun goBack() { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
+        fun tabName(screen: Screen): String = when (screen) {
+            Screen.Libraries -> "Libraries"
+            Screen.Search -> "Search"
+            Screen.History -> "History"
+            Screen.Music -> "Music"
+            Screen.Downloads -> "Downloads"
+            Screen.Settings -> "Settings"
+            else -> "Home"
+        }
+        fun navigate(screen: Screen) {
+            backStack.add(screen)
+            // 记住上次媒体库，启动直达（B8）
+            if (screen is Screen.LibraryItems) {
+                playerSettings.lastPosition = LibraryVisibilityLogic
+                    .encodeLastPosition("Libraries", screen.library)
+            }
+        }
+        fun goBack() {
+            if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+            // 从媒体库退回媒体库页后，上次位置更新为媒体库页
+            if (backStack.last() == Screen.Libraries) {
+                playerSettings.lastPosition = LibraryVisibilityLogic
+                    .encodeLastPosition("Libraries", null)
+            }
+        }
         fun switchTab(screen: Screen) {
             backStack.clear(); backStack.add(screen)
+            playerSettings.lastPosition = LibraryVisibilityLogic
+                .encodeLastPosition(tabName(screen), null)
         }
 
         BackHandler(enabled = backStack.size > 1) { goBack() }

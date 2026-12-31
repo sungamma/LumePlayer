@@ -106,6 +106,7 @@ import app.lumeplayer.data.Person
 import app.lumeplayer.data.QuickMenuLogic
 import app.lumeplayer.data.ResumeLogic
 import app.lumeplayer.data.DisplayLogic
+import app.lumeplayer.data.LibraryVisibilityLogic
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.SubtitleStyleLogic
@@ -425,7 +426,10 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                 }
             }.map { it.await() }
         }
-        libraries = perServer.flatMap { it.libraries }
+        // 隐藏的媒体库首页不出现（媒体库行/各库最新行/未看数，B8）
+        libraries = LibraryVisibilityLogic.visibleLibraries(
+            perServer.flatMap { it.libraries },
+            PlayerSettings(homeContext).hiddenLibraryKeys)
         // 按库最新（聚合时每库标题带服务器名）与各库未看数并行拉
         val rowLibraries = libraries.take(
             (HomeLogic.MAX_LIBRARY_ROWS + 2) *
@@ -1005,13 +1009,38 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
     val memoryLibFocus = remember { FocusRequester() }
     var focusedLibKey by remember { mutableStateOf<String?>(null) }
     var initialFocusDone by remember { mutableStateOf(false) }
-    val allLibKeys = groups?.flatMap { it.second }
+    // 隐藏媒体库（B8）：长按库卡隐藏，页底「已隐藏」区恢复
+    val librariesContext = androidx.compose.ui.platform.LocalContext.current
+    val librariesSettings = remember { PlayerSettings(librariesContext) }
+    var hiddenKeys by remember {
+        mutableStateOf(librariesSettings.hiddenLibraryKeys) }
+    var menuLibrary by remember { mutableStateOf<LibraryView?>(null) }
+    var internalRestoreKey by remember { mutableStateOf<String?>(null) }
+    val visibleGroups = groups?.map { (account, libs) ->
+        account to LibraryVisibilityLogic.visibleLibraries(libs, hiddenKeys)
+    }?.filter { it.second.isNotEmpty() }
+    val hiddenLibs = groups?.flatMap { it.second }?.let {
+        LibraryVisibilityLogic.hiddenLibraries(it, hiddenKeys)
+    } ?: emptyList()
+    val allLibKeys = visibleGroups?.flatMap { it.second }
         ?.map { it.serverKey + "|" + it.id } ?: emptyList()
     val restoreLibTarget = FocusMemoryLogic.fallbackKey(
-        restoreLibraryKey, allLibKeys)
+        internalRestoreKey ?: restoreLibraryKey, allLibKeys)
+    // 隐藏/恢复后焦点落邻居或恢复的库（A1）
+    var restoredForKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(internalRestoreKey, restoreLibTarget) {
+        if (internalRestoreKey != null && restoreLibTarget != null &&
+            restoredForKey != internalRestoreKey) {
+            restoredForKey = internalRestoreKey
+            delay(60)
+            if (runCatching { restoreLibFocus.requestFocus() }.isSuccess) {
+                internalRestoreKey = null
+            }
+        }
+    }
     LaunchedEffect(groups, isTv) {
         if (isTv && !initialFocusDone &&
-            groups?.any { it.second.isNotEmpty() } == true) {
+            visibleGroups?.any { it.second.isNotEmpty() } == true) {
             initialFocusDone = true
             delay(80)
             runCatching {
@@ -1062,10 +1091,12 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
         groups == null -> LoadingBox(SkeletonKind.Libraries)
         else -> Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text("媒体库", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            if (hub.isAggregating) {
-                Text("聚合 ${hub.visibleAccounts.size} 个服务器的媒体库",
-                    color = TextDim, fontSize = 13.sp)
-            }
+            Text(listOfNotNull(
+                if (hub.isAggregating)
+                    "聚合 ${hub.visibleAccounts.size} 个服务器的媒体库"
+                else null,
+                "长按媒体库可隐藏",
+            ).joinToString(" · "), color = TextDim, fontSize = 13.sp)
             Spacer(Modifier.height(16.dp))
             val gridState = rememberSaveable(
                 saver = androidx.compose.foundation.lazy.grid
@@ -1075,7 +1106,7 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.focusProperties {
+                modifier = Modifier.weight(1f).focusProperties {
                     enter = {
                         if (focusedLibKey != null &&
                             gridState.layoutInfo.visibleItemsInfo
@@ -1084,7 +1115,7 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
                         else FocusRequester.Default
                     }
                 }) {
-                groups!!.forEach { (account, libs) ->
+                visibleGroups!!.forEach { (account, libs) ->
                     if (hub.isAggregating) {
                         item(span = { GridItemSpan(maxLineSpan) },
                             key = "group-${account.key}") {
@@ -1110,11 +1141,12 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
                                     restoreLibTarget -> restoreLibFocus
                                 lib.serverKey + "|" + lib.id ==
                                     focusedLibKey -> memoryLibFocus
-                                lib == groups!!
+                                lib == visibleGroups!!
                                     .firstOrNull { it.second.isNotEmpty() }
                                     ?.second?.firstOrNull() -> firstLibFocus
                                 else -> null
                             },
+                            onLongClick = { menuLibrary = lib },
                             onFocused = {
                                 focusedLibKey = lib.serverKey + "|" + lib.id
                             },
@@ -1122,7 +1154,85 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
                     }
                 }
             }
+            if (hiddenLibs.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text("已隐藏的媒体库（${hiddenLibs.size}）",
+                    color = TextMain, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Text("隐藏的库不在首页和媒体库页出现，恢复后立即回来。",
+                    color = TextDim, fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+                hiddenLibs.forEach { lib ->
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(vertical = 4.dp)) {
+                        Text(listOfNotNull(lib.name,
+                                if (hub.isAggregating) lib.serverLabel
+                                else null,
+                                HomeLogic.libraryTypeLabel(
+                                    lib.collectionType))
+                            .joinToString(" · "),
+                            color = TextDim, fontSize = 15.sp,
+                            modifier = Modifier.weight(1f))
+                        Chip("恢复", selected = false) {
+                            hiddenKeys = LibraryVisibilityLogic.unhide(
+                                hiddenKeys,
+                                LibraryVisibilityLogic.keyFor(lib))
+                            librariesSettings.hiddenLibraryKeys = hiddenKeys
+                            internalRestoreKey =
+                                LibraryVisibilityLogic.keyFor(lib)
+                        }
+                    }
+                }
+            }
         }
+    }
+    menuLibrary?.let { lib ->
+        AlertDialog(
+            onDismissRequest = {
+                menuLibrary = null
+                internalRestoreKey = LibraryVisibilityLogic.keyFor(lib)
+            },
+            title = { Text(lib.name) },
+            text = {
+                Column {
+                    DialogChoiceRow("打开媒体库", selected = false) {
+                        menuLibrary = null
+                        onLibrary(lib)
+                    }
+                    DialogChoiceRow("隐藏此媒体库", selected = false) {
+                        val neighbor = FocusMemoryLogic
+                            .neighborAfterRemoval(allLibKeys,
+                                LibraryVisibilityLogic.keyFor(lib))
+                        hiddenKeys = LibraryVisibilityLogic.hide(
+                            hiddenKeys,
+                            LibraryVisibilityLogic.keyFor(lib))
+                        librariesSettings.hiddenLibraryKeys = hiddenKeys
+                        // 隐藏的正是上次位置的库：启动不再恢复到它
+                        val last = LibraryVisibilityLogic
+                            .decodeLastPosition(
+                                librariesSettings.lastPosition)
+                        if (last?.library?.let {
+                                LibraryVisibilityLogic.keyFor(it) } ==
+                            LibraryVisibilityLogic.keyFor(lib)) {
+                            librariesSettings.lastPosition =
+                                LibraryVisibilityLogic
+                                    .encodeLastPosition("Libraries", null)
+                        }
+                        menuLibrary = null
+                        internalRestoreKey = neighbor
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = {
+                    menuLibrary = null
+                    internalRestoreKey =
+                        LibraryVisibilityLogic.keyFor(lib)
+                }) { Text("取消") }
+            },
+        )
     }
 }
 
@@ -3686,6 +3796,23 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             onDisplayChange()
                         }
                     }
+                }
+                Spacer(Modifier.height(16.dp))
+                var restoreLast by remember {
+                    mutableStateOf(playerSettings.restoreLastPosition) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("启动恢复上次位置", color = TextMain,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("打开 App 直接回到上次的页签或媒体库；" +
+                            "关则每次从首页开始。隐藏媒体库在媒体库页长按库卡。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    LumeSwitch(checked = restoreLast, onCheckedChange = {
+                        restoreLast = it
+                        playerSettings.restoreLastPosition = it
+                    })
                 }
             }
         }

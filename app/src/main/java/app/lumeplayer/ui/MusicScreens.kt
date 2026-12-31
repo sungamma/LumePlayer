@@ -122,6 +122,12 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                             throw e
                         } catch (e: Exception) { emptyList() }
                         .filter { MusicLogic.isMusicLibrary(it.collectionType) }
+                        .filter {
+                            app.lumeplayer.data.LibraryVisibilityLogic
+                                .keyFor(it) !in
+                                app.lumeplayer.data.PlayerSettings(context)
+                                    .hiddenLibraryKeys
+                        }
                     account to libs
                 }
             }.map { it.await() }

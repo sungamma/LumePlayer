@@ -9,6 +9,7 @@ import app.lumeplayer.data.Person
 import app.lumeplayer.data.QuickMenuLogic
 import app.lumeplayer.data.ResumeLogic
 import app.lumeplayer.data.DisplayLogic
+import app.lumeplayer.data.LibraryVisibilityLogic
 import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.MediaItem
@@ -2181,5 +2182,49 @@ class NativeLogicTest {
         assertEquals(1.3f, DisplayLogic.fontScale(2), 0.001f)
         assertEquals(1.3f, DisplayLogic.fontScale(99), 0.001f)
         assertEquals(1f, DisplayLogic.fontScale(-1), 0.001f)
+    }
+
+    @Test fun libraryVisibilityAndLastPosition() {
+        val movieLib = LibraryView(id = "1", name = "电影",
+            collectionType = "movies", serverKey = "srv")
+        val showLib = LibraryView(id = "2", name = "剧集",
+            collectionType = "tvshows", serverKey = "srv")
+        val otherLib = LibraryView(id = "1", name = "电影",
+            collectionType = "movies", serverKey = "other")
+        // 隐藏键带服务器：同 id 不同服务器互不影响
+        var hidden = LibraryVisibilityLogic.hide(emptyList(),
+            LibraryVisibilityLogic.keyFor(movieLib))
+        assertEquals(listOf(showLib, otherLib),
+            LibraryVisibilityLogic.visibleLibraries(
+                listOf(movieLib, showLib, otherLib), hidden))
+        assertEquals(listOf(movieLib),
+            LibraryVisibilityLogic.hiddenLibraries(
+                listOf(movieLib, showLib, otherLib), hidden))
+        hidden = LibraryVisibilityLogic.unhide(hidden,
+            LibraryVisibilityLogic.keyFor(movieLib))
+        assertEquals(3, LibraryVisibilityLogic.visibleLibraries(
+            listOf(movieLib, showLib, otherLib), hidden).size)
+        // 编解码容错
+        assertEquals(listOf("a|1", "b|2"),
+            LibraryVisibilityLogic.decodeHidden("a|1\n b|2 \na|1"))
+        // 上次位置：页签与媒体库往返，名字带特殊字符不串
+        val tabOnly = LibraryVisibilityLogic.decodeLastPosition(
+            LibraryVisibilityLogic.encodeLastPosition("Music", null))
+        assertEquals("Music", tabOnly?.tab)
+        assertEquals(null, tabOnly?.library)
+        val weird = movieLib.copy(name = "电\t影\n库\\x")
+        val withLib = LibraryVisibilityLogic.decodeLastPosition(
+            LibraryVisibilityLogic.encodeLastPosition("Libraries", weird))
+        assertEquals("Libraries", withLib?.tab)
+        assertEquals(weird.name, withLib?.library?.name)
+        assertEquals("srv", withLib?.library?.serverKey)
+        assertEquals("movies", withLib?.library?.collectionType)
+        // 坏数据不崩：未知页签/空串返回 null
+        assertEquals(null,
+            LibraryVisibilityLogic.decodeLastPosition("Nope"))
+        assertEquals(null, LibraryVisibilityLogic.decodeLastPosition(""))
+        assertEquals(null, LibraryVisibilityLogic.decodeLastPosition(null))
+        assertEquals("Home", LibraryVisibilityLogic.decodeLastPosition(
+            LibraryVisibilityLogic.encodeLastPosition("Nope", null))?.tab)
     }
 }

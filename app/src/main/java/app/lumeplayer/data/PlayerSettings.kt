@@ -256,10 +256,35 @@ class PlayerSettings(context: Context) {
         }
     }
 
+    /** 隐藏媒体库键（LibraryVisibilityLogic 编码，随配置同步）。 */
+    var hiddenLibraryKeys: List<String>
+        get() = LibraryVisibilityLogic.decodeHidden(
+            prefs.getString(KEY_HIDDEN_LIBRARIES, ""))
+        set(value) {
+            prefs.edit().putString(KEY_HIDDEN_LIBRARIES,
+                LibraryVisibilityLogic.encodeHidden(value)).apply()
+        }
+
+    /** 启动恢复上次位置（默认开）：回上次页签/上次媒体库。 */
+    var restoreLastPosition: Boolean
+        get() = prefs.getBoolean(KEY_RESTORE_LAST, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_RESTORE_LAST, value).apply()
+        }
+
+    /** 上次位置（本机状态，不随配置同步到别的设备）。 */
+    var lastPosition: String
+        get() = prefs.getString(KEY_LAST_POSITION, "") ?: ""
+        set(value) {
+            prefs.edit().putString(KEY_LAST_POSITION, value).apply()
+        }
+
     /** 配置同步：导出全部设置为带类型 JSON（bool/int/long/float/string/set）。 */
     fun exportJson(): String {
         val obj = JSONObject()
         for ((key, value) in prefs.all) {
+            // 上次位置是本机状态，同步到别的设备会让它跳页，不导出
+            if (key == KEY_LAST_POSITION) continue
             val entry = JSONObject()
             when (value) {
                 is Boolean -> entry.put("t", "b").put("v", value)
@@ -279,8 +304,13 @@ class PlayerSettings(context: Context) {
     /** 配置同步下载：整体替换本机设置（坏条目跳过）。 */
     fun importJson(plain: String) {
         val obj = runCatching { JSONObject(plain) }.getOrNull() ?: return
+        val keepLastPosition = lastPosition
         val editor = prefs.edit().clear()
         applyEntries(editor, obj)
+        // 本机上次位置不被同步下载冲掉
+        if (keepLastPosition.isNotBlank()) {
+            editor.putString(KEY_LAST_POSITION, keepLastPosition)
+        }
         editor.apply()
     }
 
@@ -342,5 +372,8 @@ class PlayerSettings(context: Context) {
         private const val KEY_HIDDEN_RESUME = "hidden_resume_keys"
         private const val KEY_OVERSCAN = "overscan_percent"
         private const val KEY_TV_FONT_TIER = "tv_font_tier"
+        private const val KEY_HIDDEN_LIBRARIES = "hidden_library_keys"
+        private const val KEY_RESTORE_LAST = "restore_last_position"
+        private const val KEY_LAST_POSITION = "last_position"
     }
 }
