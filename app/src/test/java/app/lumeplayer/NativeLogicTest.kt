@@ -8,6 +8,8 @@ import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.QuickMenuLogic
 import app.lumeplayer.data.ResumeLogic
+import app.lumeplayer.data.WatchlistEntry
+import app.lumeplayer.data.WatchlistLogic
 import app.lumeplayer.data.DisplayLogic
 import app.lumeplayer.data.LibraryVisibilityLogic
 import app.lumeplayer.data.EmbyApi
@@ -1938,6 +1940,199 @@ class NativeLogicTest {
         assertEquals("取消收藏", QuickMenuLogic.favoriteActionLabel(true))
         assertEquals("标记已看", QuickMenuLogic.playedActionLabel(false))
         assertEquals("取消已看", QuickMenuLogic.playedActionLabel(true))
+    }
+
+    @Test fun watchlistLogic() {
+        val movie = MediaItem(id = "m1", name = "电影\"甲\"\n乙|丙",
+            type = "Movie", productionYear = 2024,
+            primaryImageTag = "tag-m1", backdropImageTag = "bg-m1",
+            primaryBlurHash = "blur", serverKey = "srvA")
+        val series = MediaItem(id = "s1", name = "剧", type = "Series",
+            serverKey = "srvB")
+        val episode = MediaItem(id = "e1", name = "第1集",
+            type = "Episode", seriesId = "s1", seriesName = "剧",
+            parentIndexNumber = 1, indexNumber = 1, serverKey = "srvB")
+        // 可加范围：影视给，音乐/人物不给；长按菜单文案与收藏区分
+        assertTrue(WatchlistLogic.canAdd(movie))
+        assertTrue(WatchlistLogic.canAdd(series))
+        assertTrue(WatchlistLogic.canAdd(episode))
+        assertFalse(WatchlistLogic.canAdd(
+            movie.copy(type = "Audio")))
+        assertFalse(WatchlistLogic.canAdd(movie.copy(id = "")))
+        assertTrue(QuickMenuLogic.canToggleWatchlist(movie))
+        assertEquals("加入想看", QuickMenuLogic.watchlistActionLabel(false))
+        assertEquals("移出想看", QuickMenuLogic.watchlistActionLabel(true))
+        // 条目没带 serverKey 时用连接账号键兜底（详情/长按菜单）
+        val fallback = WatchlistLogic.entryFor(
+            movie.copy(serverKey = ""), "srvA", addedAt = 10)!!
+        assertEquals("srvA", fallback.serverKey)
+        assertEquals(null, WatchlistLogic.entryFor(
+            movie.copy(type = "MusicAlbum"), "srvA"))
+        // 切换：加入→在清单，重复加入刷新快照移到最前，再切换移出
+        var entries = emptyList<WatchlistEntry>()
+        val (afterAdd, inAfterAdd) =
+            WatchlistLogic.toggle(entries, movie, addedAt = 100)
+        entries = afterAdd
+        assertTrue(inAfterAdd)
+        assertTrue(WatchlistLogic.contains(entries, movie))
+        entries = WatchlistLogic.add(entries,
+            WatchlistLogic.entryFor(series, addedAt = 200)!!)
+        assertEquals(listOf("s1", "m1"), entries.map { it.itemId })
+        entries = WatchlistLogic.add(entries,
+            WatchlistLogic.entryFor(movie.copy(name = "新片名"),
+                addedAt = 300)!!)
+        assertEquals(listOf("m1", "s1"), entries.map { it.itemId })
+        assertEquals("新片名", entries[0].name)
+        val (afterRemove, inAfterRemove) =
+            WatchlistLogic.toggle(entries, movie, addedAt = 400)
+        assertFalse(inAfterRemove)
+        assertEquals(listOf("s1"), afterRemove.map { it.itemId })
+        // 同 id 不同服务器互不影响（聚合多服务器）
+        val sameIdOther = movie.copy(serverKey = "srvB")
+        val both = WatchlistLogic.add(afterAdd,
+            WatchlistLogic.entryFor(sameIdOther, addedAt = 500)!!)
+        assertEquals(2, both.size)
+        assertEquals(listOf("srvB"),
+            WatchlistLogic.remove(both, "srvA", "m1")
+                .map { it.serverKey })
+        // 编解码往返：特殊字符片名、海报 tag、单集季集信息不丢
+        val decoded = WatchlistLogic.decode(WatchlistLogic.encode(
+            listOf(WatchlistLogic.entryFor(movie, addedAt = 100)!!,
+                WatchlistLogic.entryFor(episode, addedAt = 200)!!)))
+        assertEquals(listOf("e1", "m1"), decoded.map { it.itemId })
+        assertEquals(movie.name, decoded[1].name)
+        assertEquals("tag-m1", decoded[1].primaryImageTag)
+        assertEquals(2024, decoded[1].productionYear)
+        assertEquals("剧", decoded[0].seriesName)
+        assertEquals(1, decoded[0].indexNumber)
+        // 解码容错：空/坏 JSON/坏条目/未知类型跳过，同条取新
+        assertTrue(WatchlistLogic.decode(null).isEmpty())
+        assertTrue(WatchlistLogic.decode("").isEmpty())
+        assertTrue(WatchlistLogic.decode("不是JSON").isEmpty())
+        assertTrue(WatchlistLogic.decode("{}").isEmpty())
+        val tolerant = WatchlistLogic.decode(
+            """[{"itemId":"x","type":"Audio","addedAt":1},""" +
+            """{"type":"Movie","addedAt":2},""" +
+            """{"serverKey":"srvA","itemId":"m1","name":"旧",""" +
+            """"type":"Movie","addedAt":3},""" +
+            """{"serverKey":"srvA","itemId":"m1","name":"新",""" +
+            """"type":"Movie","addedAt":9}]""")
+        assertEquals(listOf("新"), tolerant.map { it.name })
+        // 同步合并：并集、同条取新快照、按最近加入倒序
+        val merged = WatchlistLogic.merge(
+            listOf(WatchlistLogic.entryFor(movie, addedAt = 100)!!),
+            listOf(WatchlistLogic.entryFor(
+                    movie.copy(name = "云端新名"), addedAt = 300)!!,
+                WatchlistLogic.entryFor(series, addedAt = 200)!!))
+        assertEquals(listOf("m1", "s1"), merged.map { it.itemId })
+        assertEquals("云端新名", merged[0].name)
+        // 上限：超了丢最旧
+        val many = (1..WatchlistLogic.MAX_ENTRIES + 5).map {
+            WatchlistEntry(serverKey = "srvA", itemId = "m$it",
+                name = "片$it", type = "Movie", addedAt = it.toLong())
+        }
+        val capped = WatchlistLogic.sorted(many)
+        assertEquals(WatchlistLogic.MAX_ENTRIES, capped.size)
+        assertEquals("m${WatchlistLogic.MAX_ENTRIES + 5}",
+            capped.first().itemId)
+    }
+
+    @Test fun watchlistHomeAndSyncCompat() {
+        fun item(id: String, serverKey: String) =
+            MediaItem(id = id, name = id, type = "Movie",
+                serverKey = serverKey)
+        val entries = listOf(
+            WatchlistEntry("srvA", "a1", "甲", "Movie", addedAt = 300),
+            WatchlistEntry("srvB", "b1", "乙", "Movie", addedAt = 200),
+            WatchlistEntry("", "old1", "旧条目", "Movie", addedAt = 100),
+        )
+        // 聚合：可见服务器混排、最近加入在前，空 serverKey 归当前
+        val aggregated = WatchlistLogic.visibleItems(
+            entries, setOf("srvA", "srvB"), "srvA")
+        assertEquals(listOf("a1", "b1", "old1"),
+            aggregated.map { it.id })
+        assertEquals("srvA", aggregated[2].serverKey)
+        // 单服务器：只看当前一台（空 serverKey 旧条目归当前），
+        // 其它服务器条目保留不删、切回去还在
+        assertEquals(listOf("b1", "old1"), WatchlistLogic.visibleItems(
+            entries, setOf("srvB"), "srvB").map { it.id })
+        assertTrue(WatchlistLogic.visibleItems(
+            entries, emptySet(), null).isEmpty())
+        // 首页组装：想看行在收藏后、随机行排除已想看、空清单不显示
+        val sections = HomeLogic.assemble(
+            resume = emptyList(), nextUp = emptyList(),
+            favorites = listOf(item("fav1", "srvA")),
+            random = listOf(item("a1", "srvA"), item("x1", "srvA")),
+            featured = emptyList(), libraryRows = emptyList(),
+            globalLatest = listOf(item("g1", "srvA")),
+            watchlist = listOf(item("a1", "srvA")))
+        assertEquals(listOf("favorites", "watchlist", "random", "latest"),
+            sections.map { it.key })
+        assertEquals("想看清单", sections[1].title)
+        assertEquals(listOf("x1"), sections[2].items.map { it.id })
+        assertTrue(HomeLogic.assemble(
+            emptyList(), emptyList(), emptyList(), emptyList(),
+            emptyList(), emptyList(), emptyList()).isEmpty())
+        // 首页移出想看：只动想看行，空行消失，其它行不动
+        val afterRemove = WatchlistLogic.removeFromSection(
+            sections, item("a1", "srvA"))
+        assertEquals(listOf("favorites", "random", "latest"),
+            afterRemove.map { it.key })
+        // 旧版板块配置没有 watchlist 键：插到收藏后并显示，可隐藏
+        val oldConfig = HomeSectionConfigLogic.parse(
+            "featured:1,libraries:1,resume:1,nextup:1," +
+                "favorites:1,random:1,library:1")
+        assertEquals(
+            listOf("featured", "libraries", "resume", "nextup",
+                "favorites", "watchlist", "random", "library"),
+            oldConfig.map { it.first })
+        assertTrue(HomeSectionConfigLogic.isVisible(
+            oldConfig, "watchlist"))
+        assertEquals("想看清单",
+            HomeSectionConfigLogic.LABELS["watchlist"])
+        val hidden = HomeSectionConfigLogic.toggle(oldConfig, "watchlist")
+        assertEquals(listOf("favorites"),
+            HomeSectionConfigLogic.orderSections(
+                listOf(HomeSection("favorites", "收藏", emptyList()),
+                    HomeSection("watchlist", "想看清单", emptyList())),
+                hidden).map { it.key })
+        // settings 合并：想看走条目并集，其它键仍本机优先；
+        // 旧版 settings（无清单键）合并后保留本机清单
+        fun settingsJson(watchlist: List<WatchlistEntry>?,
+                         theme: String): String {
+            val obj = org.json.JSONObject()
+            obj.put("theme_mode", org.json.JSONObject()
+                .put("t", "s").put("v", theme))
+            if (watchlist != null) {
+                obj.put("watchlist_entries", org.json.JSONObject()
+                    .put("t", "s")
+                    .put("v", WatchlistLogic.encode(watchlist)))
+            }
+            return obj.toString()
+        }
+        val local = settingsJson(listOf(
+            WatchlistEntry("srvA", "a1", "甲", "Movie", addedAt = 100)),
+            "Dark")
+        val remote = settingsJson(listOf(
+            WatchlistEntry("srvB", "b1", "乙", "Movie", addedAt = 200)),
+            "Light")
+        val mergedJson = org.json.JSONObject(
+            PlayerSettings.mergeJson(local, remote))
+        assertEquals("Dark", mergedJson.getJSONObject("theme_mode")
+            .getString("v"))
+        assertEquals(listOf("b1", "a1"), WatchlistLogic.decode(
+            mergedJson.getJSONObject("watchlist_entries")
+                .getString("v")).map { it.itemId })
+        val mergedOld = org.json.JSONObject(PlayerSettings.mergeJson(
+            local, settingsJson(null, "Light")))
+        assertEquals(listOf("a1"), WatchlistLogic.decode(
+            mergedOld.getJSONObject("watchlist_entries")
+                .getString("v")).map { it.itemId })
+        val mergedFromOldLocal = org.json.JSONObject(
+            PlayerSettings.mergeJson(settingsJson(null, "Dark"), remote))
+        assertEquals(listOf("b1"), WatchlistLogic.decode(
+            mergedFromOldLocal.getJSONObject("watchlist_entries")
+                .getString("v")).map { it.itemId })
     }
 
     @Test fun homeSectionConfigLogic() {

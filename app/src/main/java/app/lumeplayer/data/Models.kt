@@ -573,6 +573,13 @@ object QuickMenuLogic {
     fun playedActionLabel(played: Boolean): String =
         if (played) "取消已看" else "标记已看"
 
+    /** 想看（本地清单，与服务器收藏区分）：影视条目都给。 */
+    fun canToggleWatchlist(item: MediaItem): Boolean =
+        WatchlistLogic.canAdd(item)
+
+    fun watchlistActionLabel(inWatchlist: Boolean): String =
+        WatchlistLogic.actionLabel(inWatchlist)
+
     /** 继续观看/接下来长按才给「移除」（清进度/隐藏）。 */
     fun canRemoveFromResume(item: MediaItem, fromResume: Boolean): Boolean =
         fromResume && item.type in setOf("Movie", "Episode", "Video")
@@ -589,13 +596,14 @@ object QuickMenuLogic {
 object HomeSectionConfigLogic {
     val DEFAULT_KEYS = listOf(
         "featured", "libraries", "resume", "nextup",
-        "favorites", "random", "library")
+        "favorites", "watchlist", "random", "library")
     val LABELS = mapOf(
         "featured" to "精选推荐",
         "libraries" to "媒体库",
         "resume" to "继续观看",
         "nextup" to "接下来",
         "favorites" to "我的收藏",
+        "watchlist" to "想看清单",
         "random" to "随机推荐",
         "library" to "各库最新添加",
     )
@@ -612,7 +620,21 @@ object HomeSectionConfigLogic {
             }
         }
         DEFAULT_KEYS.forEach { key ->
-            if (seen.add(key)) result += key to true
+            if (key != WatchlistLogic.SECTION_KEY && seen.add(key)) {
+                result += key to true
+            }
+        }
+        // 旧版配置没有想看清单键：插到「我的收藏」后面并显示，
+        // 不沉到各库最新之后让用户找不到；用户排过序的以其为准
+        if (seen.add(WatchlistLogic.SECTION_KEY)) {
+            val favoritesIndex = result.indexOfFirst {
+                it.first == "favorites" }
+            if (favoritesIndex >= 0) {
+                result.add(favoritesIndex + 1,
+                    WatchlistLogic.SECTION_KEY to true)
+            } else {
+                result += WatchlistLogic.SECTION_KEY to true
+            }
         }
         return result
     }
@@ -923,15 +945,18 @@ object HomeLogic {
         unplayedLabel(unplayedCount)?.let { "$title · $it" } ?: title
 
     /**
-     * 组装首页板块，顺序：继续观看、接下来、收藏、随机推荐、各库最新添加。
-     * 空板块不显示；随机行去掉已进轮播/收藏的条目，避免同一部片连着出现三次；
-     * 按库最新为空（无库或接口全失败）时回退到全局最新一行，不让首页没新片行。
+     * 组装首页板块，顺序：继续观看、接下来、收藏、想看清单、
+     * 随机推荐、各库最新添加（实际展示顺序/显隐再按用户板块
+     * 配置排）。空板块不显示；随机行去掉已进轮播/收藏/想看的
+     * 条目，避免同一部片连着出现三次；按库最新为空（无库或
+     * 接口全失败）时回退到全局最新一行，不让首页没新片行。
      */
     fun assemble(resume: List<MediaItem>, nextUp: List<MediaItem>,
                  favorites: List<MediaItem>, random: List<MediaItem>,
                  featured: List<MediaItem>,
                  libraryRows: List<HomeSection>,
-                 globalLatest: List<MediaItem>): List<HomeSection> {
+                 globalLatest: List<MediaItem>,
+                 watchlist: List<MediaItem> = emptyList()): List<HomeSection> {
         val sections = mutableListOf<HomeSection>()
         fun add(key: String, title: String, items: List<MediaItem>,
                 unplayedCount: Int? = null) {
@@ -943,8 +968,11 @@ object HomeLogic {
         add("resume", "继续观看", resume)
         add("nextup", "接下来", nextUp)
         add("favorites", "我的收藏", favorites)
+        add(WatchlistLogic.SECTION_KEY, WatchlistLogic.SECTION_TITLE,
+            watchlist)
         val randomCleaned = dedupe(random,
-            excludeIds = (featured + favorites).mapTo(mutableSetOf()) { it.serverKey + "|" + it.id })
+            excludeIds = (featured + favorites + watchlist)
+                .mapTo(mutableSetOf()) { it.serverKey + "|" + it.id })
         if (randomCleaned.isNotEmpty()) {
             sections += HomeSection("random", "随机推荐", randomCleaned)
         }

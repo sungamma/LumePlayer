@@ -51,6 +51,8 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayCircle
@@ -114,6 +116,7 @@ import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.QuickMenuLogic
 import app.lumeplayer.data.ResumeLogic
+import app.lumeplayer.data.WatchlistLogic
 import app.lumeplayer.data.DisplayLogic
 import app.lumeplayer.data.LibraryVisibilityLogic
 import app.lumeplayer.data.PlayerSettings
@@ -363,7 +366,8 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                onFocusRestored: () -> Unit = {},
                onItem: (section: String, item: MediaItem) -> Unit,
                onPlayNextUp: (MediaItem) -> Unit = { onItem("nextup", it) },
-               onSectionAll: (String, List<MediaItem>) -> Unit = { _, _ -> },
+               onSectionAll: (String, String, List<MediaItem>) -> Unit =
+                   { _, _, _ -> },
                onLibrary: (LibraryView) -> Unit) {
     var featured by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var sections by remember { mutableStateOf<List<HomeSection>>(emptyList()) }
@@ -628,6 +632,12 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             favorites = favorites,
             random = random,
             featured = featured,
+            // 想看清单本地快照：只展示当前可见服务器的条目，
+            // 聚合时多服务器混排（带来源角标），不额外拉接口
+            watchlist = WatchlistLogic.visibleItems(
+                PlayerSettings(homeContext).watchlistEntries,
+                hub.visibleAccounts.map { it.key }.toSet(),
+                hub.current?.key),
             libraryRows = libraryRows.map { row ->
                 val libKey = row.key.removePrefix("library:")
                 row.copy(unplayedCount = unplayedCounts[libKey])
@@ -727,7 +737,8 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                                 SectionTitle(HomeLogic.sectionTitle(section.title,
                                     section.unplayedCount),
                                     onViewAll = if (section.items.size > 4) {
-                                        { onSectionAll(section.title, section.items) }
+                                        { onSectionAll(section.key,
+                                            section.title, section.items) }
                                     } else null)
                             }
                             item(key = "row-${section.key}") {
@@ -782,21 +793,56 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             val neighbor = FocusMemoryLogic.neighborAfterRemoval(
                 sectionItems.map { it.serverKey + "|" + it.id },
                 item.serverKey + "|" + item.id)
-            sections = ResumeLogic.removeFromSections(sections, item)
+            sections = if (section == WatchlistLogic.SECTION_KEY) {
+                WatchlistLogic.removeFromSection(sections, item)
+            } else {
+                ResumeLogic.removeFromSections(sections, item)
+            }
             menuTarget = null
             internalRestoreKey = when {
                 neighbor != null -> "$section:$neighbor"
-                else -> sections.firstOrNull { it.items.isNotEmpty() }
+                else -> sections.firstOrNull {
+                    it.items.isNotEmpty() &&
+                        HomeSectionConfigLogic.isVisible(sectionConfig,
+                            HomeSectionConfigLogic.groupKey(it.key)) }
                     ?.let { next ->
                         val first = next.items.first()
                         "${next.key}:${first.serverKey}|${first.id}"
                     }
             }
         }
+        // 想看切换后首页「想看清单」行立即增删，不用重进首页；
+        // 在想看行里移出则关菜单、焦点落邻居（与继续观看移除一致）
+        fun onWatchlistChanged(item: MediaItem, inWatchlist: Boolean) {
+            if (!inWatchlist && section == WatchlistLogic.SECTION_KEY) {
+                removeFromHome(item)
+                return
+            }
+            val key = item.serverKey + "|" + item.id
+            sections = if (inWatchlist) {
+                val existing = sections.firstOrNull {
+                    it.key == WatchlistLogic.SECTION_KEY }
+                if (existing == null) {
+                    sections + HomeSection(WatchlistLogic.SECTION_KEY,
+                        WatchlistLogic.SECTION_TITLE, listOf(item))
+                } else {
+                    sections.map { sec ->
+                        if (sec.key == WatchlistLogic.SECTION_KEY) {
+                            sec.copy(items = listOf(item) +
+                                sec.items.filterNot {
+                                    it.serverKey + "|" + it.id == key })
+                        } else sec
+                    }
+                }
+            } else {
+                WatchlistLogic.removeFromSection(sections, item)
+            }
+        }
         ItemQuickMenu(hub.apiFor(target), target,
             fromResume = section == "resume" || section == "nextup",
             onResumeRemoved = { removeFromHome(it) },
             onMarkedPlayed = { removeFromHome(it) },
+            onWatchlistChanged = ::onWatchlistChanged,
             onDismiss = {
                 menuTarget = null
                 // 弹窗关闭焦点回原海报（A1），不丢到导航
@@ -1762,21 +1808,25 @@ private fun posterCellDp(isTv: Boolean): androidx.compose.ui.unit.Dp {
 @Composable
 fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
                    isTv: Boolean, onItem: (MediaItem) -> Unit,
-                   onBack: () -> Unit) {
+                   onBack: () -> Unit, sectionKey: String = "") {
     val firstFocus = remember { FocusRequester() }
     val restoreFocus = remember { FocusRequester() }
     val memoryFocus = remember { FocusRequester() }
+    val backFocus = remember { FocusRequester() }
+    val gridScope = rememberCoroutineScope()
     var focusedKey by remember { mutableStateOf<String?>(null) }
     var restoreId by remember { mutableStateOf<String?>(null) }
     var restoredFor by remember { mutableStateOf<String?>(null) }
     var menuItem by remember { mutableStateOf<MediaItem?>(null) }
-    val keys = items.map { it.serverKey + "|" + it.id }
+    // 本地副本：想看清单网格里移出条目后立即消失，不用返回重进
+    var gridItems by remember(items) { mutableStateOf(items) }
+    val keys = gridItems.map { it.serverKey + "|" + it.id }
     val targetId = if (restoredFor == restoreId) null
         else FocusMemoryLogic.fallbackKey(restoreId, keys)
     // TV 初始焦点只落一次第一张；列表刷新/弹窗关闭不抢回第一张（A1）
     var initialFocusDone by remember { mutableStateOf(false) }
-    LaunchedEffect(isTv, items) {
-        if (isTv && !initialFocusDone && items.isNotEmpty()) {
+    LaunchedEffect(isTv, gridItems) {
+        if (isTv && !initialFocusDone && gridItems.isNotEmpty()) {
             initialFocusDone = true
             delay(80)
             runCatching { firstFocus.requestFocus() }
@@ -1785,7 +1835,7 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
     val gridState = rememberSaveable(title,
         saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver) {
         androidx.compose.foundation.lazy.grid.LazyGridState() }
-    LaunchedEffect(items, targetId) {
+    LaunchedEffect(gridItems, targetId) {
         if (targetId != null && restoreId != null) {
             restoredFor = restoreId
             gridState.scrollToItem(keys.indexOf(targetId))
@@ -1797,15 +1847,16 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) {
+            TextButton(onClick = onBack,
+                modifier = Modifier.focusRequester(backFocus)) {
                 Text("‹ 返回", color = Accent, fontSize = 16.sp) }
             Text(title, color = TextMain, fontSize = 24.sp,
                 fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(12.dp))
-            Text("共 ${items.size} 部", color = TextDim, fontSize = 13.sp)
+            Text("共 ${gridItems.size} 部", color = TextDim, fontSize = 13.sp)
         }
         Spacer(Modifier.height(12.dp))
-        if (items.isEmpty()) {
+        if (gridItems.isEmpty()) {
             Text("这里暂时没有内容", color = TextDim)
         } else {
             LazyVerticalGrid(
@@ -1822,7 +1873,7 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
                         else FocusRequester.Default
                     }
                 }) {
-                items(items, key = { it.serverKey + "|" + it.id }) { item ->
+                items(gridItems, key = { it.serverKey + "|" + it.id }) { item ->
                     val key = item.serverKey + "|" + item.id
                     PosterCard(item, hub.apiFor(item).imageUrl(item), isTv,
                         fillWidth = true,
@@ -1830,7 +1881,7 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
                         requester = when {
                             key == targetId -> restoreFocus
                             key == focusedKey -> memoryFocus
-                            item == items.firstOrNull() -> firstFocus
+                            item == gridItems.firstOrNull() -> firstFocus
                             else -> null
                         },
                         onLongClick = { menuItem = item },
@@ -1842,6 +1893,27 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
     }
     menuItem?.let { target ->
         ItemQuickMenu(hub.apiFor(target), target,
+            onWatchlistChanged = { item, inWatchlist ->
+                // 想看清单网格里移出：立即消失，焦点落邻居；
+                // 移空了焦点回返回键，TV 不丢焦点
+                if (!inWatchlist &&
+                    sectionKey == WatchlistLogic.SECTION_KEY) {
+                    val neighbor = FocusMemoryLogic.neighborAfterRemoval(
+                        keys, item.serverKey + "|" + item.id)
+                    gridItems = gridItems.filterNot {
+                        it.serverKey == item.serverKey && it.id == item.id
+                    }
+                    menuItem = null
+                    restoredFor = null
+                    restoreId = neighbor
+                    if (neighbor == null) {
+                        gridScope.launch {
+                            delay(60)
+                            runCatching { backFocus.requestFocus() }
+                        }
+                    }
+                }
+            },
             onDismiss = {
                 menuItem = null
                 restoreId = target.serverKey + "|" + target.id
@@ -1883,7 +1955,7 @@ fun GenreItemsScreen(hub: ServerHub, genre: String, serverKey: String,
 
 /**
  * 长按海报快捷菜单（参照 Infuse/Plex 长按菜单思路，自行实现）：
- * 手机长按海报、TV 长按确认键/菜单键打开；收藏/已看就地切换
+ * 手机长按海报、TV 长按确认键/菜单键打开；收藏/想看/已看就地切换
  * 并即时反馈（乐观更新，失败回滚并提示），下载先拉详情取版本
  * 再入队（与详情页下载同一条记录，不重复下），也可进详情。
  * TV 打开时焦点落第一项，返回/取消关闭后焦点回原海报。
@@ -1893,9 +1965,16 @@ fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
                   fromResume: Boolean = false,
                   onResumeRemoved: (MediaItem) -> Unit = {},
                   onMarkedPlayed: (MediaItem) -> Unit = {},
+                  onWatchlistChanged: (MediaItem, Boolean) -> Unit =
+                      { _, _ -> },
                   onDismiss: () -> Unit,
                   onOpenDetail: (MediaItem) -> Unit) {
     var current by remember(item.id, item.serverKey) { mutableStateOf(item) }
+    val menuContext = androidx.compose.ui.platform.LocalContext.current
+    var inWatchlist by remember(item.id, item.serverKey) {
+        mutableStateOf(PlayerSettings(menuContext)
+            .isInWatchlist(item, api.accountKey))
+    }
     var busy by remember(item.id) { mutableStateOf(false) }
     var feedback by remember(item.id) { mutableStateOf<String?>(null) }
     var error by remember(item.id) { mutableStateOf<String?>(null) }
@@ -1922,6 +2001,17 @@ fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
                 }
             busy = false
         }
+    }
+
+    /** 想看切换：本地清单即时生效，不走服务器（与收藏区分）。 */
+    fun toggleWatchlist() {
+        error = null
+        val target = PlayerSettings(context)
+            .toggleWatchlist(current, api.accountKey)
+        inWatchlist = target
+        feedback = if (target) "已加入想看，可在首页「想看清单」找到"
+            else "已移出想看"
+        onWatchlistChanged(current, target)
     }
 
     fun togglePlayed() {
@@ -2005,6 +2095,12 @@ fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
                     (if (current.isFavorite) "♥ " else "♡ ") +
                         QuickMenuLogic.favoriteActionLabel(current.isFavorite),
                     selected = current.isFavorite) { toggleFavorite() }
+                if (QuickMenuLogic.canToggleWatchlist(current)) {
+                    DialogChoiceRow(
+                        "🔖 " + QuickMenuLogic
+                            .watchlistActionLabel(inWatchlist),
+                        selected = inWatchlist) { toggleWatchlist() }
+                }
                 if (QuickMenuLogic.canTogglePlayed(current)) {
                     DialogChoiceRow(
                         (if (current.played) "✓ " else "○ ") +
@@ -2240,7 +2336,7 @@ DetailIconButton(Icons.Filled.Subtitles, "在线字幕", selected = false,
 }
 
 /**
- * 详情页图标操作按钮：纯图标圆形按钮（收藏/已看/投屏/下载/字幕），
+ * 详情页图标操作按钮：纯图标圆形按钮（收藏/想看/已看/投屏/下载/字幕），
  * 选中态高亮，label 只作无障碍说明不显示文字；下载进度用小徽标。
  * TV 可聚焦。
  */
@@ -2252,9 +2348,9 @@ private fun DetailIconButton(icon: ImageVector, label: String,
                              onClick: () -> Unit) {
     Box(contentAlignment = Alignment.TopEnd) {
         Box(
-            // 紧凑尺寸：图标行最多 6 个按钮（收藏/已看/从头/投屏/
-            // 下载/字幕），52dp+12dp 间距超出窄屏宽度，末尾按钮
-            // 被挤成一条线；44dp+8dp 间距整行约 304dp，完整可见。
+            // 紧凑尺寸：图标行最多 7 个按钮（收藏/想看/已看/从头/
+            // 投屏/下载/字幕），44dp+8dp 间距窄屏靠 FlowRow 换行，
+            // 不把末尾按钮挤成一条线。
             Modifier.size(44.dp)
                 .clip(androidx.compose.foundation.shape.CircleShape)
                 .background(if (selected) Accent else Surface2)
@@ -2281,8 +2377,11 @@ private fun DetailIconButton(icon: ImageVector, label: String,
 }
 
 /**
- * 收藏/已看切换行：点击立即乐观更新界面，服务器确认后以服务器状态为准，
- * 失败回滚到点击前状态并给出中文提示。trailing 放投屏等附加按钮。
+ * 收藏/想看/已看切换行：收藏/已看点击立即乐观更新界面，服务器
+ * 确认后以服务器状态为准，失败回滚并给出中文提示；想看是本地
+ * 清单（书签图标，与收藏爱心区分）即时生效。trailing 放投屏等
+ * 附加按钮。图标行用 FlowRow：窄屏按钮多了自动换行不挤压，
+ * TV 宽屏仍一行、遥控左右/上下都能到达。
  */
 @Composable
 private fun DetailToggleRow(api: EmbyApi, item: MediaItem,
@@ -2292,7 +2391,21 @@ private fun DetailToggleRow(api: EmbyApi, item: MediaItem,
     var busy by remember(item.id) { mutableStateOf(false) }
     var actionError by remember(item.id) { mutableStateOf<String?>(null) }
     var feedback by remember(item.id) { mutableStateOf<String?>(null) }
+    val detailContext = androidx.compose.ui.platform.LocalContext.current
+    var inWatchlist by remember(item.id, item.serverKey) {
+        mutableStateOf(PlayerSettings(detailContext)
+            .isInWatchlist(item, api.accountKey))
+    }
     val scope = rememberCoroutineScope()
+
+    fun toggleWatchlist() {
+        actionError = null
+        val target = PlayerSettings(detailContext)
+            .toggleWatchlist(item, api.accountKey)
+        inWatchlist = target
+        feedback = if (target) "已加入想看，可在首页「想看清单」找到"
+            else "已移出想看"
+    }
 
     fun toggleFavorite() {
         if (busy) return
@@ -2340,13 +2453,22 @@ private fun DetailToggleRow(api: EmbyApi, item: MediaItem,
     }
 
     Column {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DetailIconButton(
                 if (item.isFavorite) Icons.Filled.Favorite
                 else Icons.Filled.FavoriteBorder,
                 DetailLogic.favoriteLabel(item.isFavorite),
                 selected = item.isFavorite, enabled = !busy) {
                 toggleFavorite()
+            }
+            if (WatchlistLogic.canAdd(item)) {
+                DetailIconButton(
+                    if (inWatchlist) Icons.Filled.Bookmark
+                    else Icons.Filled.BookmarkBorder,
+                    WatchlistLogic.detailLabel(inWatchlist),
+                    selected = inWatchlist) { toggleWatchlist() }
             }
             DetailIconButton(
                 if (item.played) Icons.Filled.CheckCircle

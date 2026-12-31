@@ -291,6 +291,31 @@ class PlayerSettings(context: Context) {
         }
     }
 
+    /**
+     * 想看清单（B1，WatchlistLogic 编码，随配置同步）：
+     * 本地标记与服务器收藏区分；存条目快照，首页板块直接展示。
+     */
+    var watchlistEntries: List<WatchlistEntry>
+        get() = WatchlistLogic.decode(prefs.getString(KEY_WATCHLIST, null))
+        set(value) {
+            prefs.edit().putString(KEY_WATCHLIST,
+                WatchlistLogic.encode(value)).apply()
+        }
+
+    fun isInWatchlist(item: MediaItem,
+                      fallbackServerKey: String = ""): Boolean =
+        WatchlistLogic.contains(watchlistEntries, item, fallbackServerKey)
+
+    /** 切换想看并持久化，返回切换后是否在清单（不符合条件为 false）。 */
+    fun toggleWatchlist(item: MediaItem,
+                        fallbackServerKey: String = ""): Boolean {
+        val (updated, inWatchlist) = WatchlistLogic.toggle(
+            watchlistEntries, item, fallbackServerKey,
+            System.currentTimeMillis())
+        watchlistEntries = updated
+        return inWatchlist
+    }
+
     /** 隐藏媒体库键（LibraryVisibilityLogic 编码，随配置同步）。 */
     var hiddenLibraryKeys: List<String>
         get() = LibraryVisibilityLogic.decodeHidden(
@@ -359,27 +384,63 @@ class PlayerSettings(context: Context) {
         return obj.toString()
     }
 
-    /** 配置同步下载：整体替换本机设置（坏条目跳过）。 */
+    /**
+     * 配置同步下载：整体替换本机设置（坏条目跳过）。
+     * 兼容旧版：旧版导出的 settings 没有想看清单键，下载覆盖
+     * 时保留本机清单不冲掉（与上次位置同理）；新版导出带
+     * 清单键（哪怕是空清单）则以云端为准，删除能传播。
+     */
     fun importJson(plain: String) {
         val obj = runCatching { JSONObject(plain) }.getOrNull() ?: return
         val keepLastPosition = lastPosition
+        val keepWatchlist = if (watchlistValue(obj) == null) {
+            prefs.getString(KEY_WATCHLIST, null)
+        } else null
         val editor = prefs.edit().clear()
         applyEntries(editor, obj)
         // 本机上次位置不被同步下载冲掉
         if (keepLastPosition.isNotBlank()) {
             editor.putString(KEY_LAST_POSITION, keepLastPosition)
         }
+        if (!keepWatchlist.isNullOrBlank()) {
+            editor.putString(KEY_WATCHLIST, keepWatchlist)
+        }
         editor.apply()
     }
 
     companion object {
-        /** 同步合并设置 JSON：键并集，同键本机优先。 */
+        /** 取 settings JSON 里想看清单的字符串值；缺失/格式不对为 null。 */
+        private fun watchlistValue(obj: JSONObject): String? {
+            val entry = obj.optJSONObject(KEY_WATCHLIST) ?: return null
+            if (entry.optString("t") != "s") return null
+            return if (entry.has("v") && !entry.isNull("v")) {
+                entry.optString("v")
+            } else null
+        }
+
+        /**
+         * 同步合并设置 JSON：键并集，同键本机优先；想看清单
+         * 例外走条目并集（两台设备各加的片都保留，同条取新），
+         * 不然整键本机优先会把另一台加的想看全冲掉。
+         */
         fun mergeJson(local: String, remote: String): String {
             val merged = runCatching { JSONObject(remote) }
                 .getOrElse { JSONObject() }
             val localObj = runCatching { JSONObject(local) }
                 .getOrElse { JSONObject() }
             for (key in localObj.keys()) merged.put(key, localObj.get(key))
+            val localWatchlist = watchlistValue(localObj)
+            val remoteWatchlist = watchlistValue(
+                runCatching { JSONObject(remote) }
+                    .getOrElse { JSONObject() })
+            if (localWatchlist != null && remoteWatchlist != null) {
+                val union = WatchlistLogic.merge(
+                    WatchlistLogic.decode(localWatchlist),
+                    WatchlistLogic.decode(remoteWatchlist))
+                merged.put(KEY_WATCHLIST, JSONObject()
+                    .put("t", "s")
+                    .put("v", WatchlistLogic.encode(union)))
+            }
             return merged.toString()
         }
 
@@ -433,6 +494,7 @@ class PlayerSettings(context: Context) {
         private const val KEY_OVERSCAN = "overscan_percent"
         private const val KEY_TV_FONT_TIER = "tv_font_tier"
         private const val KEY_HIDDEN_LIBRARIES = "hidden_library_keys"
+        private const val KEY_WATCHLIST = "watchlist_entries"
         private const val KEY_RESTORE_LAST = "restore_last_position"
         private const val KEY_MATCH_FRAME_RATE = "match_frame_rate"
         private const val KEY_AUDIO_PASSTHROUGH = "audio_passthrough"

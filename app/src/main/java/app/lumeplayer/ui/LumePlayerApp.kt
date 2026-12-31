@@ -78,7 +78,8 @@ sealed interface Screen {
     data class PersonWorks(val person: Person) : Screen
     data class GenreItems(val genre: String, val serverKey: String) : Screen
     data class SectionItems(val title: String,
-                            val items: List<MediaItem>) : Screen
+                            val items: List<MediaItem>,
+                            val sectionKey: String = "") : Screen
     data class Player(val item: MediaItem, val source: MediaSource?) : Screen
     data class Cast(val item: MediaItem, val source: MediaSource?) : Screen
 }
@@ -316,8 +317,9 @@ fun LumePlayerApp() {
                                             item.serverKey))
                                 }
                             },
-                            onSectionAll = { title, items ->
-                                navigate(Screen.SectionItems(title, items)) },
+                            onSectionAll = { sectionKey, title, items ->
+                                navigate(Screen.SectionItems(title, items,
+                                    sectionKey)) },
                             onLibrary = { lib ->
                                 homeRestoreKey =
                                     "libraries:${lib.serverKey}|${lib.id}"
@@ -419,7 +421,8 @@ fun LumePlayerApp() {
                             hub, screen.title, screen.items, isTv,
                             onItem = { navigate(
                                 Screen.Detail(it.id, it.serverKey)) },
-                            onBack = ::goBack)
+                            onBack = ::goBack,
+                            sectionKey = screen.sectionKey)
                         is Screen.LibraryItems -> LibraryItemsScreen(
                             hub.apiFor(screen.library), screen.library, isTv,
                             restoreItemId = libraryRestoreIds[screen.library.id],
