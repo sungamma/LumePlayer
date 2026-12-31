@@ -105,6 +105,7 @@ import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.QuickMenuLogic
 import app.lumeplayer.data.ResumeLogic
+import app.lumeplayer.data.DisplayLogic
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.SubtitleStyleLogic
@@ -3131,6 +3132,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                    onToggleAggregateInclude: (String, Boolean) -> Unit,
                    onLogout: () -> Unit,
                    onAnimationChange: (Boolean) -> Unit = {},
+                   onDisplayChange: () -> Unit = {},
                    onThemeChange: () -> Unit = {},
                    onConfigSynced: () -> Unit = {}) {
     val session = hub.current?.session
@@ -3644,6 +3646,47 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     detailAmbience = it
                     playerSettings.detailAmbience = it
                 })
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        StaticCard {
+            // TV 显示适配：overscan 画面边距 + 字号三档（A8）
+            var overscan by remember {
+                mutableStateOf(playerSettings.overscanPercent) }
+            var fontTier by remember {
+                mutableStateOf(playerSettings.tvFontTier) }
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Text("画面边距（电视）", color = TextMain, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Text("老电视画面边缘被裁掉时调大；全页生效，重启保留。" +
+                    "手机上设置会随配置同步到电视。",
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DisplayLogic.OVERSCAN_OPTIONS.forEach { option ->
+                        Chip("$option%", selected = overscan == option) {
+                            overscan = option
+                            playerSettings.overscanPercent = option
+                            onDisplayChange()
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("电视字号", color = TextMain, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Text("只放大文字，坐在沙发上看不清时调大。",
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DisplayLogic.FONT_TIER_LABELS.forEachIndexed {
+                            index, label ->
+                        Chip(label, selected = fontTier == index) {
+                            fontTier = index
+                            playerSettings.tvFontTier = index
+                            onDisplayChange()
+                        }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(14.dp))

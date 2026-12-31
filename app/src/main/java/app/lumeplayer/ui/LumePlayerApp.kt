@@ -54,6 +54,7 @@ import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.ResumeLogic
+import app.lumeplayer.data.DisplayLogic
 import app.lumeplayer.data.SavedServer
 import app.lumeplayer.data.DownloadManager
 import app.lumeplayer.data.SessionStore
@@ -112,6 +113,15 @@ fun LumePlayerApp() {
         var animationEnhanced by remember {
             mutableStateOf(resolveAnimationEnhanced(context, playerSettings))
         }
+        // TV 显示适配：画面边距 + 字号档（设置改完即时生效，重启保留）
+        var overscanPercent by remember {
+            mutableStateOf(playerSettings.overscanPercent) }
+        var tvFontTier by remember {
+            mutableStateOf(playerSettings.tvFontTier) }
+        fun refreshDisplaySettings() {
+            overscanPercent = playerSettings.overscanPercent
+            tvFontTier = playerSettings.tvFontTier
+        }
         var addingServer by remember { mutableStateOf(false) }
         val hub = remember(accounts, currentKey, aggregate) {
             ServerHub(accounts, currentKey, aggregate)
@@ -145,7 +155,14 @@ fun LumePlayerApp() {
         AutoUpdateHost()
 
         if (accounts.isEmpty() || addingServer) {
-            Box(Modifier.fillMaxSize().background(Bg).statusBarsPadding().navigationBarsPadding()) {
+            androidx.compose.foundation.layout.BoxWithConstraints(
+                Modifier.fillMaxSize().background(Bg)
+                    .statusBarsPadding().navigationBarsPadding()) {
+              Box(Modifier.fillMaxSize().padding(
+                  horizontal = if (isTv) DisplayLogic.paddingDp(
+                      maxWidth.value, overscanPercent).dp else 0.dp,
+                  vertical = if (isTv) DisplayLogic.paddingDp(
+                      maxHeight.value, overscanPercent).dp else 0.dp)) {
                 LoginScreen(
                     onLoggedIn = { s ->
                         applyAccounts(store.addOrUpdate(s))
@@ -173,14 +190,32 @@ fun LumePlayerApp() {
                         }
                     },
                 )
+              }
             }
             return@LumePlayerTheme
         }
         val inPlayer = current is Screen.Player || current is Screen.Cast
 
+        val baseDensity = androidx.compose.ui.platform.LocalDensity.current
         CompositionLocalProvider(
-            LocalAnimationEnhanced provides animationEnhanced) {
-        Row(Modifier.fillMaxSize().background(Bg)) {
+            LocalAnimationEnhanced provides animationEnhanced,
+            // TV 字号三档：只放大文字（sp），布局 dp 不变；手机不生效
+            androidx.compose.ui.platform.LocalDensity provides
+                if (isTv) androidx.compose.ui.unit.Density(
+                    baseDensity.density,
+                    baseDensity.fontScale *
+                        DisplayLogic.fontScale(tvFontTier))
+                else baseDensity) {
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            Modifier.fillMaxSize().background(Bg)) {
+        val overscanH = if (isTv && !inPlayer)
+            DisplayLogic.paddingDp(maxWidth.value, overscanPercent).dp
+            else 0.dp
+        val overscanV = if (isTv && !inPlayer)
+            DisplayLogic.paddingDp(maxHeight.value, overscanPercent).dp
+            else 0.dp
+        Row(Modifier.fillMaxSize()
+            .padding(horizontal = overscanH, vertical = overscanV)) {
             if (isTv && !inPlayer) {
                 TvSideNav(current, onSelect = ::switchTab)
             }
@@ -188,8 +223,7 @@ fun LumePlayerApp() {
                 // 播放页沉浸全屏不加 insets；其余页面顶部避开状态栏，
                 // TV 加 overscan 安全边距
                 Box(Modifier.weight(1f).fillMaxWidth()
-                    .then(if (inPlayer) Modifier else Modifier.statusBarsPadding())
-                    .then(if (isTv && !inPlayer) Modifier.padding(horizontal = 20.dp, vertical = 10.dp) else Modifier)) {
+                    .then(if (inPlayer) Modifier else Modifier.statusBarsPadding())) {
                     val screenContent: @Composable (Screen) -> Unit = { screen ->
                     when (screen) {
                         Screen.Home -> HomeScreen(hub, isTv,
@@ -283,6 +317,7 @@ fun LumePlayerApp() {
                                 switchTab(Screen.Home)
                             },
                             onAnimationChange = { animationEnhanced = it },
+                            onDisplayChange = { refreshDisplaySettings() },
                             onThemeChange = {
                                 val ps = PlayerSettings(themeContext)
                                 themeMode = ThemeMode.fromStorage(ps.themeMode)
@@ -293,6 +328,7 @@ fun LumePlayerApp() {
                                 // 同步下载/合并后刷新账号与聚合模式
                                 applyAccounts(store.loadAccounts())
                                 aggregate = playerSettings.aggregateServers
+                                refreshDisplaySettings()
                                 homeRestoreKey = null
                                 libraryRestoreIds = emptyMap()
                             })
@@ -376,6 +412,7 @@ fun LumePlayerApp() {
                     PhoneBottomNav(current, onSelect = ::switchTab)
                 }
             }
+        }
         }
         }
     }

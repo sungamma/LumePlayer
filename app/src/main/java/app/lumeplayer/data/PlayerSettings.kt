@@ -220,6 +220,23 @@ class PlayerSettings(context: Context) {
         prefs.edit().putFloat("series_speed_$key", speed).apply()
     }
 
+    /** TV 画面边距百分比（overscan 安全边距，0-5，默认2，随配置同步）。 */
+    var overscanPercent: Int
+        get() = DisplayLogic.clampOverscan(
+            prefs.getInt(KEY_OVERSCAN, DisplayLogic.DEFAULT_OVERSCAN_PERCENT))
+        set(value) {
+            prefs.edit().putInt(KEY_OVERSCAN,
+                DisplayLogic.clampOverscan(value)).apply()
+        }
+
+    /** TV 字号档位 0标准/1大/2特大（随配置同步）。 */
+    var tvFontTier: Int
+        get() = DisplayLogic.clampFontTier(prefs.getInt(KEY_TV_FONT_TIER, 0))
+        set(value) {
+            prefs.edit().putInt(KEY_TV_FONT_TIER,
+                DisplayLogic.clampFontTier(value)).apply()
+        }
+
     /** 继续观看本机隐藏键（ResumeLogic 编码，随配置同步）。 */
     var hiddenResumeKeys: List<String>
         get() = ResumeLogic.decode(prefs.getString(KEY_HIDDEN_RESUME, ""))
@@ -323,5 +340,7 @@ class PlayerSettings(context: Context) {
         private const val KEY_SUB_POS = "subtitle_position"
         private const val KEY_SUB_DELAY = "subtitle_delay_ms"
         private const val KEY_HIDDEN_RESUME = "hidden_resume_keys"
+        private const val KEY_OVERSCAN = "overscan_percent"
+        private const val KEY_TV_FONT_TIER = "tv_font_tier"
     }
 }

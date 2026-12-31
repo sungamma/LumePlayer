@@ -8,6 +8,7 @@ import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.QuickMenuLogic
 import app.lumeplayer.data.ResumeLogic
+import app.lumeplayer.data.DisplayLogic
 import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.MediaItem
@@ -2162,5 +2163,23 @@ class NativeLogicTest {
         assertTrue(!QuickMenuLogic.canRemoveFromResume(ep, false))
         assertTrue(!QuickMenuLogic.canRemoveFromResume(
             ep.copy(type = "Series"), true))
+    }
+
+    @Test fun displayLogic() {
+        // overscan 边距钳制与百分比换算
+        assertEquals(2, DisplayLogic.DEFAULT_OVERSCAN_PERCENT)
+        assertEquals(0, DisplayLogic.clampOverscan(-1))
+        assertEquals(5, DisplayLogic.clampOverscan(9))
+        assertEquals(19.2f, DisplayLogic.paddingDp(960f, 2), 0.01f)
+        assertEquals(0f, DisplayLogic.paddingDp(960f, 0), 0.01f)
+        assertEquals(48f, DisplayLogic.paddingDp(960f, 5), 0.01f)
+        // TV 字号三档
+        assertEquals(listOf("标准", "大", "特大"),
+            DisplayLogic.FONT_TIER_LABELS)
+        assertEquals(1f, DisplayLogic.fontScale(0), 0.001f)
+        assertEquals(1.15f, DisplayLogic.fontScale(1), 0.001f)
+        assertEquals(1.3f, DisplayLogic.fontScale(2), 0.001f)
+        assertEquals(1.3f, DisplayLogic.fontScale(99), 0.001f)
+        assertEquals(1f, DisplayLogic.fontScale(-1), 0.001f)
     }
 }
