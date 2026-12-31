@@ -36,6 +36,8 @@ import app.lumeplayer.data.SyncCrypto
 import app.lumeplayer.data.SyncEndpointLogic
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.player.CastLogic
+import app.lumeplayer.player.FrameRateLogic
+import app.lumeplayer.player.AudioPassthroughLogic
 import app.lumeplayer.ui.AnimationLogic
 import app.lumeplayer.ui.HomeBackdropLogic
 import app.lumeplayer.ui.EpisodeJumpLogic
@@ -2453,5 +2455,66 @@ class NativeLogicTest {
         // 集号不从 1 起（如特别篇编号）按真实集号匹配
         val offset = (0..9).map { episode(1, it) }
         assertEquals(5, EpisodeJumpLogic.indexForEpisodeNumber(offset, 5))
+    }
+
+    @Test fun frameRatePickMode() {
+        fun mode(id: Int, hz: Float, w: Int = 3840, h: Int = 2160) =
+            FrameRateLogic.ModeOption(id, w, h, hz)
+        val modes = listOf(mode(1, 60f), mode(2, 59.94f), mode(3, 24f),
+            mode(4, 23.976f), mode(5, 50f), mode(6, 120f),
+            mode(7, 24f, 1920, 1080))
+        val current60 = modes[0]
+        // 23.976 电影在 60Hz：切最小整数倍 23.976（不切 2.5 倍的 59.94，
+        // 不改分辨率切 1080p 的 24）
+        assertEquals(4, FrameRateLogic.pickMode(23.976f, modes, current60)?.modeId)
+        // 24p 切 24；25p 切 50（无 25 模式时 2 倍）；30p 在 60 已匹配不切
+        assertEquals(3, FrameRateLogic.pickMode(24f, modes, current60)?.modeId)
+        assertEquals(5, FrameRateLogic.pickMode(25f, modes, current60)?.modeId)
+        assertEquals(null, FrameRateLogic.pickMode(30f, modes, current60))
+        assertEquals(null, FrameRateLogic.pickMode(60f, modes, current60))
+        // 25p 在 50Hz、23.976 在 119.88 已匹配不切（免黑屏）
+        assertEquals(null, FrameRateLogic.pickMode(25f, modes, modes[4]))
+        assertEquals(null, FrameRateLogic.pickMode(23.976f,
+            listOf(mode(8, 119.88f)), mode(8, 119.88f)))
+        // 无合适模式/帧率未知/离谱帧率：不切不崩
+        assertEquals(null, FrameRateLogic.pickMode(23.976f,
+            listOf(current60), current60))
+        assertEquals(null, FrameRateLogic.pickMode(null, modes, current60))
+        assertEquals(null, FrameRateLogic.pickMode(0f, modes, current60))
+        assertEquals(null, FrameRateLogic.pickMode(240f, modes, current60))
+        assertEquals(null, FrameRateLogic.pickMode(24f, modes, null))
+        // 29.97 在 60Hz 已是约 2 倍不切；在 50Hz 时 30Hz 模式算匹配
+        assertEquals(null, FrameRateLogic.pickMode(29.97f, modes, current60))
+        assertEquals(9, FrameRateLogic.pickMode(29.97f,
+            listOf(modes[4], mode(9, 30f)), modes[4])?.modeId)
+        assertEquals("23.976", FrameRateLogic.formatFps(23.976f))
+        assertEquals("24", FrameRateLogic.formatFps(24f))
+    }
+
+    @Test fun audioPassthroughSpdifAndDescribe() {
+        // 开关关：一律本机解码（空串）
+        assertEquals("", AudioPassthroughLogic.mpvSpdif(false,
+            listOf("ac3", "truehd")))
+        // 开关开但设备只报告 AC3/EAC3：只直通这两个，其余本机解码
+        assertEquals("ac3,eac3", AudioPassthroughLogic.mpvSpdif(true,
+            listOf("AC3", "eac3", "pcm")))
+        // 设备一个都不支持（如手机扬声器）：空串降级解码不无声
+        assertEquals("", AudioPassthroughLogic.mpvSpdif(true, listOf("pcm")))
+        assertEquals("", AudioPassthroughLogic.mpvSpdif(true, emptyList()))
+        // 别名归一：mlp→truehd、dtshd→dts-hd，固定顺序
+        assertEquals("dts-hd,truehd", AudioPassthroughLogic.mpvSpdif(true,
+            listOf("mlp", "dtshd")))
+        assertEquals(true, AudioPassthroughLogic.isPassthroughCodec("TrueHD"))
+        assertEquals(false, AudioPassthroughLogic.isPassthroughCodec("aac"))
+        assertEquals(false, AudioPassthroughLogic.isPassthroughCodec(null))
+        // 界面说明三态
+        assertEquals("直通功放/电视解码", AudioPassthroughLogic.describe(
+            true, "eac3", listOf("eac3")))
+        assertEquals("本机解码（设备未报告支持该编码直通）",
+            AudioPassthroughLogic.describe(true, "truehd", listOf("ac3")))
+        assertEquals("本机解码（直通未开启）",
+            AudioPassthroughLogic.describe(false, "ac3", listOf("ac3")))
+        assertEquals("本机解码（该编码不直通）",
+            AudioPassthroughLogic.describe(true, "flac", listOf("ac3")))
     }
 }
