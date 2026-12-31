@@ -142,6 +142,7 @@ import app.lumeplayer.player.PlaybackLog
 import app.lumeplayer.player.PlaybackReporter
 import app.lumeplayer.player.PlaybackTuningLogic
 import app.lumeplayer.player.TrackSelectionLogic
+import app.lumeplayer.player.FrameRateLogic
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
@@ -196,6 +197,10 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     val skipEnabled = remember { playerSettings.skipIntroOutro }
     val manualIntroSec = remember { playerSettings.manualIntroSec }
     val manualOutroSec = remember { playerSettings.manualOutroSec }
+    // A9 帧率匹配：开关进播放页时读一次；引擎探到的帧率兜底元数据
+    val matchFrameRate = remember { playerSettings.matchFrameRate }
+    var engineFps by remember { mutableStateOf<Float?>(null) }
+    var appliedModeId by remember { mutableStateOf(0) }
     // 跳过片头片尾：服务器片段 + 章节（条目没带章节时补拉详情）
     var serverSegments by remember { mutableStateOf<List<MediaSegment>>(emptyList()) }
     var itemChapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
@@ -480,6 +485,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             userPaused = false
             hasStartedPlaying = false
             engineLoadedItemId = null
+            engineFps = null
             episodeLoadStartedAtMs = SystemClock.elapsedRealtime()
             episodeStartPositionMs = startPositionMs
         }
@@ -1029,6 +1035,58 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         }
     }
 
+    // A9 帧率匹配：元数据帧率优先、引擎报告兜底；挑同分辨率
+    // 整数倍刷新率模式切换（当前已匹配/无合适模式不切，不黑屏），
+    // 同时给 Surface 标固定源帧率（API 30+，系统据此选刷新率）。
+    // 全程 runCatching：设备不支持只记日志，绝不崩/黑屏卡死。
+    val metadataFps = currentSource?.videoStream?.frameRate
+    val effectiveFps = metadataFps?.takeIf {
+        FrameRateLogic.isUsableFps(it) } ?: engineFps
+    LaunchedEffect(matchFrameRate, effectiveFps, surfaceView) {
+        if (!matchFrameRate || effectiveFps == null) return@LaunchedEffect
+        val fps = effectiveFps
+        runCatching {
+            val window = activity?.window ?: return@runCatching
+            @Suppress("DEPRECATION")
+            val display = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                activity.display
+            } else {
+                @Suppress("DEPRECATION") window.windowManager.defaultDisplay
+            } ?: return@runCatching
+            fun option(m: android.view.Display.Mode) =
+                FrameRateLogic.ModeOption(m.modeId, m.physicalWidth,
+                    m.physicalHeight, m.refreshRate)
+            val current = option(display.mode)
+            val pick = FrameRateLogic.pickMode(fps,
+                display.supportedModes.map(::option), current)
+            if (pick != null && pick.modeId != appliedModeId) {
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = pick.modeId
+                    preferredRefreshRate = pick.refreshRate
+                }
+                appliedModeId = pick.modeId
+                PlaybackLog.log("frame rate match fps=" +
+                    FrameRateLogic.formatFps(fps) + " " +
+                    "${current.refreshRate}Hz -> ${pick.refreshRate}Hz " +
+                    "mode=${pick.modeId}")
+            } else {
+                PlaybackLog.log("frame rate keep fps=" +
+                    FrameRateLogic.formatFps(fps) + " current=" +
+                    "${current.refreshRate}Hz modes=" +
+                    display.supportedModes.joinToString(",") {
+                        it.refreshRate.toString() })
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                surfaceView?.holder?.surface?.takeIf { it.isValid }
+                    ?.setFrameRate(fps,
+                        android.view.Surface
+                            .FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            }
+        }.onFailure {
+            PlaybackLog.log("frame rate match failed: ${it.message}")
+        }
+    }
+
     // 方向：自动模式跟随视频（竖屏视频竖屏播、横屏/方形横屏播，
     // 传感器版可翻转 180 度）；手动横屏/竖屏锁定不再跟随。
     // 180 度）；TV 不干预。宽高比变化（引擎校正/尺寸变化）时跟随调整，
@@ -1181,6 +1239,21 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                         WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 }
             }
+            // A9：退出恢复默认刷新率（模式/偏好/Surface 帧率全清）
+            runCatching {
+                activity?.window?.let { window ->
+                    window.attributes = window.attributes.apply {
+                        preferredDisplayModeId = 0
+                        preferredRefreshRate = 0f
+                    }
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    surfaceView?.holder?.surface
+                        ?.takeIf { it.isValid }?.setFrameRate(0f,
+                            android.view.Surface
+                                .FRAME_RATE_COMPATIBILITY_DEFAULT)
+                }
+            }
             reporter?.stop(engine)
             engine.release()
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1192,6 +1265,15 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     SideEffect {
         val eng = engine
         eng.onStateChanged = { p, b -> mainHandler.post { playing = p; buffering = b } }
+        eng.onVideoFrameRate = { fps ->
+            mainHandler.post {
+                if (FrameRateLogic.isUsableFps(fps) && engineFps != fps) {
+                    engineFps = fps
+                    PlaybackLog.log("engine fps=" +
+                        FrameRateLogic.formatFps(fps))
+                }
+            }
+        }
         eng.onVideoSize = { w, h, par, rot ->
             mainHandler.post {
                 // 实际尺寸校正预判：宽高比与方向都跟随（双内核都回调，

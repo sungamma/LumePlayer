@@ -36,6 +36,7 @@ class DvEngine(private val context: Context) : PlayerEngine {
     override var onError: ((String) -> Unit)? = null
     override var onVideoSize: ((Int, Int, Float, Int) -> Unit)? = null
     override var onSubtitleCues: ((List<Cue>) -> Unit)? = null
+    override var onVideoFrameRate: ((Float) -> Unit)? = null
 
     // 默认字幕只在每部片轨道就绪时自动选一次；用户手动选过（含关闭）后不再干预
     private var autoSubtitleTried = false
@@ -114,6 +115,16 @@ class DvEngine(private val context: Context) : PlayerEngine {
             }
             override fun onTracksChanged(tracks: Tracks) {
                 maybeAutoSelectSubtitle(tracks)
+                // A9：视频轨帧率报给界面做帧率匹配（元数据缺失时兜底）
+                tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+                    ?.let { group ->
+                        for (ti in 0 until group.length) {
+                            val fps = group.getTrackFormat(ti).frameRate
+                            if (fps > 0f) {
+                                onVideoFrameRate?.invoke(fps); break
+                            }
+                        }
+                    }
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 PlaybackLog.log("dv videoSize=${videoSize.width}x${videoSize.height} " +

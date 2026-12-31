@@ -25,6 +25,7 @@ class MpvEngine(private val context: Context) : PlayerEngine {
     // 界面据此判竖屏/横屏方向并适配画面容器
     override var onVideoSize: ((Int, Int, Float, Int) -> Unit)? = null
     override var onSubtitleCues: ((List<Cue>) -> Unit)? = null // mpv 自渲染字幕，永不回调
+    override var onVideoFrameRate: ((Float) -> Unit)? = null
 
     private var mpv: MPVLib? = null
     private var surfaceView: SurfaceView? = null
@@ -68,7 +69,12 @@ class MpvEngine(private val context: Context) : PlayerEngine {
                 else -> notifyState()
             }
         }
-        override fun eventProperty(property: String, value: Double) { notifyState() }
+        override fun eventProperty(property: String, value: Double) {
+            // A9：容器帧率报给界面做帧率匹配
+            if (property == "container-fps" && value > 0) {
+                onVideoFrameRate?.invoke(value.toFloat())
+            } else notifyState()
+        }
         override fun eventProperty(property: String, value: Boolean) {
             // keep-open=yes 时播到片尾只是暂停在最后一帧、文件保持
             // 打开，END_FILE(EOF) 不保证触发，自动连播就等不到结束
@@ -155,6 +161,7 @@ class MpvEngine(private val context: Context) : PlayerEngine {
             m.observeProperty("eof-reached", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
             m.observeProperty("dwidth", MPVLib.MpvFormat.MPV_FORMAT_INT64)
             m.observeProperty("dheight", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+            m.observeProperty("container-fps", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
             mpv = m
             PlaybackLog.log("mpv init ok")
         }.onFailure {

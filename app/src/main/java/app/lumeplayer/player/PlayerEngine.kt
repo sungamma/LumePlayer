@@ -60,6 +60,8 @@ interface PlayerEngine {
      * 空列表表示当前无字幕显示（关字幕/换片/释放时也会回调空列表清屏）。
      */
     var onSubtitleCues: ((List<Cue>) -> Unit)?
+    /** 片源帧率（A9 帧率匹配）：引擎探到后回调，服务器元数据缺失时兜底。 */
+    var onVideoFrameRate: ((Float) -> Unit)?
 
     fun attach(surfaceView: SurfaceView)
     fun load(request: PlayRequest)
