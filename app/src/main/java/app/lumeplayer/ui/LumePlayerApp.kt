@@ -40,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -127,6 +129,8 @@ fun LumePlayerApp() {
         var libraryRestoreIds by remember {
             mutableStateOf<Map<String, String>>(emptyMap())
         }
+        // 从媒体库返回媒体库页时焦点回刚进的那个库（A1）
+        var librariesRestoreKey by remember { mutableStateOf<String?>(null) }
 
         fun navigate(screen: Screen) { backStack.add(screen) }
         fun goBack() { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
@@ -208,9 +212,17 @@ fun LumePlayerApp() {
                             },
                             onSectionAll = { title, items ->
                                 navigate(Screen.SectionItems(title, items)) },
-                            onLibrary = { if (MusicLogic.isMusicLibrary(it.collectionType)) switchTab(Screen.Music) else navigate(Screen.LibraryItems(it)) })
+                            onLibrary = { lib ->
+                                homeRestoreKey =
+                                    "libraries:${lib.serverKey}|${lib.id}"
+                                if (MusicLogic.isMusicLibrary(lib.collectionType)) switchTab(Screen.Music) else navigate(Screen.LibraryItems(lib)) })
                         Screen.Libraries -> LibrariesScreen(hub, isTv,
-                            onLibrary = { if (MusicLogic.isMusicLibrary(it.collectionType)) switchTab(Screen.Music) else navigate(Screen.LibraryItems(it)) })
+                            restoreLibraryKey = librariesRestoreKey,
+                            onFocusRestored = { librariesRestoreKey = null },
+                            onLibrary = { lib ->
+                                librariesRestoreKey =
+                                    lib.serverKey + "|" + lib.id
+                                if (MusicLogic.isMusicLibrary(lib.collectionType)) switchTab(Screen.Music) else navigate(Screen.LibraryItems(lib)) })
                         Screen.Search -> SearchScreen(hub, isTv,
                             onItem = { navigate(Screen.Detail(it.id, it.serverKey)) },
                             onPerson = { navigate(Screen.PersonWorks(it)) })
@@ -404,6 +416,16 @@ private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
     // 收进「更多」面板：6 个并排太挤、误触多。TV 侧边栏竖排空间够，
     // 保留全部入口遥控器直达。
     var showMore by remember { mutableStateOf(false) }
+    val moreFocus = remember {
+        androidx.compose.ui.focus.FocusRequester() }
+    val moreScope = androidx.compose.runtime.rememberCoroutineScope()
+    fun closeMore() {
+        showMore = false
+        moreScope.launch {
+            kotlinx.coroutines.delay(60)
+            runCatching { moreFocus.requestFocus() }
+        }
+    }
     val mainEntries = navEntries.take(3)
     val moreEntries = navEntries.drop(3)
     val moreSelected = moreEntries.any { it.screen == current }
@@ -435,6 +457,7 @@ private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
                     if (moreSelected) Accent.copy(alpha = 0.16f)
                     else Color.Transparent,
                     androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                .then(Modifier.focusRequester(moreFocus))
                 .focusableClickable { showMore = true }
                 .padding(vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -447,7 +470,7 @@ private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
     }
     if (showMore) {
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showMore = false },
+            onDismissRequest = { closeMore() },
             title = { Text("更多") },
             text = {
                 Column {

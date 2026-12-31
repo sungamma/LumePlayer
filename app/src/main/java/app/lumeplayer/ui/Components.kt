@@ -127,7 +127,8 @@ fun PosterWallSkeleton(isTv: Boolean) {
 fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boolean = false,
                requester: FocusRequester? = null,
                sourceLabel: String? = null,
-               onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+               onLongClick: (() -> Unit)? = null,
+               onFocused: (() -> Unit)? = null, onClick: () -> Unit) {
     Column(if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(if (isTv) 150.dp else 124.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f)
@@ -135,7 +136,7 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
                 // requester 只挂在要恢复焦点的那张海报上（从详情返回列表时）
                 .then(if (requester != null) Modifier.focusRequester(requester)
                       else Modifier)
-                .focusableClickable(onLongClick, onClick)
+                .focusableClickable(onLongClick, onFocused, onClick)
         ) {
             if (imageUrl != null) {
                 SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize())
@@ -225,7 +226,8 @@ fun DialogChoiceRow(label: String, selected: Boolean,
  */
 @Composable
 fun Chip(text: String, selected: Boolean,
-         requester: FocusRequester? = null, onClick: () -> Unit) {
+         requester: FocusRequester? = null,
+         onFocused: (() -> Unit)? = null, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Box(
         Modifier
@@ -238,7 +240,10 @@ fun Chip(text: String, selected: Boolean,
                 3.dp, TextMain, RoundedCornerShape(20.dp)) else Modifier)
             .then(if (requester != null) Modifier.focusRequester(requester)
                 else Modifier)
-            .onFocusChanged { focused = it.isFocused || it.hasFocus }
+            .onFocusChanged {
+                focused = it.isFocused || it.hasFocus
+                if (it.isFocused) onFocused?.invoke()
+            }
             .clickable(role = Role.Button) { onClick() }
             .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
@@ -257,14 +262,15 @@ fun Chip(text: String, selected: Boolean,
 fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
                    requester: FocusRequester? = null,
                    sourceLabel: String? = null,
-                   onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+                   onLongClick: (() -> Unit)? = null,
+                   onFocused: (() -> Unit)? = null, onClick: () -> Unit) {
     Column(Modifier.width(if (isTv) 300.dp else 240.dp)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(16.dp)).background(Surface2)
                 .then(if (requester != null) Modifier.focusRequester(requester)
                       else Modifier)
-                .focusableClickable(onLongClick, onClick)
+                .focusableClickable(onLongClick, onFocused, onClick)
         ) {
             if (imageUrl != null) {
                 SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize())
@@ -308,7 +314,9 @@ fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
 @Composable
 fun LibraryCard(name: String, subLabel: String?, imageUrl: String?,
                 isTv: Boolean, fillWidth: Boolean = false,
-                requester: FocusRequester? = null, onClick: () -> Unit) {
+                requester: FocusRequester? = null,
+                onLongClick: (() -> Unit)? = null,
+                onFocused: (() -> Unit)? = null, onClick: () -> Unit) {
     Box(
         (if (fillWidth) Modifier.fillMaxWidth()
          else Modifier.width(if (isTv) 230.dp else 180.dp))
@@ -316,7 +324,7 @@ fun LibraryCard(name: String, subLabel: String?, imageUrl: String?,
             .clip(RoundedCornerShape(16.dp)).background(Surface2)
             .then(if (requester != null) Modifier.focusRequester(requester)
                 else Modifier)
-            .focusableClickable(onClick = onClick)
+            .focusableClickable(onLongClick, onFocused, onClick)
     ) {
         // 占位首字垫底：无封面或封面加载失败时都不至于一片空白
         Text(name.take(1), color = TextDim, fontSize = 34.sp,
@@ -378,12 +386,23 @@ fun SettingsEditField(label: String, value: String, isTv: Boolean,
         return
     }
     var editing by remember { mutableStateOf(false) }
+    // 弹窗关闭后焦点回本行（TV 不丢焦点到导航）；外部 requester 优先
+    val ownFocus = remember { FocusRequester() }
+    val rowFocus = requester ?: ownFocus
+    var wasEditing by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(editing) {
+        if (editing) wasEditing = true
+        else if (wasEditing) {
+            wasEditing = false
+            kotlinx.coroutines.delay(60)
+            runCatching { rowFocus.requestFocus() }
+        }
+    }
     Box(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(Surface2)
-            .then(if (requester != null) Modifier.focusRequester(requester)
-                else Modifier)
+            .focusRequester(rowFocus)
             .focusableClickable { editing = true }
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {

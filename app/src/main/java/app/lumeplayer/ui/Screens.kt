@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package app.lumeplayer.ui
 
 import androidx.compose.foundation.background
@@ -62,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -354,8 +357,18 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
-    // 长按海报快捷菜单当前条目（收藏/已看/下载/详情）
-    var menuItem by remember { mutableStateOf<MediaItem?>(null) }
+    // 长按海报快捷菜单当前条目（收藏/已看/下载/详情），带所在板块：
+    // 关闭菜单/移除条目后焦点回原板块原位置（A1/A5）
+    var menuTarget by remember {
+        mutableStateOf<Pair<String, MediaItem>?>(null) }
+    // 弹窗关闭等本页内焦点恢复（与导航层返回恢复共用同一机制）
+    var internalRestoreKey by remember { mutableStateOf<String?>(null) }
+    val effectiveRestoreKey = internalRestoreKey ?: restoreFocusKey
+    fun focusRestored() { internalRestoreKey = null; onFocusRestored() }
+    // TV 初始焦点只抢一次（数据回来后落第一板块第一条，不落导航）；
+    // 有返回恢复目标时以恢复为准
+    val initialFocus = remember { FocusRequester() }
+    var initialFocusDone by remember { mutableStateOf(false) }
     // 首页板块显隐/排序（设置「外观与动画」可调，参照 Infuse 板块设置）
     val homeContext = androidx.compose.ui.platform.LocalContext.current
     val sectionConfig = remember {
@@ -464,10 +477,33 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             error = "加载失败，请检查服务器连接后重试"
         }
     }
+    // 第一可聚焦板块（按用户板块顺序）：TV 初始焦点落它的第一条
+    val firstFocusableBlock = sectionConfig.filter { it.second }
+        .firstNotNullOfOrNull { (blockKey, _) ->
+            when (blockKey) {
+                "featured" -> if (featured.isNotEmpty()) "featured" else null
+                "libraries" -> if (libraries.isNotEmpty()) "libraries"
+                    else null
+                else -> sections.firstOrNull {
+                    HomeSectionConfigLogic.groupKey(it.key) == blockKey &&
+                        it.items.isNotEmpty() }?.key
+            }
+        }
+    LaunchedEffect(loading, firstFocusableBlock, isTv) {
+        if (isTv && !loading && !initialFocusDone &&
+            effectiveRestoreKey == null && firstFocusableBlock != null) {
+            initialFocusDone = true
+            delay(80)
+            runCatching { initialFocus.requestFocus() }
+        }
+    }
     when {
         error != null -> ErrorBox(error!!) { loading = true; reload++ }
         loading -> LoadingBox()
-        else -> LazyColumn(Modifier.fillMaxSize()) {
+        else -> LazyColumn(state = rememberSaveable(
+            saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+            androidx.compose.foundation.lazy.LazyListState() },
+            modifier = Modifier.fillMaxSize()) {
             item {
                 Text("首页", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(start = 12.dp, top = 10.dp))
@@ -485,34 +521,29 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                         item(key = "row-featured") {
                             FeaturedCarousel(hub, featured, isTv,
                                 restoreItemId = PlayerRemoteLogic
-                                    .restoreIdForSection(restoreFocusKey, "featured"),
-                                onFocusRestored = onFocusRestored,
-                                onLongItem = { menuItem = it },
+                                    .restoreIdForSection(
+                                        effectiveRestoreKey, "featured"),
+                                onFocusRestored = ::focusRestored,
+                                initialFocusRequester =
+                                    if (firstFocusableBlock == "featured")
+                                        initialFocus else null,
+                                onLongItem = { menuTarget = "featured" to it },
                             ) { onItem("featured", it) }
                         }
                     }
                     "libraries" -> if (libraries.isNotEmpty()) {
                         item(key = "title-libraries") { SectionTitle("媒体库") }
                         item(key = "row-libraries") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp)) {
-                                items(libraries, key = {
-                                    it.serverKey + "|" + it.id
-                                }) { lib ->
-                                    LibraryCard(
-                                        name = lib.name,
-                                        subLabel = listOfNotNull(
-                                            if (hub.isAggregating) lib.serverLabel
-                                            else null,
-                                            HomeLogic.libraryTypeLabel(lib.collectionType),
-                                            HomeLogic.unplayedLabel(
-                                                unplayedCounts[lib.serverKey + "|" + lib.id]),
-                                        ).joinToString(" · ").ifBlank { null },
-                                        imageUrl = hub.apiFor(lib).libraryImageUrl(lib),
-                                        isTv = isTv,
-                                    ) { onLibrary(lib) }
-                                }
-                            }
+                            HomeLibrariesRow(hub, libraries, unplayedCounts,
+                                isTv,
+                                restoreItemId = PlayerRemoteLogic
+                                    .restoreIdForSection(
+                                        effectiveRestoreKey, "libraries"),
+                                onFocusRestored = ::focusRestored,
+                                initialFocusRequester =
+                                    if (firstFocusableBlock == "libraries")
+                                        initialFocus else null,
+                                onLibrary = onLibrary)
                         }
                     }
                     else -> {
@@ -529,21 +560,31 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                             }
                             item(key = "row-${section.key}") {
                                 val restoreId = PlayerRemoteLogic
-                                    .restoreIdForSection(restoreFocusKey, section.key)
+                                    .restoreIdForSection(
+                                        effectiveRestoreKey, section.key)
+                                val rowInitialFocus =
+                                    if (firstFocusableBlock == section.key)
+                                        initialFocus else null
                                 if (section.key == "resume" || section.key == "nextup") {
                                     WidePosterRow(hub, section.items, isTv,
+                                        sectionKey = section.key,
                                         restoreItemId = restoreId,
-                                        onFocusRestored = onFocusRestored,
-                                        onLongItem = { menuItem = it },
+                                        onFocusRestored = ::focusRestored,
+                                        initialFocusRequester = rowInitialFocus,
+                                        onLongItem = {
+                                            menuTarget = section.key to it },
                                     ) { item ->
                                         if (section.key == "nextup") onPlayNextUp(item)
                                         else onItem(section.key, item)
                                     }
                                 } else {
                                     PosterRow(hub, section.items, isTv,
+                                        sectionKey = section.key,
                                         restoreItemId = restoreId,
-                                        onFocusRestored = onFocusRestored,
-                                        onLongItem = { menuItem = it },
+                                        onFocusRestored = ::focusRestored,
+                                        initialFocusRequester = rowInitialFocus,
+                                        onLongItem = {
+                                            menuTarget = section.key to it },
                                     ) { onItem(section.key, it) }
                                 }
                             }
@@ -554,10 +595,84 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
-    menuItem?.let { target ->
+    menuTarget?.let { (section, target) ->
         ItemQuickMenu(hub.apiFor(target), target,
-            onDismiss = { menuItem = null },
-            onOpenDetail = { onItem("quickmenu", it) })
+            onDismiss = {
+                menuTarget = null
+                // 弹窗关闭焦点回原海报（A1），不丢到导航
+                internalRestoreKey =
+                    "$section:${target.serverKey}|${target.id}"
+            },
+            onOpenDetail = { menuTarget = null
+                onItem(section, it) })
+    }
+}
+
+/**
+ * 首页媒体库行：与海报行同一套焦点记忆——行滚动位置保留、
+ * 上下进出行回到上次聚焦的库、从媒体库返回恢复原库、
+ * TV 初始焦点可落第一库。
+ */
+@Composable
+private fun HomeLibrariesRow(hub: ServerHub, libraries: List<LibraryView>,
+                             unplayedCounts: Map<String, Int>, isTv: Boolean,
+                             restoreItemId: String? = null,
+                             onFocusRestored: () -> Unit = {},
+                             initialFocusRequester: FocusRequester? = null,
+                             onLibrary: (LibraryView) -> Unit) {
+    val listState = rememberSaveable(
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState() }
+    val restoreFocus = remember { FocusRequester() }
+    val memoryFocus = remember { FocusRequester() }
+    var focusedKey by remember { mutableStateOf<String?>(null) }
+    val keys = libraries.map { it.serverKey + "|" + it.id }
+    val targetId = FocusMemoryLogic.fallbackKey(restoreItemId, keys)
+    var restoredFor by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(libraries, targetId) {
+        if (targetId != null && restoredFor != targetId) {
+            restoredFor = targetId
+            listState.scrollToItem(keys.indexOf(targetId))
+            delay(50)
+            if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
+                onFocusRestored()
+            }
+        }
+    }
+    LazyRow(state = listState,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.padding(horizontal = 12.dp)
+            .focusProperties {
+                enter = {
+                    val idx = keys.indexOf(focusedKey)
+                    if (FocusMemoryLogic.isVisibleIndex(idx,
+                            listState.layoutInfo.visibleItemsInfo
+                                .map { it.index })) memoryFocus
+                    else FocusRequester.Default
+                }
+            }) {
+        items(libraries, key = { it.serverKey + "|" + it.id }) { lib ->
+            val key = lib.serverKey + "|" + lib.id
+            LibraryCard(
+                name = lib.name,
+                subLabel = listOfNotNull(
+                    if (hub.isAggregating) lib.serverLabel else null,
+                    HomeLogic.libraryTypeLabel(lib.collectionType),
+                    HomeLogic.unplayedLabel(unplayedCounts[key]),
+                ).joinToString(" · ").ifBlank { null },
+                imageUrl = hub.apiFor(lib).libraryImageUrl(lib),
+                isTv = isTv,
+                requester = when {
+                    key == targetId -> restoreFocus
+                    key == focusedKey -> memoryFocus
+                    initialFocusRequester != null &&
+                        lib == libraries.firstOrNull() ->
+                        initialFocusRequester
+                    else -> null
+                },
+                onFocused = { focusedKey = key },
+            ) { onLibrary(lib) }
+        }
     }
 }
 
@@ -570,15 +685,22 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
 private fun FeaturedCarousel(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                              restoreItemId: String? = null,
                              onFocusRestored: () -> Unit = {},
+                             initialFocusRequester: FocusRequester? = null,
                              onLongItem: ((MediaItem) -> Unit)? = null,
                              onItem: (MediaItem) -> Unit) {
+    // 恢复目标已不在轮播里时落第一张，焦点不丢（A1）
+    val restoreKey = FocusMemoryLogic.fallbackKey(restoreItemId,
+        items.map { it.serverKey + "|" + it.id })
     val restoreIndex = items.indexOfFirst {
-        it.serverKey + "|" + it.id == restoreItemId }
+        it.serverKey + "|" + it.id == restoreKey }
     val pagerState = rememberPagerState(
         initialPage = restoreIndex.coerceAtLeast(0), pageCount = { items.size })
     val restoreFocus = remember { FocusRequester() }
-    LaunchedEffect(items, restoreIndex) {
-        if (restoreIndex >= 0) {
+    var restoredFor by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(items, restoreKey) {
+        if (restoreIndex >= 0 && restoredFor != restoreKey) {
+            restoredFor = restoreKey
+            pagerState.scrollToPage(restoreIndex)
             delay(50)
             if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
                 onFocusRestored()
@@ -606,9 +728,14 @@ private fun FeaturedCarousel(hub: ServerHub, items: List<MediaItem>, isTv: Boole
             val item = items[page]
             Box(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
                 .background(Surface2)
-                .then(if (page == restoreIndex) Modifier.focusRequester(restoreFocus)
-                      else Modifier)
-                .focusableClickableNoScale(onLongItem?.let { cb -> { cb(item) } }) { onItem(item) }) {
+                .then(when {
+                    page == restoreIndex -> Modifier.focusRequester(restoreFocus)
+                    initialFocusRequester != null && page == 0 ->
+                        Modifier.focusRequester(initialFocusRequester)
+                    else -> Modifier
+                })
+                .focusableClickableNoScale(
+                    onLongItem?.let { cb -> { cb(item) } }) { onItem(item) }) {
                 hub.apiFor(item).wideImageUrl(item, maxWidth = 1280)?.let { url ->
                     SafeAsyncImage(url, item.name, Modifier.matchParentSize(),
                         crossfade = false)
@@ -658,18 +785,28 @@ private fun FeaturedCarousel(hub: ServerHub, items: List<MediaItem>, isTv: Boole
 /** 横版剧照行（继续观看/接下来），焦点恢复机制与 PosterRow 一致。 */
 @Composable
 private fun WidePosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
+                          sectionKey: String = "wide",
                           restoreItemId: String? = null,
                           onFocusRestored: () -> Unit = {},
+                          initialFocusRequester: FocusRequester? = null,
                           onLongItem: ((MediaItem) -> Unit)? = null,
                           onItem: (MediaItem) -> Unit) {
-    val listState = rememberLazyListState()
+    // 行滚动位置跨 LazyColumn 回收保留（saveable），上下进出行
+    // 回到上次聚焦列（enter 重定向到记忆条目），不跳回第一列（A1）
+    val listState = rememberSaveable(sectionKey,
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState() }
     val restoreFocus = remember { FocusRequester() }
-    val targetId = PlayerRemoteLogic.restoreTargetId(
-        restoreItemId, items.map { it.serverKey + "|" + it.id })
+    val memoryFocus = remember { FocusRequester() }
+    var focusedKey by remember(sectionKey) { mutableStateOf<String?>(null) }
+    val keys = items.map { it.serverKey + "|" + it.id }
+    // 恢复目标被移除/刷新没了时落同位置邻居，焦点不丢
+    val targetId = FocusMemoryLogic.fallbackKey(restoreItemId, keys)
+    var restoredFor by remember(sectionKey) { mutableStateOf<String?>(null) }
     LaunchedEffect(items, targetId) {
-        if (targetId != null) {
-            listState.scrollToItem(items.indexOfFirst {
-                it.serverKey + "|" + it.id == targetId })
+        if (targetId != null && restoredFor != targetId) {
+            restoredFor = targetId
+            listState.scrollToItem(keys.indexOf(targetId))
             delay(50)
             if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
                 onFocusRestored()
@@ -677,13 +814,29 @@ private fun WidePosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
         }
     }
     LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.padding(horizontal = 12.dp)) {
-        items(items) { item ->
+        modifier = Modifier.padding(horizontal = 12.dp)
+            .focusProperties {
+                enter = {
+                    val idx = keys.indexOf(focusedKey)
+                    if (FocusMemoryLogic.isVisibleIndex(idx,
+                            listState.layoutInfo.visibleItemsInfo
+                                .map { it.index })) memoryFocus
+                    else FocusRequester.Default
+                }
+            }) {
+        items(items, key = { it.serverKey + "|" + it.id }) { item ->
+            val key = item.serverKey + "|" + item.id
             WidePosterCard(item, hub.apiFor(item).wideImageUrl(item), isTv,
-                requester = if (item.serverKey + "|" + item.id == targetId)
-                    restoreFocus else null,
+                requester = when {
+                    key == targetId -> restoreFocus
+                    key == focusedKey -> memoryFocus
+                    initialFocusRequester != null &&
+                        item == items.firstOrNull() -> initialFocusRequester
+                    else -> null
+                },
                 sourceLabel = hub.sourceLabel(item),
                 onLongClick = onLongItem?.let { cb -> { cb(item) } },
+                onFocused = { focusedKey = key },
             ) { onItem(item) }
         }
     }
@@ -692,14 +845,53 @@ private fun WidePosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
 @Composable
 private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
                       contentPaddingDp: Int = 12,
+                      restoreItemId: String? = null,
+                      onFocusRestored: () -> Unit = {},
                       onLongItem: ((MediaItem) -> Unit)? = null,
                       onItem: (MediaItem) -> Unit) {
-    // 详情页相似推荐等单服务器场景：图片走该连接、无来源角标
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.padding(horizontal = contentPaddingDp.dp)) {
+    // 详情页相似推荐等单服务器场景：图片走该连接、无来源角标；
+    // 焦点记忆与首页行一致（滚动保留、进出行回原列、弹窗关闭回原位）
+    val listState = rememberSaveable(
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState() }
+    val restoreFocus = remember { FocusRequester() }
+    val memoryFocus = remember { FocusRequester() }
+    var focusedKey by remember { mutableStateOf<String?>(null) }
+    val keys = items.map { it.serverKey + "|" + it.id }
+    val targetId = FocusMemoryLogic.fallbackKey(restoreItemId, keys)
+    var restoredFor by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(items, targetId) {
+        if (targetId != null && restoredFor != targetId) {
+            restoredFor = targetId
+            listState.scrollToItem(keys.indexOf(targetId))
+            delay(50)
+            if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
+                onFocusRestored()
+            }
+        }
+    }
+    LazyRow(state = listState,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.padding(horizontal = contentPaddingDp.dp)
+            .focusProperties {
+                enter = {
+                    val idx = keys.indexOf(focusedKey)
+                    if (FocusMemoryLogic.isVisibleIndex(idx,
+                            listState.layoutInfo.visibleItemsInfo
+                                .map { it.index })) memoryFocus
+                    else FocusRequester.Default
+                }
+            }) {
         items(items, key = { it.serverKey + "|" + it.id }) { item ->
+            val key = item.serverKey + "|" + item.id
             PosterCard(item, api.imageUrl(item), isTv,
+                requester = when {
+                    key == targetId -> restoreFocus
+                    key == focusedKey -> memoryFocus
+                    else -> null
+                },
                 onLongClick = onLongItem?.let { cb -> { cb(item) } },
+                onFocused = { focusedKey = key },
             ) { onItem(item) }
         }
     }
@@ -707,21 +899,29 @@ private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
 
 @Composable
 private fun PosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
+                      sectionKey: String = "poster",
                       restoreItemId: String? = null,
                       onFocusRestored: () -> Unit = {},
+                      initialFocusRequester: FocusRequester? = null,
                       contentPaddingDp: Int = 12,
                       onLongItem: ((MediaItem) -> Unit)? = null,
                       onItem: (MediaItem) -> Unit) {
     // 从详情返回时焦点回到原海报：先滚到它（懒列表没滚到就不组合），
-    // 再请求焦点；条目已不在列表时不恢复，焦点交给系统默认落点
-    val listState = rememberLazyListState()
+    // 再请求焦点；原海报已被移除/刷新没了时落同位置邻居（A1）。
+    // 行滚动位置 saveable 保留，上下进出行回到上次聚焦列。
+    val listState = rememberSaveable(sectionKey,
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState() }
     val restoreFocus = remember { FocusRequester() }
-    val targetId = PlayerRemoteLogic.restoreTargetId(
-        restoreItemId, items.map { it.serverKey + "|" + it.id })
+    val memoryFocus = remember { FocusRequester() }
+    var focusedKey by remember(sectionKey) { mutableStateOf<String?>(null) }
+    val keys = items.map { it.serverKey + "|" + it.id }
+    val targetId = FocusMemoryLogic.fallbackKey(restoreItemId, keys)
+    var restoredFor by remember(sectionKey) { mutableStateOf<String?>(null) }
     LaunchedEffect(items, targetId) {
-        if (targetId != null) {
-            listState.scrollToItem(items.indexOfFirst {
-                it.serverKey + "|" + it.id == targetId })
+        if (targetId != null && restoredFor != targetId) {
+            restoredFor = targetId
+            listState.scrollToItem(keys.indexOf(targetId))
             delay(50)
             if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
                 onFocusRestored()
@@ -729,13 +929,29 @@ private fun PosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
         }
     }
     LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier.padding(horizontal = contentPaddingDp.dp)) {
+        modifier = Modifier.padding(horizontal = contentPaddingDp.dp)
+            .focusProperties {
+                enter = {
+                    val idx = keys.indexOf(focusedKey)
+                    if (FocusMemoryLogic.isVisibleIndex(idx,
+                            listState.layoutInfo.visibleItemsInfo
+                                .map { it.index })) memoryFocus
+                    else FocusRequester.Default
+                }
+            }) {
         items(items, key = { it.serverKey + "|" + it.id }) { item ->
+            val key = item.serverKey + "|" + item.id
             PosterCard(item, hub.apiFor(item).imageUrl(item), isTv,
-                requester = if (item.serverKey + "|" + item.id == targetId)
-                    restoreFocus else null,
+                requester = when {
+                    key == targetId -> restoreFocus
+                    key == focusedKey -> memoryFocus
+                    initialFocusRequester != null &&
+                        item == items.firstOrNull() -> initialFocusRequester
+                    else -> null
+                },
                 sourceLabel = hub.sourceLabel(item),
                 onLongClick = onLongItem?.let { cb -> { cb(item) } },
+                onFocused = { focusedKey = key },
             ) { onItem(item) }
         }
     }
@@ -743,6 +959,8 @@ private fun PosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
 
 @Composable
 fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
+                    restoreLibraryKey: String? = null,
+                    onFocusRestored: () -> Unit = {},
                     onLibrary: (LibraryView) -> Unit) {
     // 聚合模式按服务器分组展示全部媒体库；单服务器只显示当前一台
     var groups by remember {
@@ -751,15 +969,27 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
     var unplayedCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
-    // TV 初始焦点落在第一个媒体库卡上，不落左侧导航
+    // TV 初始焦点落第一个媒体库卡（从某库返回时落回那个库，A1），
+    // 不落左侧导航；只抢一次，列表刷新不抢焦点
     val firstLibFocus = remember { FocusRequester() }
+    val restoreLibFocus = remember { FocusRequester() }
+    val memoryLibFocus = remember { FocusRequester() }
+    var focusedLibKey by remember { mutableStateOf<String?>(null) }
     var initialFocusDone by remember { mutableStateOf(false) }
+    val allLibKeys = groups?.flatMap { it.second }
+        ?.map { it.serverKey + "|" + it.id } ?: emptyList()
+    val restoreLibTarget = FocusMemoryLogic.fallbackKey(
+        restoreLibraryKey, allLibKeys)
     LaunchedEffect(groups, isTv) {
         if (isTv && !initialFocusDone &&
             groups?.any { it.second.isNotEmpty() } == true) {
             initialFocusDone = true
             delay(80)
-            runCatching { firstLibFocus.requestFocus() }
+            runCatching {
+                if (restoreLibTarget != null) restoreLibFocus.requestFocus()
+                else firstLibFocus.requestFocus()
+            }
+            if (restoreLibTarget != null) onFocusRestored()
         }
     }
     LaunchedEffect(reload, hub) {
@@ -808,9 +1038,23 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
                     color = TextDim, fontSize = 13.sp)
             }
             Spacer(Modifier.height(16.dp))
+            val gridState = rememberSaveable(
+                saver = androidx.compose.foundation.lazy.grid
+                    .LazyGridState.Saver) {
+                androidx.compose.foundation.lazy.grid.LazyGridState() }
             LazyVerticalGrid(GridCells.Adaptive(if (isTv) 220.dp else 160.dp),
+                state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.focusProperties {
+                    enter = {
+                        if (focusedLibKey != null &&
+                            gridState.layoutInfo.visibleItemsInfo
+                                .any { it.key == focusedLibKey })
+                            memoryLibFocus
+                        else FocusRequester.Default
+                    }
+                }) {
                 groups!!.forEach { (account, libs) ->
                     if (hub.isAggregating) {
                         item(span = { GridItemSpan(maxLineSpan) },
@@ -832,10 +1076,19 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
                             imageUrl = hub.apiFor(lib).libraryImageUrl(lib),
                             isTv = isTv,
                             fillWidth = true,
-                            requester = if (lib == groups!!
+                            requester = when {
+                                lib.serverKey + "|" + lib.id ==
+                                    restoreLibTarget -> restoreLibFocus
+                                lib.serverKey + "|" + lib.id ==
+                                    focusedLibKey -> memoryLibFocus
+                                lib == groups!!
                                     .firstOrNull { it.second.isNotEmpty() }
-                                    ?.second?.firstOrNull())
-                                firstLibFocus else null,
+                                    ?.second?.firstOrNull() -> firstLibFocus
+                                else -> null
+                            },
+                            onFocused = {
+                                focusedLibKey = lib.serverKey + "|" + lib.id
+                            },
                         ) { onLibrary(lib) }
                     }
                 }
@@ -866,7 +1119,9 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
     // 查询代次：切换排序/筛选后，旧请求的结果直接丢弃，不串页
     val generation = remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
-    val gridState = rememberLazyGridState()
+    val gridState = rememberSaveable(library.id,
+        saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver) {
+        androidx.compose.foundation.lazy.grid.LazyGridState() }
     val query = LibraryQuery(sort = sort, filter = filter, year = year)
     val hasMore = total != null &&
         LibraryPaging.hasMore(nextStart, total!!, lastPageSize)
@@ -942,17 +1197,25 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
         }
     }
 
-    // 从详情返回时焦点回到原海报：只恢复一次，分页追加/切换筛选不抢焦点
+    // 从详情返回/弹窗关闭时焦点回到原海报；原海报已不在当前列表
+    // （筛选变化/被删）时落第一张，焦点不丢到导航（A1）。
+    // 同一恢复目标只处理一次，分页追加不抢焦点。
     val restoreFocus = remember { FocusRequester() }
-    var restoreDone by remember { mutableStateOf(false) }
-    val targetId = if (restoreDone) null else PlayerRemoteLogic.restoreTargetId(
-        restoreItemId, items.map { it.id })
+    val memoryFocus = remember { FocusRequester() }
+    var focusedItemId by remember { mutableStateOf<String?>(null) }
+    var internalRestoreId by remember { mutableStateOf<String?>(null) }
+    var restoredFor by remember { mutableStateOf<String?>(null) }
+    val effectiveRestoreId = internalRestoreId ?: restoreItemId
+    val targetId = if (restoredFor == effectiveRestoreId) null
+        else FocusMemoryLogic.fallbackKey(
+            effectiveRestoreId, items.map { it.id })
     LaunchedEffect(items, targetId) {
-        if (targetId != null) {
-            restoreDone = true
+        if (targetId != null && effectiveRestoreId != null) {
+            restoredFor = effectiveRestoreId
             gridState.scrollToItem(items.indexOfFirst { it.id == targetId })
             delay(50)
             if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
+                internalRestoreId = null
                 onFocusRestored()
             }
         }
@@ -963,14 +1226,14 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
     var initialFocusDone by remember { mutableStateOf(false) }
     LaunchedEffect(items, isTv) {
         if (isTv && !initialFocusDone && items.isNotEmpty() &&
-            restoreItemId == null) {
+            effectiveRestoreId == null) {
             initialFocusDone = true
             delay(80)
             runCatching { firstItemFocus.requestFocus() }
         }
     }
-    // 用户主动切换排序/筛选/年份后不再做焦点恢复
-    fun userChangedQuery() { restoreDone = true }
+    // 用户主动切换排序/筛选/年份后不再做焦点恢复（焦点留在 Chip 上）
+    fun userChangedQuery() { restoredFor = effectiveRestoreId }
     var menuItem by remember { mutableStateOf<MediaItem?>(null) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -1031,16 +1294,26 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.weight(1f)) {
+                modifier = Modifier.weight(1f).focusProperties {
+                    enter = {
+                        if (focusedItemId != null &&
+                            gridState.layoutInfo.visibleItemsInfo
+                                .any { it.key == focusedItemId })
+                            memoryFocus
+                        else FocusRequester.Default
+                    }
+                }) {
                 items(items, key = { it.id }) { item ->
                     PosterCard(item, api.imageUrl(item), isTv, fillWidth = true,
                         requester = when {
                             item.id == targetId -> restoreFocus
+                            item.id == focusedItemId -> memoryFocus
                             item == items.firstOrNull() &&
-                                restoreItemId == null -> firstItemFocus
+                                effectiveRestoreId == null -> firstItemFocus
                             else -> null
                         },
                         onLongClick = { menuItem = item },
+                        onFocused = { focusedItemId = item.id },
                     ) { onItem(item) }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -1069,8 +1342,10 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
         }
     }
     menuItem?.let { target ->
-        ItemQuickMenu(api, target, onDismiss = { menuItem = null },
-            onOpenDetail = { onItem(it) })
+        ItemQuickMenu(api, target, onDismiss = {
+            menuItem = null
+            internalRestoreId = target.id
+        }, onOpenDetail = { menuItem = null; onItem(it) })
     }
 }
 
@@ -1096,11 +1371,35 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
                    isTv: Boolean, onItem: (MediaItem) -> Unit,
                    onBack: () -> Unit) {
     val firstFocus = remember { FocusRequester() }
+    val restoreFocus = remember { FocusRequester() }
+    val memoryFocus = remember { FocusRequester() }
+    var focusedKey by remember { mutableStateOf<String?>(null) }
+    var restoreId by remember { mutableStateOf<String?>(null) }
+    var restoredFor by remember { mutableStateOf<String?>(null) }
     var menuItem by remember { mutableStateOf<MediaItem?>(null) }
+    val keys = items.map { it.serverKey + "|" + it.id }
+    val targetId = if (restoredFor == restoreId) null
+        else FocusMemoryLogic.fallbackKey(restoreId, keys)
+    // TV 初始焦点只落一次第一张；列表刷新/弹窗关闭不抢回第一张（A1）
+    var initialFocusDone by remember { mutableStateOf(false) }
     LaunchedEffect(isTv, items) {
-        if (isTv && items.isNotEmpty()) {
+        if (isTv && !initialFocusDone && items.isNotEmpty()) {
+            initialFocusDone = true
             delay(80)
             runCatching { firstFocus.requestFocus() }
+        }
+    }
+    val gridState = rememberSaveable(title,
+        saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver) {
+        androidx.compose.foundation.lazy.grid.LazyGridState() }
+    LaunchedEffect(items, targetId) {
+        if (targetId != null && restoreId != null) {
+            restoredFor = restoreId
+            gridState.scrollToItem(keys.indexOf(targetId))
+            delay(50)
+            if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
+                restoreId = null
+            }
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -1118,16 +1417,31 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
         } else {
             LazyVerticalGrid(
                 GridCells.Adaptive(posterCellDp(isTv)),
+                state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.weight(1f)) {
+                modifier = Modifier.weight(1f).focusProperties {
+                    enter = {
+                        if (focusedKey != null &&
+                            gridState.layoutInfo.visibleItemsInfo
+                                .any { it.key == focusedKey })
+                            memoryFocus
+                        else FocusRequester.Default
+                    }
+                }) {
                 items(items, key = { it.serverKey + "|" + it.id }) { item ->
+                    val key = item.serverKey + "|" + item.id
                     PosterCard(item, hub.apiFor(item).imageUrl(item), isTv,
                         fillWidth = true,
                         sourceLabel = hub.sourceLabel(item),
-                        requester = if (item == items.firstOrNull())
-                            firstFocus else null,
+                        requester = when {
+                            key == targetId -> restoreFocus
+                            key == focusedKey -> memoryFocus
+                            item == items.firstOrNull() -> firstFocus
+                            else -> null
+                        },
                         onLongClick = { menuItem = item },
+                        onFocused = { focusedKey = key },
                     ) { onItem(item) }
                 }
             }
@@ -1135,8 +1449,11 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
     }
     menuItem?.let { target ->
         ItemQuickMenu(hub.apiFor(target), target,
-            onDismiss = { menuItem = null },
-            onOpenDetail = { onItem(it) })
+            onDismiss = {
+                menuItem = null
+                restoreId = target.serverKey + "|" + target.id
+            },
+            onOpenDetail = { menuItem = null; onItem(it) })
     }
 }
 
@@ -1321,6 +1638,16 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
     var selectedSource by remember(itemId) { mutableStateOf(0) }
     var reload by remember { mutableStateOf(0) }
     var onlineSubtitleDialog by remember(itemId) { mutableStateOf(false) }
+    // 在线字幕弹窗关闭后焦点回字幕图标按钮（A1）
+    val subtitleButtonFocus = remember { FocusRequester() }
+    val detailScope = rememberCoroutineScope()
+    fun closeSubtitleDialog() {
+        onlineSubtitleDialog = false
+        detailScope.launch {
+            delay(60)
+            runCatching { subtitleButtonFocus.requestFocus() }
+        }
+    }
     var subtitleSavedHint by remember(itemId) { mutableStateOf<String?>(null) }
     val detailContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(itemId, reload) {
@@ -1429,7 +1756,8 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                             DownloadManager.init(detailContext)
                             DownloadManager.enqueue(api, current, source)
                         }
-DetailIconButton(Icons.Filled.Subtitles, "在线字幕", selected = false) {
+DetailIconButton(Icons.Filled.Subtitles, "在线字幕", selected = false,
+                            requester = subtitleButtonFocus) {
                             onlineSubtitleDialog = true
                         }
                     }
@@ -1439,9 +1767,9 @@ DetailIconButton(Icons.Filled.Subtitles, "在线字幕", selected = false) {
                     }
                     if (onlineSubtitleDialog) {
                         OnlineSubtitleDialog(current,
-                            onDismiss = { onlineSubtitleDialog = false }
+                            onDismiss = { closeSubtitleDialog() }
                         ) { file, result ->
-                            onlineSubtitleDialog = false
+                            closeSubtitleDialog()
                             // 本条目记住下载好的文件直接用；整季记住在线
                             // 选择，下一集播放时自动搜最佳匹配
                             val settings = PlayerSettings(detailContext)
@@ -1497,6 +1825,7 @@ DetailIconButton(Icons.Filled.Subtitles, "在线字幕", selected = false) {
 private fun DetailIconButton(icon: ImageVector, label: String,
                              selected: Boolean, enabled: Boolean = true,
                              badge: String? = null,
+                             requester: FocusRequester? = null,
                              onClick: () -> Unit) {
     Box(contentAlignment = Alignment.TopEnd) {
         Box(
@@ -1506,6 +1835,8 @@ private fun DetailIconButton(icon: ImageVector, label: String,
             Modifier.size(44.dp)
                 .clip(androidx.compose.foundation.shape.CircleShape)
                 .background(if (selected) Accent else Surface2)
+                .then(if (requester != null)
+                    Modifier.focusRequester(requester) else Modifier)
                 .focusableClickable { if (enabled) onClick() },
             contentAlignment = Alignment.Center,
         ) {
@@ -1723,11 +2054,16 @@ private fun SimilarRow(api: EmbyApi, similar: List<MediaItem>, isTv: Boolean,
     Text("相似推荐", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 17.sp)
     Spacer(Modifier.height(10.dp))
     var menuItem by remember { mutableStateOf<MediaItem?>(null) }
+    var restoreId by remember { mutableStateOf<String?>(null) }
     PosterRow(api, similar, isTv, contentPaddingDp = 0,
+        restoreItemId = restoreId,
+        onFocusRestored = { restoreId = null },
         onLongItem = { menuItem = it }) { onItem(it) }
     menuItem?.let { target ->
-        ItemQuickMenu(api, target, onDismiss = { menuItem = null },
-            onOpenDetail = { onItem(it) })
+        ItemQuickMenu(api, target, onDismiss = {
+            menuItem = null
+            restoreId = target.serverKey + "|" + target.id
+        }, onOpenDetail = { menuItem = null; onItem(it) })
     }
 }
 
@@ -1750,6 +2086,18 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
     var selectedSeasonId by remember { mutableStateOf<String?>(null) }
     // 多版本集：点集后先选版本再播放/投屏
     var pendingEpisode by remember { mutableStateOf<Pair<MediaItem, Boolean>?>(null) }
+    // 版本弹窗关闭后焦点回被点的那一集（A1）
+    val episodeFocusRequesters = remember {
+        mutableMapOf<String, FocusRequester>() }
+    val seriesScope = rememberCoroutineScope()
+    fun closeVersionDialog(ep: MediaItem) {
+        pendingEpisode = null
+        seriesScope.launch {
+            delay(60)
+            runCatching {
+                episodeFocusRequesters[ep.id]?.requestFocus() }
+        }
+    }
 
     LaunchedEffect(series.id, reload) {
         error = null
@@ -1900,6 +2248,8 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                     }
                     seasonEpisodes.forEach { ep ->
                         EpisodeRow(api, ep, isTv,
+                            requester = episodeFocusRequesters
+                                .getOrPut(ep.id) { FocusRequester() },
                             onClick = { playEpisode(ep, cast = false) },
                             onRestart = {
                                 playEpisode(DetailLogic.restartItem(ep),
@@ -1918,7 +2268,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
         // 版本条目遥控器可聚焦，打开时焦点先落第一条
         val firstVersionFocus = remember(ep.id) { FocusRequester() }
         AlertDialog(
-            onDismissRequest = { pendingEpisode = null },
+            onDismissRequest = { closeVersionDialog(ep) },
             title = { Text("选择版本 · ${episodeLabel(ep)}") },
             text = {
                 LaunchedEffect(ep.id) {
@@ -1942,7 +2292,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { pendingEpisode = null }) { Text("取消") }
+                TextButton(onClick = { closeVersionDialog(ep) }) { Text("取消") }
             },
         )
     }
@@ -1964,6 +2314,7 @@ private fun episodeLabel(ep: MediaItem): String {
  */
 @Composable
 private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
+                       requester: FocusRequester? = null,
                        onClick: () -> Unit, onRestart: () -> Unit) {
     val epContext = androidx.compose.ui.platform.LocalContext.current
     val hideSpoiler = remember(ep.id) {
@@ -1975,10 +2326,21 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
     // 本行状态副本：长按菜单标已看/取消后即时刷新本行，不重拉整季
     var epState by remember(ep.id) { mutableStateOf(ep) }
     val scope = rememberCoroutineScope()
+    // 长按菜单关闭后焦点回本集行（A1）；外部 requester 供版本弹窗回位
+    val ownFocus = remember(ep.id) { FocusRequester() }
+    val cardFocus = requester ?: ownFocus
+    fun closeMenu() {
+        showMenu = false
+        scope.launch {
+            delay(60)
+            runCatching { cardFocus.requestFocus() }
+        }
+    }
     val epSource = ep.mediaSources.firstOrNull()
     val epDownload = DownloadManager.entryFor(ep.serverKey, ep.id, epSource?.id)
     Column {
-        FocusableCard(onClick = onClick, onLongClick = { showMenu = true }) {
+        FocusableCard(modifier = Modifier.focusRequester(cardFocus),
+            onClick = onClick, onLongClick = { showMenu = true }) {
             Row(Modifier.fillMaxWidth().padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(if (isTv) 190.dp else 140.dp)
@@ -2054,7 +2416,7 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
     if (showMenu) {
         val firstFocus = remember(ep.id) { FocusRequester() }
         AlertDialog(
-            onDismissRequest = { showMenu = false },
+            onDismissRequest = { closeMenu() },
             title = { Text(episodeLabel(epState).ifBlank { epState.name }) },
             text = {
                 LaunchedEffect(ep.id) {
@@ -2105,7 +2467,7 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
                             else -> "下载本集"
                         },
                         selected = epDownload?.status == DownloadStatus.Done) {
-                        showMenu = false
+                        closeMenu()
                         DownloadManager.init(epContext)
                         DownloadManager.enqueue(api, ep, epSource)
                         menuHint = "已加入下载，可在「下载」页查看进度"
@@ -2114,7 +2476,7 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { showMenu = false }) { Text("取消") }
+                TextButton(onClick = { closeMenu() }) { Text("取消") }
             },
         )
     }
@@ -2149,6 +2511,13 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
     var loadMoreError by remember { mutableStateOf<String?>(null) }
     var searchedTerm by remember { mutableStateOf("") }
     var menuItem by remember { mutableStateOf<MediaItem?>(null) }
+    // 弹窗关闭焦点回原结果海报（A1）；结果刷新时原条目没了落第一条
+    val restoreFocus = remember { FocusRequester() }
+    var restoreId by remember { mutableStateOf<String?>(null) }
+    var restoredFor by remember { mutableStateOf<String?>(null) }
+    val searchListState = rememberSaveable(
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState() }
     var hasSearched by remember { mutableStateOf(false) }
     // 已发起搜索的词：防抖到期时与它相同就不再重复搜（点搜索/联想已搜过）
     var pendingTerm by remember { mutableStateOf<String?>(null) }
@@ -2411,7 +2780,21 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
                     Spacer(Modifier.height(8.dp))
                 }
                 val columns = if (isTv) 6 else 3
-                LazyColumn(Modifier.weight(1f)) {
+                val restoreTarget = if (restoredFor == restoreId) null
+                    else FocusMemoryLogic.fallbackKey(restoreId,
+                        items.map { it.serverKey + "|" + it.id })
+                LaunchedEffect(items, restoreTarget) {
+                    if (restoreTarget != null && restoreId != null) {
+                        restoredFor = restoreId
+                        delay(50)
+                        if (runCatching {
+                                restoreFocus.requestFocus() }.isSuccess) {
+                            restoreId = null
+                        }
+                    }
+                }
+                LazyColumn(state = searchListState,
+                    modifier = Modifier.weight(1f)) {
                     results.groups.forEach { group ->
                         item(key = "header-${group.key}") {
                             Text("${group.title}（${group.items.size}）",
@@ -2429,6 +2812,10 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
                                         PosterCard(item,
                                             hub.apiFor(item).imageUrl(item),
                                             isTv, fillWidth = true,
+                                            requester = if (
+                                                item.serverKey + "|" +
+                                                    item.id == restoreTarget)
+                                                restoreFocus else null,
                                             sourceLabel = hub.sourceLabel(item),
                                             onLongClick = { menuItem = item },
                                         ) { openItem(item) }
@@ -2499,8 +2886,11 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
     }
     menuItem?.let { target ->
         ItemQuickMenu(hub.apiFor(target), target,
-            onDismiss = { menuItem = null },
-            onOpenDetail = { openItem(it) })
+            onDismiss = {
+                menuItem = null
+                restoreId = target.serverKey + "|" + target.id
+            },
+            onOpenDetail = { menuItem = null; openItem(it) })
     }
 }
 
@@ -2793,6 +3183,16 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         var renameTarget by remember { mutableStateOf<SavedServer?>(null) }
         var renameText by remember { mutableStateOf("") }
         var deleteTarget by remember { mutableStateOf<SavedServer?>(null) }
+        // 改名/删除弹窗关闭后焦点回原按钮（A1）
+        val serverButtonFocus = remember {
+            mutableMapOf<String, FocusRequester>() }
+        val settingsScope = rememberCoroutineScope()
+        fun returnServerFocus(key: String) {
+            settingsScope.launch {
+                delay(60)
+                runCatching { serverButtonFocus[key]?.requestFocus() }
+            }
+        }
         StaticCard {
             Column(Modifier.fillMaxWidth().padding(18.dp)) {
                 Text("服务器", color = TextMain, fontSize = 16.sp,
@@ -2870,10 +3270,17 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             TextButton(onClick = {
                                 renameTarget = account
                                 renameText = account.displayName ?: ""
-                            }) { Text("改备注名", color = TextDim) }
+                            }, modifier = Modifier.focusRequester(
+                                serverButtonFocus.getOrPut(
+                                    "rename-${account.key}") {
+                                    FocusRequester() })) {
+                                Text("改备注名", color = TextDim) }
                             TextButton(onClick = {
                                 deleteTarget = account
-                            }) {
+                            }, modifier = Modifier.focusRequester(
+                                serverButtonFocus.getOrPut(
+                                    "delete-${account.key}") {
+                                    FocusRequester() })) {
                                 Text("删除", color = Color(0xFFFF7A7A))
                             }
                         }
@@ -2894,7 +3301,10 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         ConfigSyncCard(onSynced = onConfigSynced)
         renameTarget?.let { target ->
             AlertDialog(
-                onDismissRequest = { renameTarget = null },
+                onDismissRequest = {
+                    renameTarget = null
+                    returnServerFocus("rename-${target.key}")
+                },
                 title = { Text("服务器备注名") },
                 text = {
                     OutlinedTextField(renameText, { renameText = it },
@@ -2907,10 +3317,14 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                         onRenameServer(target.key,
                             renameText.trim().ifBlank { null })
                         renameTarget = null
+                        returnServerFocus("rename-${target.key}")
                     }) { Text("保存") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { renameTarget = null }) {
+                    TextButton(onClick = {
+                        renameTarget = null
+                        returnServerFocus("rename-${target.key}")
+                    }) {
                         Text("取消")
                     }
                 },
@@ -2918,7 +3332,10 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         }
         deleteTarget?.let { target ->
             AlertDialog(
-                onDismissRequest = { deleteTarget = null },
+                onDismissRequest = {
+                    deleteTarget = null
+                    returnServerFocus("delete-${target.key}")
+                },
                 title = { Text("删除这个服务器账号？") },
                 text = {
                     Text("「${target.title} · ${target.session.userName}」" +
@@ -2932,10 +3349,15 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     TextButton(onClick = {
                         onRemoveServer(target.key)
                         deleteTarget = null
+                        // 账号已删：焦点回添加服务器附近的改名位不存在，
+                        // 交给系统默认落点，不强行请求已消失的按钮
                     }) { Text("删除", color = Color(0xFFFF7A7A)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { deleteTarget = null }) {
+                    TextButton(onClick = {
+                        deleteTarget = null
+                        returnServerFocus("delete-${target.key}")
+                    }) {
                         Text("取消")
                     }
                 },
@@ -2956,6 +3378,15 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 mutableStateOf(playerSettings.seedColor)
             }
             var showCustomColor by remember { mutableStateOf(false) }
+            val customColorFocus = remember { FocusRequester() }
+            val appearanceScope = rememberCoroutineScope()
+            fun closeCustomColor() {
+                showCustomColor = false
+                appearanceScope.launch {
+                    delay(60)
+                    runCatching { customColorFocus.requestFocus() }
+                }
+            }
             Column(Modifier.fillMaxWidth().padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.background(Accent.copy(alpha = 0.15f),
@@ -3046,7 +3477,8 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Chip("自定义选色…", selected = false) {
+                Chip("自定义选色…", selected = false,
+                    requester = customColorFocus) {
                     showCustomColor = true
                 }
                 if (showCustomColor) {
@@ -3056,7 +3488,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                                 SeedColorLogic.hueOf(seedColor) else 210f)
                     }
                     AlertDialog(
-                        onDismissRequest = { showCustomColor = false },
+                        onDismissRequest = { closeCustomColor() },
                         title = { Text("自定义种子色") },
                         text = {
                             Column(
@@ -3083,13 +3515,13 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                                 seedColor =
                                     SeedColorLogic.seedFromHue(hue)
                                 playerSettings.seedColor = seedColor
-                                showCustomColor = false
+                                closeCustomColor()
                                 onThemeChange()
                             }) { Text("使用这个颜色") }
                         },
                         dismissButton = {
                             TextButton(onClick = {
-                                showCustomColor = false
+                                closeCustomColor()
                             }) { Text("取消") }
                         },
                     )
@@ -3465,6 +3897,13 @@ fun HistoryScreen(hub: ServerHub, isTv: Boolean,
     var reload by remember { mutableStateOf(0) }
     var menuItem by remember { mutableStateOf<MediaItem?>(null) }
     val firstFocus = remember { FocusRequester() }
+    val restoreFocus = remember { FocusRequester() }
+    var restoreId by remember { mutableStateOf<String?>(null) }
+    var restoredFor by remember { mutableStateOf<String?>(null) }
+    var initialFocusDone by remember { mutableStateOf(false) }
+    val historyListState = rememberSaveable(
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState() }
     LaunchedEffect(reload, hub) {
         error = null
         val perServer = coroutineScope {
@@ -3486,10 +3925,25 @@ fun HistoryScreen(hub: ServerHub, isTv: Boolean,
                 successes.flatMap { it.getOrDefault(emptyList()) }, today)
         }
     }
+    // 初始焦点只落一次第一条；刷新/弹窗关闭不抢回第一条（A1）
     LaunchedEffect(entries, isTv) {
-        if (isTv && !entries.isNullOrEmpty()) {
+        if (isTv && !initialFocusDone && !entries.isNullOrEmpty()) {
+            initialFocusDone = true
             delay(80)
             runCatching { firstFocus.requestFocus() }
+        }
+    }
+    val historyRestoreTarget = if (restoredFor == restoreId) null
+        else FocusMemoryLogic.fallbackKey(restoreId,
+            entries?.map { it.representative.serverKey + "|" +
+                it.representative.id } ?: emptyList())
+    LaunchedEffect(entries, historyRestoreTarget) {
+        if (historyRestoreTarget != null && restoreId != null) {
+            restoredFor = restoreId
+            delay(50)
+            if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
+                restoreId = null
+            }
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -3504,7 +3958,8 @@ fun HistoryScreen(hub: ServerHub, isTv: Boolean,
             entries!!.isEmpty() -> Text(
                 "还没有观看记录。看一部片或一集剧，这里就会出现。",
                 color = TextDim, fontSize = 14.sp)
-            else -> LazyColumn(Modifier.weight(1f)) {
+            else -> LazyColumn(state = historyListState,
+                modifier = Modifier.weight(1f)) {
                 var lastLabel: String? = null
                 entries!!.forEachIndexed { index, entry ->
                     if (entry.dateLabel != lastLabel) {
@@ -3519,9 +3974,14 @@ fun HistoryScreen(hub: ServerHub, isTv: Boolean,
                     item(key = entry.key) {
                         val rep = entry.representative
                         FocusableCard(
-                            modifier = if (index == 0)
-                                Modifier.focusRequester(firstFocus)
-                                else Modifier,
+                            modifier = when {
+                                rep.serverKey + "|" + rep.id ==
+                                    historyRestoreTarget ->
+                                    Modifier.focusRequester(restoreFocus)
+                                index == 0 ->
+                                    Modifier.focusRequester(firstFocus)
+                                else -> Modifier
+                            },
                             onClick = {
                                 if (entry.episodeCount > 0) onSeries(rep)
                                 else onItem(rep)
@@ -3583,8 +4043,11 @@ fun HistoryScreen(hub: ServerHub, isTv: Boolean,
     }
     menuItem?.let { target ->
         ItemQuickMenu(hub.apiFor(target), target,
-            onDismiss = { menuItem = null },
-            onOpenDetail = { onItem(it) })
+            onDismiss = {
+                menuItem = null
+                restoreId = target.serverKey + "|" + target.id
+            },
+            onOpenDetail = { menuItem = null; onItem(it) })
     }
 }
 
@@ -3593,6 +4056,12 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                     onPlay: (MediaItem, MediaSource?) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { DownloadManager.init(context) }
+    // 删除当前聚焦条目后焦点落邻居条目，不丢到导航（A1）
+    val entryFocus = remember { mutableMapOf<String, FocusRequester>() }
+    val downloadsScope = rememberCoroutineScope()
+    val downloadsListState = rememberSaveable(
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState() }
     Column(Modifier.fillMaxSize().padding(20.dp)) {
         Text("离线下载", color = TextMain, fontSize = 26.sp,
             fontWeight = FontWeight.Bold)
@@ -3605,7 +4074,8 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
             Text("还没有下载。去任意电影详情页点「下载」试试。",
                 color = TextDim, fontSize = 15.sp)
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(state = downloadsListState,
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(DownloadManager.entries, key = { it.key }) { entry ->
                 StaticCard {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -3652,8 +4122,22 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                                 }) { Text("继续下载") }
                             }
                             TextButton(onClick = {
+                                val neighbor = FocusMemoryLogic
+                                    .neighborAfterRemoval(
+                                        DownloadManager.entries
+                                            .map { it.key }, entry.key)
                                 DownloadManager.delete(entry.key)
-                            }) {
+                                if (neighbor != null) {
+                                    downloadsScope.launch {
+                                        delay(60)
+                                        runCatching {
+                                            entryFocus[neighbor]
+                                                ?.requestFocus() }
+                                    }
+                                }
+                            }, modifier = Modifier.focusRequester(
+                                entryFocus.getOrPut(entry.key) {
+                                    FocusRequester() })) {
                                 Text("删除",
                                     color = androidx.compose.ui.graphics
                                         .Color(0xFFFF7A7A))

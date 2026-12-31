@@ -283,6 +283,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     val subtitleButtonFocus = remember { FocusRequester() }
     val retryButtonFocus = remember { FocusRequester() }
     val episodeButtonFocus = remember { FocusRequester() }
+    val chapterButtonFocus = remember { FocusRequester() }
     val nextPlayButtonFocus = remember { FocusRequester() }
     val skipButtonFocus = remember { FocusRequester() }
     var focusButtonsOnShow by remember { mutableStateOf(isTv) }
@@ -1192,6 +1193,17 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             runCatching { episodeButtonFocus.requestFocus() }
         }
     }
+    // 章节面板关闭后焦点回「章节」按钮（与音轨/选集一致，A1）
+    var chapterDialogOpened by remember { mutableStateOf(false) }
+    LaunchedEffect(chapterDialog) {
+        if (chapterDialog) chapterDialogOpened = true
+        else if (chapterDialogOpened) {
+            chapterDialogOpened = false
+            controlsInteraction++
+            delay(50)
+            runCatching { chapterButtonFocus.requestFocus() }
+        }
+    }
     // 播放失败时 TV 焦点落到「重试」，遥控器可直接确认
     LaunchedEffect(error) {
         if (error != null && isTv) {
@@ -1706,7 +1718,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                             }
                         }
                         if (itemChapters.isNotEmpty()) {
-                            PlayerIconButton(Icons.Filled.Bookmarks, "章节") {
+                            PlayerIconButton(Icons.Filled.Bookmarks, "章节",
+                                requester = chapterButtonFocus) {
                                 chapterDialog = true
                                 controlsInteraction++
                             }

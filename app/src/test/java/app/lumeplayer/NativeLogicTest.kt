@@ -34,6 +34,7 @@ import app.lumeplayer.data.SyncEndpointLogic
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.player.CastLogic
 import app.lumeplayer.ui.AnimationLogic
+import app.lumeplayer.ui.FocusMemoryLogic
 import app.lumeplayer.data.SearchResults
 import app.lumeplayer.data.SearchGroup
 import app.lumeplayer.data.LibrarySort
@@ -2080,5 +2081,30 @@ class NativeLogicTest {
             "{\"a\":{\"t\":\"b\",\"v\":false},\"b\":{\"t\":\"i\",\"v\":3}}")
         assertTrue(merged.contains("\"v\":true"))
         assertTrue(merged.contains("\"b\""))
+    }
+
+    @Test fun focusMemoryLogic() {
+        val keys = listOf("a", "b", "c")
+        // 原条目还在：回原位；没了：落同位置邻居（钳制）；空列表/无意图：null
+        assertEquals("b", FocusMemoryLogic.fallbackKey("b", keys))
+        assertEquals("b", FocusMemoryLogic.fallbackKey("x", keys, 1))
+        assertEquals("c", FocusMemoryLogic.fallbackKey("x", keys, 99))
+        assertEquals("a", FocusMemoryLogic.fallbackKey("x", keys, -3))
+        assertEquals(null, FocusMemoryLogic.fallbackKey(null, keys))
+        assertEquals(null, FocusMemoryLogic.fallbackKey("a", emptyList()))
+        // 移除后邻居：下一个优先，末尾落上一个，只剩一个返回 null
+        assertEquals("c", FocusMemoryLogic.neighborAfterRemoval(keys, "b"))
+        assertEquals("b", FocusMemoryLogic.neighborAfterRemoval(keys, "c"))
+        assertEquals(null,
+            FocusMemoryLogic.neighborAfterRemoval(listOf("a"), "a"))
+        assertEquals("a", FocusMemoryLogic.neighborAfterRemoval(keys, "x"))
+        // 行间保持列：同列，目标行更短钳到末列，空行 -1
+        assertEquals(2, FocusMemoryLogic.columnIndex(2, 5))
+        assertEquals(1, FocusMemoryLogic.columnIndex(4, 2))
+        assertEquals(-1, FocusMemoryLogic.columnIndex(0, 0))
+        // 可见区间判定
+        assertTrue(FocusMemoryLogic.isVisibleIndex(3, listOf(2, 3, 4)))
+        assertTrue(!FocusMemoryLogic.isVisibleIndex(9, listOf(2, 3, 4)))
+        assertTrue(!FocusMemoryLogic.isVisibleIndex(-1, listOf(0, 1)))
     }
 }

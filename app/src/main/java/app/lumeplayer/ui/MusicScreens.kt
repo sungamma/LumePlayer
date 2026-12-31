@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.Alignment
@@ -230,7 +231,11 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
             }
             tab == MusicTab.Songs -> {
                 val songs = items.orEmpty()
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LazyColumn(state = rememberSaveable(tab,
+                    saver = androidx.compose.foundation.lazy
+                        .LazyListState.Saver) {
+                    androidx.compose.foundation.lazy.LazyListState() },
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     itemsIndexed(songs,
                         key = { index, it ->
                             MusicLogic.lazyKey("song", index, it) },
@@ -252,6 +257,11 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                 val cards = items.orEmpty()
                 LazyVerticalGrid(
                     GridCells.Adaptive(if (isTv) 180.dp else 140.dp),
+                    state = rememberSaveable(tab,
+                        saver = androidx.compose.foundation.lazy.grid
+                            .LazyGridState.Saver) {
+                        androidx.compose.foundation.lazy.grid
+                            .LazyGridState() },
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     gridItems(cards.withIndex().toList(),
