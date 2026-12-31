@@ -7,6 +7,7 @@ import app.lumeplayer.data.DownloadStatus
 import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.QuickMenuLogic
+import app.lumeplayer.data.ResumeLogic
 import app.lumeplayer.data.EmbyApi
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.MediaItem
@@ -2125,5 +2126,41 @@ class NativeLogicTest {
         assertEquals(0.8f, SkeletonLogic.pulseAlpha(0.5f), 0.001f)
         assertEquals(0.45f, SkeletonLogic.pulseAlpha(1f), 0.001f)
         assertEquals(0.45f, SkeletonLogic.pulseAlpha(-1f), 0.001f)
+    }
+
+    @Test fun resumeRemoveLogic() {
+        val ep = MediaItem(id = "e1", name = "第1集", type = "Episode",
+            seriesId = "s1", serverKey = "srv")
+        val movie = MediaItem(id = "m1", name = "电影", type = "Movie",
+            serverKey = "srv")
+        // 单集按整剧隐藏，电影按自身；带服务器区分
+        assertEquals("srv|s1", ResumeLogic.keyFor(ep))
+        assertEquals("srv|m1", ResumeLogic.keyFor(movie))
+        // 编解码容错去重、增删
+        assertEquals(listOf("a", "b"),
+            ResumeLogic.decode("a\n b \na\n\n"))
+        assertEquals(listOf("b", "a"),
+            ResumeLogic.addHidden(listOf("a", "b"), "a"))
+        assertEquals(listOf("a"),
+            ResumeLogic.removeHidden(listOf("a", "b"), "b"))
+        // 过滤继续观看：隐藏的剧整部不出现，其它保留
+        val ep2 = ep.copy(id = "e2")
+        assertEquals(listOf(movie), ResumeLogic.filterVisible(
+            listOf(ep, ep2, movie), listOf("srv|s1")))
+        assertEquals(listOf(ep, movie), ResumeLogic.filterVisible(
+            listOf(ep, movie), emptyList()))
+        // 首页板块移除：resume/nextup 同条目去掉，空板块消失，其它行不动
+        val sections = listOf(
+            HomeSection("resume", "继续观看", listOf(ep, movie)),
+            HomeSection("nextup", "接下来", listOf(ep)),
+            HomeSection("favorites", "收藏", listOf(ep)))
+        val after = ResumeLogic.removeFromSections(sections, ep)
+        assertEquals(listOf("resume", "favorites"), after.map { it.key })
+        assertEquals(listOf(movie), after[0].items)
+        // 长按菜单移除入口只在继续观看语境给
+        assertTrue(QuickMenuLogic.canRemoveFromResume(ep, true))
+        assertTrue(!QuickMenuLogic.canRemoveFromResume(ep, false))
+        assertTrue(!QuickMenuLogic.canRemoveFromResume(
+            ep.copy(type = "Series"), true))
     }
 }

@@ -220,6 +220,25 @@ class PlayerSettings(context: Context) {
         prefs.edit().putFloat("series_speed_$key", speed).apply()
     }
 
+    /** 继续观看本机隐藏键（ResumeLogic 编码，随配置同步）。 */
+    var hiddenResumeKeys: List<String>
+        get() = ResumeLogic.decode(prefs.getString(KEY_HIDDEN_RESUME, ""))
+        set(value) {
+            prefs.edit().putString(KEY_HIDDEN_RESUME,
+                ResumeLogic.encode(value)).apply()
+        }
+
+    fun addHiddenResume(key: String) {
+        hiddenResumeKeys = ResumeLogic.addHidden(hiddenResumeKeys, key)
+    }
+
+    fun clearHiddenResume(key: String) {
+        if (key in hiddenResumeKeys) {
+            hiddenResumeKeys = ResumeLogic.removeHidden(
+                hiddenResumeKeys, key)
+        }
+    }
+
     /** 配置同步：导出全部设置为带类型 JSON（bool/int/long/float/string/set）。 */
     fun exportJson(): String {
         val obj = JSONObject()
@@ -303,5 +322,6 @@ class PlayerSettings(context: Context) {
         private const val KEY_SUB_BG = "subtitle_background"
         private const val KEY_SUB_POS = "subtitle_position"
         private const val KEY_SUB_DELAY = "subtitle_delay_ms"
+        private const val KEY_HIDDEN_RESUME = "hidden_resume_keys"
     }
 }

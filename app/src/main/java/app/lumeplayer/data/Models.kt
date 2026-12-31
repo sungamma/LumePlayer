@@ -562,6 +562,10 @@ object QuickMenuLogic {
 
     fun playedActionLabel(played: Boolean): String =
         if (played) "取消已看" else "标记已看"
+
+    /** 继续观看/接下来长按才给「移除」（清进度/隐藏）。 */
+    fun canRemoveFromResume(item: MediaItem, fromResume: Boolean): Boolean =
+        fromResume && item.type in setOf("Movie", "Episode", "Video")
 }
 
 /**

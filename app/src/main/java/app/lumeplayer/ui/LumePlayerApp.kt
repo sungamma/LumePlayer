@@ -53,6 +53,7 @@ import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.PlayerSettings
+import app.lumeplayer.data.ResumeLogic
 import app.lumeplayer.data.SavedServer
 import app.lumeplayer.data.DownloadManager
 import app.lumeplayer.data.SessionStore
@@ -199,6 +200,8 @@ fun LumePlayerApp() {
                                 navigate(Screen.Detail(item.id, item.serverKey))
                             },
                             onPlayNextUp = { item ->
+                                playerSettings.clearHiddenResume(
+                                    ResumeLogic.keyFor(item))
                                 homeRestoreKey = "nextup:${item.serverKey}|${item.id}"
                                 // 有版本信息直接播放该集；没有则进详情选集，
                                 // 与继续观看进详情的行为一致、不崩
@@ -316,8 +319,17 @@ fun LumePlayerApp() {
                             }, onBack = ::goBack)
                         is Screen.Detail -> DetailScreen(hub.apiFor(screen.serverKey),
                             screen.itemId, isTv,
-                            onPlay = { item, source -> MusicPlayer.stopAndClear(); navigate(Screen.Player(item, source)) },
-                            onCast = { item, source -> MusicPlayer.stopAndClear(); navigate(Screen.Cast(item, source)) },
+                            onPlay = { item, source ->
+                                // 主动点播解除继续观看隐藏（A5）
+                                playerSettings.clearHiddenResume(
+                                    ResumeLogic.keyFor(item))
+                                MusicPlayer.stopAndClear()
+                                navigate(Screen.Player(item, source)) },
+                            onCast = { item, source ->
+                                playerSettings.clearHiddenResume(
+                                    ResumeLogic.keyFor(item))
+                                MusicPlayer.stopAndClear()
+                                navigate(Screen.Cast(item, source)) },
                             // 相似推荐点进详情：压栈新详情，返回回到当前详情
                             onItem = { item -> navigate(
                                 Screen.Detail(item.id, item.serverKey)) },

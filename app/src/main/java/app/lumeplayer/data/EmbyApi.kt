@@ -468,6 +468,26 @@ class EmbyApi(private val session: ServerSession?) {
         return if (json.has("Played")) json.optBoolean("Played") else played
     }
 
+    /**
+     * 从继续观看移除：清服务器续播进度。
+     * 先 POST UserData 位置清零 + HideFromResume（Emby 隐藏标记，
+     * 保留已看/收藏；Jellyfin 忽略未知字段只清位置），
+     * 失败再 DELETE PlayedItems 兜底（重置该条目用户数据）。
+     * 返回服务器是否确认清除；false 时调用方本机隐藏兜底。
+     */
+    suspend fun clearResumeProgress(itemId: String): Boolean {
+        val s = requireSession()
+        val body = JSONObject()
+            .put("PlaybackPositionTicks", 0)
+            .put("Played", false)
+            .put("HideFromResume", true)
+        val posted = runCatching {
+            request("POST", "/Users/${s.userId}/Items/$itemId/UserData", body)
+        }.isSuccess
+        if (posted) return true
+        return runCatching { setPlayed(itemId, false) }.isSuccess
+    }
+
     // ---- 音乐（Emby/Jellyfin 同路径同参数，逐项核对）----
     // 浏览走 Items 查询 IncludeItemTypes=MusicAlbum/MusicArtist/Audio/Playlist；
     // 专辑曲目 ParentId=专辑 id；艺术家专辑 ArtistIds 过滤（两边都认）；

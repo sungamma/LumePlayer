@@ -104,6 +104,7 @@ import app.lumeplayer.data.MediaItem
 import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.QuickMenuLogic
+import app.lumeplayer.data.ResumeLogic
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.SubtitleStyleLogic
@@ -460,9 +461,15 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
         val random = AggregateLogic.mergeItems(perServer.map { it.random })
         val latest = AggregateLogic.mergeItems(perServer.map { it.latest })
         featured = HomeLogic.featuredItems(random, favorites, latest)
+        // 本机隐藏的继续观看/接下来不出现（服务器清进度失败时兜底）
+        val hiddenResume = PlayerSettings(homeContext).hiddenResumeKeys
         sections = HomeLogic.assemble(
-            resume = AggregateLogic.mergeItems(perServer.map { it.resume }),
-            nextUp = AggregateLogic.mergeItems(perServer.map { it.nextUp }),
+            resume = ResumeLogic.filterVisible(
+                AggregateLogic.mergeItems(perServer.map { it.resume }),
+                hiddenResume),
+            nextUp = ResumeLogic.filterVisible(
+                AggregateLogic.mergeItems(perServer.map { it.nextUp }),
+                hiddenResume),
             favorites = favorites,
             random = random,
             featured = featured,
@@ -596,7 +603,28 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
         }
     }
     menuTarget?.let { (section, target) ->
+        // 移除/标已看后首页立即去掉该条目，焦点落同行邻居（A1/A5）
+        fun removeFromHome(item: MediaItem) {
+            val sectionItems = sections.firstOrNull {
+                it.key == section }?.items ?: emptyList()
+            val neighbor = FocusMemoryLogic.neighborAfterRemoval(
+                sectionItems.map { it.serverKey + "|" + it.id },
+                item.serverKey + "|" + item.id)
+            sections = ResumeLogic.removeFromSections(sections, item)
+            menuTarget = null
+            internalRestoreKey = when {
+                neighbor != null -> "$section:$neighbor"
+                else -> sections.firstOrNull { it.items.isNotEmpty() }
+                    ?.let { next ->
+                        val first = next.items.first()
+                        "${next.key}:${first.serverKey}|${first.id}"
+                    }
+            }
+        }
         ItemQuickMenu(hub.apiFor(target), target,
+            fromResume = section == "resume" || section == "nextup",
+            onResumeRemoved = { removeFromHome(it) },
+            onMarkedPlayed = { removeFromHome(it) },
             onDismiss = {
                 menuTarget = null
                 // 弹窗关闭焦点回原海报（A1），不丢到导航
@@ -1497,6 +1525,9 @@ fun GenreItemsScreen(hub: ServerHub, genre: String, serverKey: String,
  */
 @Composable
 fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
+                  fromResume: Boolean = false,
+                  onResumeRemoved: (MediaItem) -> Unit = {},
+                  onMarkedPlayed: (MediaItem) -> Unit = {},
                   onDismiss: () -> Unit,
                   onOpenDetail: (MediaItem) -> Unit) {
     var current by remember(item.id, item.serverKey) { mutableStateOf(item) }
@@ -1534,8 +1565,9 @@ fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
         busy = true; error = null
         current = DetailLogic.applyPlayed(current, target)
         feedback = if (target) "已标记已看" else "已取消已看"
+        val itemId = current.id
         scope.launch {
-            runCatching { api.setPlayed(current.id, target) }
+            runCatching { api.setPlayed(itemId, target) }
                 .onSuccess { confirmed ->
                     if (confirmed != target) {
                         current = DetailLogic.applyPlayed(before, confirmed)
@@ -1546,6 +1578,25 @@ fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
                     error = "已看操作失败，请检查服务器连接后重试"
                 }
             busy = false
+            // 继续观看里标已看：首页立即移除该条目（A5）
+            if (fromResume && target && error == null) {
+                onMarkedPlayed(before)
+            }
+        }
+    }
+
+    /** 从继续观看移除：本机隐藏先行（立即消失），服务器清进度同步。 */
+    fun removeFromResume() {
+        if (busy) return
+        busy = true; error = null; feedback = "正在移除…"
+        val target = current
+        PlayerSettings(context).addHiddenResume(ResumeLogic.keyFor(target))
+        scope.launch {
+            // 服务器清进度/HideFromResume；失败也已本机隐藏兜底，
+            // 首页照常立即移除，不让用户对着失败提示干等
+            runCatching { api.clearResumeProgress(target.id) }
+            busy = false
+            onResumeRemoved(target)
         }
     }
 
@@ -1579,6 +1630,11 @@ fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
                 DialogChoiceRow("查看详情", selected = false,
                     requester = firstFocus) {
                     onDismiss(); onOpenDetail(current)
+                }
+                if (QuickMenuLogic.canRemoveFromResume(current, fromResume)) {
+                    DialogChoiceRow("✕ 从继续观看移除", selected = false) {
+                        removeFromResume()
+                    }
                 }
                 DialogChoiceRow(
                     (if (current.isFavorite) "♥ " else "♡ ") +
