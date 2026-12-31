@@ -130,6 +130,24 @@ class PlayerSettings(context: Context) {
             }
         }
 
+    /**
+     * 「待机海报墙屏保」闲置档位（分钟，0=关）手动选择：
+     * null=从未选过，由 ScreensaverLogic 给默认值（TV 默认
+     * 5 分钟开、手机默认关）；用户在设置里选过后以手动为准，
+     * 随配置同步导出/导入。
+     */
+    var screensaverMinutesChoice: Int?
+        get() = if (prefs.contains(KEY_SCREENSAVER_MINUTES)) {
+            prefs.getInt(KEY_SCREENSAVER_MINUTES, 0)
+        } else null
+        set(value) {
+            if (value == null) {
+                prefs.edit().remove(KEY_SCREENSAVER_MINUTES).apply()
+            } else {
+                prefs.edit().putInt(KEY_SCREENSAVER_MINUTES, value).apply()
+            }
+        }
+
     /** 记住的倍速档位（原始值，读取方用 PlayerGestureLogic 归一）。 */
     var playbackSpeed: Float
         get() = prefs.getFloat(KEY_SPEED, 1f)
@@ -403,6 +421,7 @@ class PlayerSettings(context: Context) {
         private const val KEY_HOME_SECTIONS = "home_section_config"
         private const val KEY_DETAIL_AMBIENCE = "detail_ambience"
         private const val KEY_HOME_FOCUS_BACKDROP = "home_focus_backdrop"
+        private const val KEY_SCREENSAVER_MINUTES = "screensaver_minutes"
         private const val KEY_MANUAL_INTRO = "manual_intro_sec"
         private const val KEY_MANUAL_OUTRO = "manual_outro_sec"
         private const val KEY_SUB_SIZE = "subtitle_size"

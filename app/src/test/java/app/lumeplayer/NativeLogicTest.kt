@@ -40,6 +40,9 @@ import app.lumeplayer.player.FrameRateLogic
 import app.lumeplayer.player.AudioPassthroughLogic
 import app.lumeplayer.ui.AnimationLogic
 import app.lumeplayer.ui.HomeBackdropLogic
+import app.lumeplayer.ui.ScreensaverLogic
+import app.lumeplayer.ui.ScreensaverPoster
+import app.lumeplayer.ui.ScreensaverKeyAction
 import app.lumeplayer.ui.BlurHashLogic
 import app.lumeplayer.ui.PrefetchLogic
 import app.lumeplayer.ui.EpisodeJumpLogic
@@ -2635,5 +2638,217 @@ class NativeLogicTest {
         assertTrue(PrefetchLogic.plan(listOf(16), 0, 0, budget).isEmpty())
         assertTrue(PrefetchLogic.plan(listOf(0, 0, 5), 1, 0, budget)
             .all { it.first == 2 })
+    }
+
+    // ---- 待机海报墙屏保（A11）----
+
+    private fun ssPoster(key: String, year: Int? = null,
+                         rating: Double? = null) = ScreensaverPoster(
+        key = key, title = "片$key",
+        posterUrl = "http://x/$key.jpg", year = year, rating = rating)
+
+    @Test fun screensaverResolveMinutesDefaultsAndChoice() {
+        // 没选过：TV 默认 5 分钟开，手机默认关
+        assertEquals(5, ScreensaverLogic.resolveMinutes(null, isTv = true))
+        assertEquals(0, ScreensaverLogic.resolveMinutes(null, isTv = false))
+        // 手动选过以手动为准（手机也能开、TV 也能关）
+        assertEquals(0, ScreensaverLogic.resolveMinutes(0, isTv = true))
+        assertEquals(10, ScreensaverLogic.resolveMinutes(10, isTv = false))
+        assertEquals(2, ScreensaverLogic.resolveMinutes(2, isTv = true))
+        // 坏值（不在档位里）视为没选过，回退设备默认
+        assertEquals(5, ScreensaverLogic.resolveMinutes(7, isTv = true))
+        assertEquals(0, ScreensaverLogic.resolveMinutes(-3, isTv = false))
+        assertEquals("关闭", ScreensaverLogic.label(0))
+        assertEquals("5 分钟", ScreensaverLogic.label(5))
+    }
+
+    @Test fun screensaverShouldTriggerBoundaries() {
+        val last = 1_000_000L
+        val fiveMin = 5 * 60_000L
+        // 未满不触发，恰好满触发，超过触发
+        assertEquals(false, ScreensaverLogic.shouldTrigger(
+            last + fiveMin - 1, last, 5, blocked = false))
+        assertEquals(true, ScreensaverLogic.shouldTrigger(
+            last + fiveMin, last, 5, blocked = false))
+        assertEquals(true, ScreensaverLogic.shouldTrigger(
+            last + fiveMin + 60_000, last, 5, blocked = false))
+        // 关闭档位永不触发
+        assertEquals(false, ScreensaverLogic.shouldTrigger(
+            last + 999 * 60_000L, last, 0, blocked = false))
+        // 播放中/已显示/后台（blocked）不触发，再久也不
+        assertEquals(false, ScreensaverLogic.shouldTrigger(
+            last + 999 * 60_000L, last, 5, blocked = true))
+        // 时钟回拨不触发
+        assertEquals(false, ScreensaverLogic.shouldTrigger(
+            last - 1, last, 5, blocked = false))
+    }
+
+    @Test fun screensaverRemainingMs() {
+        val last = 500_000L
+        assertEquals(5 * 60_000L, ScreensaverLogic.remainingMs(
+            last, last, 5, blocked = false))
+        assertEquals(60_000L, ScreensaverLogic.remainingMs(
+            last + 4 * 60_000L, last, 5, blocked = false))
+        // 已到期为 0，不为负
+        assertEquals(0L, ScreensaverLogic.remainingMs(
+            last + 9 * 60_000L, last, 5, blocked = false))
+        // 关闭/被阻断为 -1
+        assertEquals(-1L, ScreensaverLogic.remainingMs(
+            last, last, 0, blocked = false))
+        assertEquals(-1L, ScreensaverLogic.remainingMs(
+            last, last, 5, blocked = true))
+    }
+
+    @Test fun screensaverKeyActionMatrix() {
+        // 未显示：一切放行
+        assertEquals(ScreensaverKeyAction.Pass, ScreensaverLogic.keyAction(
+            showing = false, keyDown = true, isVolumeKey = false,
+            swallowKeyUpPending = false))
+        assertEquals(ScreensaverKeyAction.Pass, ScreensaverLogic.keyAction(
+            showing = false, keyDown = false, isVolumeKey = false,
+            swallowKeyUpPending = false))
+        // 显示中按任意键：退出并吞掉（确认/返回不误触原界面）
+        assertEquals(ScreensaverKeyAction.ConsumeAndExit,
+            ScreensaverLogic.keyAction(
+                showing = true, keyDown = true, isVolumeKey = false,
+                swallowKeyUpPending = false))
+        // 音量键：退出但放行，照常调音量
+        assertEquals(ScreensaverKeyAction.PassAndExit,
+            ScreensaverLogic.keyAction(
+                showing = true, keyDown = true, isVolumeKey = true,
+                swallowKeyUpPending = false))
+        // 退出按键的抬起吞掉，免得抬起触发原界面点击
+        assertEquals(ScreensaverKeyAction.ConsumeOnly,
+            ScreensaverLogic.keyAction(
+                showing = false, keyDown = false, isVolumeKey = false,
+                swallowKeyUpPending = true))
+        // 退出后同键长按重复继续吞，焦点不被方向键连发挪走
+        assertEquals(ScreensaverKeyAction.ConsumeOnly,
+            ScreensaverLogic.keyAction(
+                showing = false, keyDown = true, isVolumeKey = false,
+                swallowKeyUpPending = true, heldExitKeyRepeat = true))
+    }
+
+    @Test fun screensaverPreparePool() {
+        val pool = ScreensaverLogic.preparePool(listOf(
+            ssPoster("a"), ssPoster("b"), ssPoster("a"),
+            ScreensaverPoster("c", "无图", ""),
+            ScreensaverPoster("d", "空白", "  "),
+        ))
+        assertEquals(listOf("a", "b"), pool.map { it.key })
+        // 上限截断
+        val many = (1..100).map { ssPoster("k$it") }
+        assertEquals(ScreensaverLogic.MAX_POOL,
+            ScreensaverLogic.preparePool(many).size)
+        assertTrue(ScreensaverLogic.preparePool(emptyList()).isEmpty())
+    }
+
+    @Test fun screensaverPickWallFillsAndAvoidsAdjacentRepeat() {
+        val pool = (1..30).map { ssPoster("k$it") }
+        val wall = ScreensaverLogic.pickWall(
+            pool, 24, kotlin.random.Random(42))
+        assertEquals(24, wall.size)
+        // 池子够大时墙上不重复
+        assertEquals(24, wall.map { it.key }.distinct().size)
+        // 池子比格子少：循环补位铺满，相邻格不重复同一张
+        val small = (1..4).map { ssPoster("s$it") }
+        val filled = ScreensaverLogic.pickWall(
+            small, 18, kotlin.random.Random(7))
+        assertEquals(18, filled.size)
+        for (i in 1 until filled.size) {
+            assertTrue(filled[i].key != filled[i - 1].key)
+        }
+        // 只有 1 张也铺满（无可避，只能重复）；空池/零格返回空
+        assertEquals(6, ScreensaverLogic.pickWall(
+            listOf(ssPoster("only")), 6, kotlin.random.Random(1)).size)
+        assertTrue(ScreensaverLogic.pickWall(
+            emptyList(), 6, kotlin.random.Random(1)).isEmpty())
+        assertTrue(ScreensaverLogic.pickWall(
+            pool, 0, kotlin.random.Random(1)).isEmpty())
+    }
+
+    @Test fun screensaverPickReplacementsPrefersFreshPosters() {
+        val pool = (1..20).map { ssPoster("k$it") }
+        val wall = pool.take(12)
+        val replacements = ScreensaverLogic.pickReplacements(
+            wall, pool, 3, kotlin.random.Random(3))
+        assertEquals(3, replacements.size)
+        // 格子互不相同、下标合法
+        assertEquals(3, replacements.map { it.first }.distinct().size)
+        assertTrue(replacements.all { it.first in wall.indices })
+        // 新海报都是墙上原本没有的，且彼此不重复
+        val wallKeys = wall.map { it.key }.toSet()
+        assertTrue(replacements.all { it.second.key !in wallKeys })
+        assertEquals(3, replacements.map { it.second.key }
+            .distinct().size)
+        // 池子只有墙上这些时：换上的与该格原图不同
+        val samePool = ScreensaverLogic.pickReplacements(
+            wall, wall, 4, kotlin.random.Random(5))
+        assertTrue(samePool.all {
+            it.second.key != wall[it.first].key })
+        // 池子 1 张/墙空/换 0 格：不换
+        assertTrue(ScreensaverLogic.pickReplacements(
+            wall, listOf(ssPoster("x")), 3,
+            kotlin.random.Random(1)).isEmpty())
+        assertTrue(ScreensaverLogic.pickReplacements(
+            emptyList(), pool, 3, kotlin.random.Random(1)).isEmpty())
+        assertTrue(ScreensaverLogic.pickReplacements(
+            wall, pool, 0, kotlin.random.Random(1)).isEmpty())
+    }
+
+    @Test fun screensaverFeaturedIndexWraps() {
+        assertEquals(0, ScreensaverLogic.featuredIndex(12, 0))
+        assertEquals(5, ScreensaverLogic.featuredIndex(12, 5))
+        assertEquals(0, ScreensaverLogic.featuredIndex(12, 12))
+        assertEquals(1, ScreensaverLogic.featuredIndex(12, 25))
+        assertEquals(-1, ScreensaverLogic.featuredIndex(0, 3))
+    }
+
+    @Test fun screensaverWallGeometry() {
+        // TV 约 960dp 宽得 6 列；手机竖屏 3 列、横屏 5 列；夹 3..8
+        assertEquals(6, ScreensaverLogic.columnsFor(960))
+        assertEquals(3, ScreensaverLogic.columnsFor(400))
+        assertEquals(5, ScreensaverLogic.columnsFor(800))
+        assertEquals(3, ScreensaverLogic.columnsFor(100))
+        assertEquals(8, ScreensaverLogic.columnsFor(3000))
+        // 行数铺满高度再多一行藏漂移边缘，至少 2 行
+        assertTrue(ScreensaverLogic.rowsFor(960, 540) >= 3)
+        assertEquals(2, ScreensaverLogic.rowsFor(0, 0))
+        assertEquals(
+            ScreensaverLogic.columnsFor(960) *
+                ScreensaverLogic.rowsFor(960, 540),
+            ScreensaverLogic.cellCount(960, 540))
+    }
+
+    @Test fun screensaverLowPerformanceDegradation() {
+        // 跟随动画增强：开=漂移+快轮播+淡入，关=静态慢轮播直接换
+        assertEquals(true, ScreensaverLogic.driftEnabled(true))
+        assertEquals(false, ScreensaverLogic.driftEnabled(false))
+        assertTrue(ScreensaverLogic.rotateIntervalMs(false) >
+            ScreensaverLogic.rotateIntervalMs(true))
+        assertEquals(0, ScreensaverLogic.crossfadeMs(false))
+        assertTrue(ScreensaverLogic.crossfadeMs(true) > 0)
+        assertTrue(ScreensaverLogic.replacementsPerTick(true) >=
+            ScreensaverLogic.replacementsPerTick(false))
+    }
+
+    @Test fun screensaverClockAndDateFormat() {
+        assertEquals("21:05", ScreensaverLogic.formatClock(21, 5))
+        assertEquals("00:00", ScreensaverLogic.formatClock(0, 0))
+        assertEquals("09:30", ScreensaverLogic.formatClock(9, 30))
+        // 越界收敛不崩
+        assertEquals("23:59", ScreensaverLogic.formatClock(99, 99))
+        assertEquals("12月31日 星期四",
+            ScreensaverLogic.formatDate(12, 31, 4))
+        assertEquals("1月1日 星期一",
+            ScreensaverLogic.formatDate(1, 1, 1))
+        assertEquals("6月15日 星期日",
+            ScreensaverLogic.formatDate(6, 15, 7))
+        // 精选信息行缺项省略
+        assertEquals("2024  ·  ★ 8.5", ScreensaverLogic.metaLine(
+            ssPoster("a", year = 2024, rating = 8.5)))
+        assertEquals("2024", ScreensaverLogic.metaLine(
+            ssPoster("a", year = 2024)))
+        assertEquals("", ScreensaverLogic.metaLine(ssPoster("a")))
     }
 }

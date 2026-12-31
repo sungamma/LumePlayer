@@ -114,6 +114,14 @@ fun LumePlayerApp() {
         var animationEnhanced by remember {
             mutableStateOf(resolveAnimationEnhanced(context, playerSettings))
         }
+        // 待机海报墙屏保（A11）：档位选择（null=没选过，TV 默认开/
+        // 手机默认关）+ 设置页「立即预览」计数
+        var screensaverChoice by remember {
+            mutableStateOf(playerSettings.screensaverMinutesChoice)
+        }
+        var screensaverPreviewTick by remember {
+            androidx.compose.runtime.mutableIntStateOf(0)
+        }
         // TV 显示适配：画面边距 + 字号档（设置改完即时生效，重启保留）
         var overscanPercent by remember {
             mutableStateOf(playerSettings.overscanPercent) }
@@ -378,6 +386,13 @@ fun LumePlayerApp() {
                                 switchTab(Screen.Home)
                             },
                             onAnimationChange = { animationEnhanced = it },
+                            onScreensaverChange = {
+                                screensaverChoice =
+                                    playerSettings.screensaverMinutesChoice
+                            },
+                            onPreviewScreensaver = {
+                                screensaverPreviewTick++
+                            },
                             onDisplayChange = { refreshDisplaySettings() },
                             onThemeChange = {
                                 val ps = PlayerSettings(themeContext)
@@ -389,6 +404,8 @@ fun LumePlayerApp() {
                                 // 同步下载/合并后刷新账号与聚合模式
                                 applyAccounts(store.loadAccounts())
                                 aggregate = playerSettings.aggregateServers
+                                screensaverChoice =
+                                    playerSettings.screensaverMinutesChoice
                                 refreshDisplaySettings()
                                 homeRestoreKey = null
                                 libraryRestoreIds = emptyMap()
@@ -474,6 +491,18 @@ fun LumePlayerApp() {
                 }
             }
         }
+        // 待机海报墙屏保（A11）：覆盖层盖住整页（含侧边/底部导航），
+        // 底下界面不销毁，任意键/触摸退出回原界面焦点不丢；
+        // 播放页/投屏页/音乐播放中不触发
+        ScreensaverHost(
+            hub = hub,
+            isTv = isTv,
+            timeoutMinutes = ScreensaverLogic.resolveMinutes(
+                screensaverChoice, isTv),
+            blocked = inPlayer || MusicPlayer.isPlaying,
+            animationEnhanced = animationEnhanced,
+            previewTick = screensaverPreviewTick,
+        )
         }
         }
     }

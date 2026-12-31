@@ -1,4 +1,5 @@
-@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package app.lumeplayer.ui
 
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -3782,6 +3784,8 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                    onToggleAggregateInclude: (String, Boolean) -> Unit,
                    onLogout: () -> Unit,
                    onAnimationChange: (Boolean) -> Unit = {},
+                   onScreensaverChange: () -> Unit = {},
+                   onPreviewScreensaver: () -> Unit = {},
                    onDisplayChange: () -> Unit = {},
                    onThemeChange: () -> Unit = {},
                    onConfigSynced: () -> Unit = {}) {
@@ -3837,7 +3841,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 Triple(Icons.Filled.Storage, "服务器与账号",
                     "多服务器、聚合、配置同步"),
                 Triple(Icons.Filled.Palette, "外观与动画",
-                    "主题、动态取色、动画增强"),
+                    "主题、动态取色、动画增强、待机屏保"),
                 Triple(Icons.Filled.PlayCircle, "播放",
                     "连播、手势、帧率匹配、音频直通"),
                 Triple(Icons.Filled.Subtitles, "字幕",
@@ -4285,6 +4289,55 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                         backdropChoice = it
                         playerSettings.homeFocusBackdropChoice = it
                     })
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        StaticCard {
+            // 待机海报墙屏保（A11）：闲置档位，TV 默认 5 分钟开、
+            // 手机默认关，选过以手动为准；播放中不触发，
+            // 任意键/触摸退出回原界面
+            var screensaverChoice by remember {
+                mutableStateOf(playerSettings.screensaverMinutesChoice) }
+            val screensaverMinutes = ScreensaverLogic.resolveMinutes(
+                screensaverChoice, isTv)
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.background(Accent.copy(alpha = 0.15f),
+                            RoundedCornerShape(10.dp)).padding(7.dp)) {
+                        Icon(Icons.Filled.Wallpaper, "待机海报墙屏保",
+                            tint = Accent,
+                            modifier = Modifier.width(20.dp)
+                                .height(20.dp))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("待机海报墙屏保", color = TextMain,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("闲置一段时间后进入海报墙屏保：随机/" +
+                            "收藏海报缓慢漂移轮播并显示时间，" +
+                            "任意键或触摸退出回原界面；播放中不触发。" +
+                            "电视默认 5 分钟、手机默认关闭，" +
+                            "低性能设备自动静态轮播。选择随配置同步。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ScreensaverLogic.OPTIONS_MINUTES.forEach { option ->
+                        Chip(ScreensaverLogic.label(option),
+                            selected = screensaverMinutes == option) {
+                            screensaverChoice = option
+                            playerSettings.screensaverMinutesChoice = option
+                            onScreensaverChange()
+                        }
+                    }
+                    Chip("立即预览", selected = false) {
+                        onPreviewScreensaver()
+                    }
+                }
             }
         }
         Spacer(Modifier.height(14.dp))
