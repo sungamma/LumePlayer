@@ -41,6 +41,7 @@ import app.lumeplayer.player.AudioPassthroughLogic
 import app.lumeplayer.ui.AnimationLogic
 import app.lumeplayer.ui.HomeBackdropLogic
 import app.lumeplayer.ui.BlurHashLogic
+import app.lumeplayer.ui.PrefetchLogic
 import app.lumeplayer.ui.EpisodeJumpLogic
 import app.lumeplayer.ui.FocusMemoryLogic
 import app.lumeplayer.ui.SkeletonLogic
@@ -2586,5 +2587,53 @@ class NativeLogicTest {
               "BackdropImageTags":["bt"],
               "ImageBlurHashes":{"Backdrop":{"bt":"00TI:j"}}}]}""")
         assertEquals("00TI:j", libs[0].coverBlurHash)
+    }
+
+    @Test fun prefetchBudgetDegradesOnLowPerf() {
+        // TV 正常性能预算最大；动画增强关（低性能）减半；手机更小
+        assertEquals(PrefetchLogic.Budget(10, 20),
+            PrefetchLogic.budget(isTv = true, animationEnhanced = true))
+        assertEquals(PrefetchLogic.Budget(5, 10),
+            PrefetchLogic.budget(isTv = true, animationEnhanced = false))
+        assertTrue(PrefetchLogic.budget(false, true).total <
+            PrefetchLogic.budget(true, true).total)
+        assertTrue(PrefetchLogic.budget(false, false).total <
+            PrefetchLogic.budget(false, true).total)
+    }
+
+    @Test fun prefetchPlanAdjacentRowsOnly() {
+        val budget = PrefetchLogic.budget(true, true)
+        val plan = PrefetchLogic.plan(
+            listOf(16, 16, 16, 16), focusedRow = 1, focusedCol = 3,
+            budget)
+        // 只预取上下相邻行（2 先于 0：向下滚动更常见），不含焦点行
+        assertTrue(plan.all { it.first == 2 || it.first == 0 })
+        assertEquals(2, plan.first().first)
+        // 行内以焦点列为中心由近到远
+        assertEquals(listOf(3, 4, 2, 5, 1),
+            plan.filter { it.first == 2 }.take(5).map { it.second })
+        // 每行与总量都不超预算、无重复
+        assertTrue(plan.count { it.first == 2 } <= budget.perRow)
+        assertTrue(plan.size <= budget.total)
+        assertEquals(plan.size, plan.distinct().size)
+    }
+
+    @Test fun prefetchPlanEdgesAndCaps() {
+        val budget = PrefetchLogic.Budget(perRow = 4, total = 6)
+        // 第一行只有下一行；焦点列越界收敛到行尾
+        val top = PrefetchLogic.plan(listOf(3, 20), 0, 99, budget)
+        assertTrue(top.all { it.first == 1 })
+        assertEquals(19, top.first().second)
+        assertTrue(top.size <= 4)
+        // 最后一行只有上一行；总预算先到先得（下一行优先占满）
+        val capped = PrefetchLogic.plan(
+            listOf(20, 20, 20), 1, 0, PrefetchLogic.Budget(10, 6))
+        assertEquals(6, capped.size)
+        assertTrue(capped.all { it.first == 2 })
+        // 空行/单行/空列表不预取
+        assertTrue(PrefetchLogic.plan(emptyList(), 0, 0, budget).isEmpty())
+        assertTrue(PrefetchLogic.plan(listOf(16), 0, 0, budget).isEmpty())
+        assertTrue(PrefetchLogic.plan(listOf(0, 0, 5), 1, 0, budget)
+            .all { it.first == 2 })
     }
 }

@@ -133,6 +133,7 @@ import coil.request.ImageRequest
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -444,6 +445,87 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             backdropShownUrl = url
         }
     }
+    // 相邻行图片预取（A10）：焦点行上下相邻行的海报提前进 Coil
+    // 缓存，遥控上下移动/快速滚动不闪白块；限量+低性能降级见
+    // PrefetchLogic。行序与下方渲染一致（按用户板块顺序/显隐），
+    // 轮播行占位不预取（Pager 已预加载相邻页）。
+    data class PrefetchTarget(val url: String, val width: Int,
+                              val height: Int)
+    val prefetchRows = remember(featured, libraries, sections,
+            sectionConfig, hub) {
+        val rows = mutableListOf<Pair<String, List<PrefetchTarget?>>>()
+        sectionConfig.filter { it.second }.forEach { (blockKey, _) ->
+            when (blockKey) {
+                "featured" -> if (featured.isNotEmpty()) {
+                    rows += "featured" to featured.map { null }
+                }
+                "libraries" -> if (libraries.isNotEmpty()) {
+                    rows += "libraries" to libraries.map { lib ->
+                        hub.apiFor(lib).libraryImageUrl(lib)?.let {
+                            PrefetchTarget(it, 600, 338) }
+                    }
+                }
+                else -> sections.filter {
+                    HomeSectionConfigLogic.groupKey(it.key) == blockKey
+                }.forEach { section ->
+                    val wide = section.key == "resume" ||
+                        section.key == "nextup"
+                    rows += section.key to section.items.map { item ->
+                        // 与卡片实际请求同一 URL，预取才命中磁盘缓存
+                        val url = if (wide) hub.apiFor(item)
+                            .wideImageUrl(item)
+                        else hub.apiFor(item).imageUrl(item)
+                        url?.let { PrefetchTarget(it,
+                            if (wide) 600 else 300,
+                            if (wide) 338 else 450) }
+                    }
+                }
+            }
+        }
+        rows
+    }
+    var focusedRowKey by remember { mutableStateOf<String?>(null) }
+    var focusedCol by remember { mutableStateOf(0) }
+    // 本次进首页已预取过的 URL 不重复入队（焦点来回移动不刷请求）
+    val prefetchedUrls = remember { mutableSetOf<String>() }
+    fun onRowFocus(key: String, item: MediaItem, row: List<MediaItem>) {
+        focusedRowKey = key
+        focusedCol = row.indexOfFirst {
+            it.serverKey + "|" + it.id == item.serverKey + "|" + item.id
+        }.coerceAtLeast(0)
+        onBackdropFocus?.invoke(item, row)
+    }
+    LaunchedEffect(prefetchRows, isTv, animationEnhanced) {
+        if (prefetchRows.isEmpty()) return@LaunchedEffect
+        // snapshotFlow+collectLatest：焦点快速移动时旧规划被取消，
+        // 停稳 DWELL_MS 才真正预取；状态变化不重组整页
+        snapshotFlow { focusedRowKey to focusedCol }
+            .collectLatest { (key, col) ->
+                delay(PrefetchLogic.DWELL_MS)
+                val rowIndex = prefetchRows.indexOfFirst {
+                    it.first == key }.takeIf { it >= 0 } ?: 0
+                val plan = PrefetchLogic.plan(
+                    prefetchRows.map { it.second.size }, rowIndex, col,
+                    PrefetchLogic.budget(isTv, animationEnhanced))
+                val loader = homeContext.imageLoader
+                plan.forEach { (row, column) ->
+                    prefetchRows[row].second.getOrNull(column)
+                        ?.let { target ->
+                            if (prefetchedUrls.size > 600) {
+                                prefetchedUrls.clear()
+                            }
+                            if (prefetchedUrls.add(target.url)) {
+                                loader.enqueue(
+                                    ImageRequest.Builder(homeContext)
+                                        .data(target.url)
+                                        .allowHardware(false)
+                                        .size(target.width, target.height)
+                                        .build())
+                            }
+                        }
+                }
+            }
+    }
     // hub 变化（切换服务器/聚合开关/增删账号）时整页按新范围重拉
     LaunchedEffect(reload, hub) {
         loading = true
@@ -609,7 +691,8 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                                 initialFocusRequester =
                                     if (firstFocusableBlock == "featured")
                                         initialFocus else null,
-                                onFocusedItem = onBackdropFocus,
+                                onFocusedItem = { item, row ->
+                                    onRowFocus("featured", item, row) },
                                 onLongItem = { menuTarget = "featured" to it },
                             ) { onItem("featured", it) }
                         }
@@ -626,6 +709,10 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                                 initialFocusRequester =
                                     if (firstFocusableBlock == "libraries")
                                         initialFocus else null,
+                                onFocusedLibrary = { index ->
+                                    focusedRowKey = "libraries"
+                                    focusedCol = index
+                                },
                                 onLibrary = onLibrary)
                         }
                     }
@@ -654,7 +741,9 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                                         restoreItemId = restoreId,
                                         onFocusRestored = ::focusRestored,
                                         initialFocusRequester = rowInitialFocus,
-                                        onFocusedItem = onBackdropFocus,
+                                        onFocusedItem = { item, row ->
+                                            onRowFocus(section.key,
+                                                item, row) },
                                         onLongItem = {
                                             menuTarget = section.key to it },
                                     ) { item ->
@@ -667,7 +756,9 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                                         restoreItemId = restoreId,
                                         onFocusRestored = ::focusRestored,
                                         initialFocusRequester = rowInitialFocus,
-                                        onFocusedItem = onBackdropFocus,
+                                        onFocusedItem = { item, row ->
+                                            onRowFocus(section.key,
+                                                item, row) },
                                         onLongItem = {
                                             menuTarget = section.key to it },
                                     ) { onItem(section.key, it) }
@@ -794,6 +885,7 @@ private fun HomeLibrariesRow(hub: ServerHub, libraries: List<LibraryView>,
                              restoreItemId: String? = null,
                              onFocusRestored: () -> Unit = {},
                              initialFocusRequester: FocusRequester? = null,
+                             onFocusedLibrary: ((Int) -> Unit)? = null,
                              onLibrary: (LibraryView) -> Unit) {
     val listState = rememberSaveable(
         saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
@@ -845,7 +937,10 @@ private fun HomeLibrariesRow(hub: ServerHub, libraries: List<LibraryView>,
                         initialFocusRequester
                     else -> null
                 },
-                onFocused = { focusedKey = key },
+                onFocused = {
+                    focusedKey = key
+                    onFocusedLibrary?.invoke(libraries.indexOf(lib))
+                },
             ) { onLibrary(lib) }
         }
     }
