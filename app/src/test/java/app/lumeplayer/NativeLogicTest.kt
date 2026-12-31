@@ -37,6 +37,7 @@ import app.lumeplayer.data.SyncEndpointLogic
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.player.CastLogic
 import app.lumeplayer.ui.AnimationLogic
+import app.lumeplayer.ui.HomeBackdropLogic
 import app.lumeplayer.ui.FocusMemoryLogic
 import app.lumeplayer.ui.SkeletonLogic
 import app.lumeplayer.data.SearchResults
@@ -2358,5 +2359,40 @@ class NativeLogicTest {
             true, false, hasNext = true, dismissed = false))
         assertEquals(false, NextUpLogic.outroSkipYieldsToCard(
             false, true, hasNext = true, dismissed = false))
+    }
+
+    @Test fun homeFocusBackdropLogic() {
+        // 默认跟随动画增强：低性能设备动画增强默认关，焦点背景默认也关
+        assertEquals(true, HomeBackdropLogic.resolveEnabled(null, true))
+        assertEquals(false, HomeBackdropLogic.resolveEnabled(null, false))
+        // 手动选择优先于动画增强联动
+        assertEquals(true, HomeBackdropLogic.resolveEnabled(true, false))
+        assertEquals(false, HomeBackdropLogic.resolveEnabled(false, true))
+        // 只在 TV 跟踪焦点，手机触摸不触发
+        assertEquals(true, HomeBackdropLogic.shouldTrack(isTv = true, enabled = true))
+        assertEquals(false, HomeBackdropLogic.shouldTrack(isTv = false, enabled = true))
+        assertEquals(false, HomeBackdropLogic.shouldTrack(isTv = true, enabled = false))
+        // 动画增强关时不淡入、直接切换
+        assertEquals(HomeBackdropLogic.FADE_MS, HomeBackdropLogic.fadeMs(true))
+        assertEquals(0, HomeBackdropLogic.fadeMs(false))
+        // 停留防抖：满 300ms 且与已显示不同才切换，快速划过不切换
+        assertEquals(false, HomeBackdropLogic.shouldSwitch("a", "b", 0))
+        assertEquals(false, HomeBackdropLogic.shouldSwitch("a", "b", 299))
+        assertEquals(true, HomeBackdropLogic.shouldSwitch("a", "b", 300))
+        assertEquals(true, HomeBackdropLogic.shouldSwitch(null, "b", 300))
+        assertEquals(false, HomeBackdropLogic.shouldSwitch("b", "b", 10_000))
+        assertEquals(false, HomeBackdropLogic.shouldSwitch("a", null, 10_000))
+        // 同行预取：左右各 2 个、由近到远、不含中心不越界
+        assertEquals(listOf(4, 6, 3, 7), HomeBackdropLogic.preloadIndices(5, 10))
+        assertEquals(listOf(1, 2), HomeBackdropLogic.preloadIndices(0, 10))
+        assertEquals(listOf(8, 7), HomeBackdropLogic.preloadIndices(9, 10))
+        assertEquals(emptyList<Int>(), HomeBackdropLogic.preloadIndices(0, 1))
+        assertEquals(emptyList<Int>(), HomeBackdropLogic.preloadIndices(5, 0))
+        assertEquals(emptyList<Int>(), HomeBackdropLogic.preloadIndices(-1, 10))
+        // 背景信息行缺项省略
+        assertEquals("2024  ·  ★ 8.5  ·  科幻 / 冒险",
+            HomeBackdropLogic.metaLine(2024, 8.5, listOf("科幻", "冒险")))
+        assertEquals("", HomeBackdropLogic.metaLine(null, null, emptyList()))
+        assertEquals("2024", HomeBackdropLogic.metaLine(2024, 0.0, listOf("")))
     }
 }

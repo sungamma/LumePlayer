@@ -113,6 +113,23 @@ class PlayerSettings(context: Context) {
             }
         }
 
+    /**
+     * 「首页焦点背景」手动选择：null=从未选过，跟随动画增强
+     * （低性能设备动画增强默认关，焦点背景默认也关）；
+     * 用户在设置里拨过开关后以手动选择为准。只在 TV 生效。
+     */
+    var homeFocusBackdropChoice: Boolean?
+        get() = if (prefs.contains(KEY_HOME_FOCUS_BACKDROP)) {
+            prefs.getBoolean(KEY_HOME_FOCUS_BACKDROP, true)
+        } else null
+        set(value) {
+            if (value == null) {
+                prefs.edit().remove(KEY_HOME_FOCUS_BACKDROP).apply()
+            } else {
+                prefs.edit().putBoolean(KEY_HOME_FOCUS_BACKDROP, value).apply()
+            }
+        }
+
     /** 记住的倍速档位（原始值，读取方用 PlayerGestureLogic 归一）。 */
     var playbackSpeed: Float
         get() = prefs.getFloat(KEY_SPEED, 1f)
@@ -362,6 +379,7 @@ class PlayerSettings(context: Context) {
         private const val KEY_POSTER_COMPACT = "poster_compact"
         private const val KEY_HOME_SECTIONS = "home_section_config"
         private const val KEY_DETAIL_AMBIENCE = "detail_ambience"
+        private const val KEY_HOME_FOCUS_BACKDROP = "home_focus_backdrop"
         private const val KEY_MANUAL_INTRO = "manual_intro_sec"
         private const val KEY_MANUAL_OUTRO = "manual_outro_sec"
         private const val KEY_SUB_SIZE = "subtitle_size"
