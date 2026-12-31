@@ -1257,5 +1257,9 @@ class EmbyApi(private val session: ServerSession?) {
         rotation = j.optInt("Rotation").takeIf { it != 0 },
         channels = j.optInt("Channels").takeIf { it > 0 },
         bitRate = j.optInt("BitRate").takeIf { it > 0 },
+        // A9：Emby/Jellyfin 同字段，平均帧率优先、真实帧率兜底
+        frameRate = (j.optDouble("AverageFrameRate")
+            .takeIf { it > 0 } ?: j.optDouble("RealFrameRate")
+            .takeIf { it > 0 })?.toFloat(),
     )
 }

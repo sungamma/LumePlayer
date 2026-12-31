@@ -124,7 +124,9 @@ object DownloadLogic {
                             .put("width", st.width ?: JSONObject.NULL)
                             .put("height", st.height ?: JSONObject.NULL)
                             .put("rotation", st.rotation ?: JSONObject.NULL)
-                            .put("channels", st.channels ?: JSONObject.NULL))
+                            .put("channels", st.channels ?: JSONObject.NULL)
+                            .put("frameRate",
+                                st.frameRate?.toDouble() ?: JSONObject.NULL))
                     }))
             }
             array.put(obj)
@@ -177,6 +179,10 @@ object DownloadLogic {
                         height = st.intOrNull("height"),
                         rotation = st.intOrNull("rotation"),
                         channels = st.intOrNull("channels"),
+                        frameRate = if (st.has("frameRate") &&
+                            !st.isNull("frameRate"))
+                            st.optDouble("frameRate").toFloat()
+                            .takeIf { it > 0 } else null,
                     )
                 }
                 MediaSource(

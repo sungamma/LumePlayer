@@ -154,6 +154,8 @@ data class MediaStream(
     val channels: Int? = null,
     /** 该流码率（bps），服务器 MediaStreams[].BitRate */
     val bitRate: Int? = null,
+    /** 视频帧率（A9 帧率匹配用），服务器 AverageFrameRate/RealFrameRate */
+    val frameRate: Float? = null,
 )
 
 /** 演职员（详情 People 字段）：role 是角色名，type 如 Actor/Director。 */
