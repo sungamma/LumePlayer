@@ -712,7 +712,7 @@ object HistoryLogic {
             if (m !in 1..12 || day !in 1..31) return null
             // Howard Hinnant days-from-civil，纯整数可单测
             val yy = if (m <= 2) y - 1 else y
-            val era = if (yy >= 0) yy else yy - 399
+            val era = (if (yy >= 0) yy else yy - 399) / 400
             val yoe = yy - era * 400
             val mp = (m + 9) % 12
             val doy = (153 * mp + 2) / 5 + day - 1
