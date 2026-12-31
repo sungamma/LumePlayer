@@ -38,6 +38,7 @@ import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.player.CastLogic
 import app.lumeplayer.ui.AnimationLogic
 import app.lumeplayer.ui.HomeBackdropLogic
+import app.lumeplayer.ui.EpisodeJumpLogic
 import app.lumeplayer.ui.FocusMemoryLogic
 import app.lumeplayer.ui.SkeletonLogic
 import app.lumeplayer.data.SearchResults
@@ -2394,5 +2395,63 @@ class NativeLogicTest {
             HomeBackdropLogic.metaLine(2024, 8.5, listOf("科幻", "冒险")))
         assertEquals("", HomeBackdropLogic.metaLine(null, null, emptyList()))
         assertEquals("2024", HomeBackdropLogic.metaLine(2024, 0.0, listOf("")))
+    }
+
+    @Test fun episodeJumpRangesAndTarget() {
+        // 100 集长季切 5 个范围，文案用真实集号
+        val eps = (1..100).map { episode(1, it) }
+        val ranges = EpisodeJumpLogic.ranges(eps)
+        assertEquals(5, ranges.size)
+        assertEquals("1-20", ranges[0].label)
+        assertEquals("21-40", ranges[1].label)
+        assertEquals("81-100", ranges[4].label)
+        assertEquals(80, ranges[4].startIndex)
+        assertEquals(99, ranges[4].endIndex)
+        // 尾段不满 20 集、空表、集号缺失时用季内序号
+        assertEquals("21-25", EpisodeJumpLogic.ranges(eps.take(25))[1].label)
+        assertEquals(emptyList<EpisodeJumpLogic.EpisodeRange>(),
+            EpisodeJumpLogic.ranges(emptyList()))
+        val noNumber = listOf(episode(1, 1).copy(indexNumber = null),
+            episode(1, 2).copy(indexNumber = null))
+        assertEquals("1-2", EpisodeJumpLogic.ranges(noNumber)[0].label)
+        // 定位集所在范围与季内下标；不在本季返回 -1 不强行滚动
+        assertEquals(0, EpisodeJumpLogic.rangeIndexFor(0, 100))
+        assertEquals(2, EpisodeJumpLogic.rangeIndexFor(56, 100))
+        assertEquals(4, EpisodeJumpLogic.rangeIndexFor(99, 100))
+        assertEquals(4, EpisodeJumpLogic.rangeIndexFor(500, 100))
+        assertEquals(0, EpisodeJumpLogic.rangeIndexFor(3, 0))
+        assertEquals(56, EpisodeJumpLogic.targetIndexInSeason(eps, eps[56]))
+        assertEquals(-1, EpisodeJumpLogic.targetIndexInSeason(eps,
+            episode(2, 1)))
+        assertEquals(-1, EpisodeJumpLogic.targetIndexInSeason(eps, null))
+        // 短季不显示范围/网格，长季才显示
+        assertEquals(false, EpisodeJumpLogic.showJumpUi(20))
+        assertEquals(true, EpisodeJumpLogic.showJumpUi(21))
+        assertEquals(10, EpisodeJumpLogic.gridColumns(isTv = true))
+        assertEquals(5, EpisodeJumpLogic.gridColumns(isTv = false))
+    }
+
+    @Test fun episodeJumpBadgePageAndDigit() {
+        // 徽章：有进度=继续观看，未看=下一集，全看完回第一集=从头看
+        assertEquals("▶ 继续观看", EpisodeJumpLogic.targetBadge(
+            episode(1, 3, positionTicks = 5_000_000_000L)))
+        assertEquals("▶ 下一集", EpisodeJumpLogic.targetBadge(episode(1, 4)))
+        assertEquals("▶ 从头看", EpisodeJumpLogic.targetBadge(
+            episode(1, 1, played = true)))
+        // 翻页键一次跳一个范围（20 集），夹在首末集之间
+        assertEquals(20, EpisodeJumpLogic.pageJumpIndex(0, 100, true))
+        assertEquals(99, EpisodeJumpLogic.pageJumpIndex(90, 100, true))
+        assertEquals(0, EpisodeJumpLogic.pageJumpIndex(10, 100, false))
+        assertEquals(36, EpisodeJumpLogic.pageJumpIndex(56, 100, false))
+        assertEquals(-1, EpisodeJumpLogic.pageJumpIndex(0, 0, true))
+        // 数字键按集号直达：87 集两键到位；不存在/非法输入不乱跳
+        val eps = (1..100).map { episode(1, it) }
+        assertEquals(86, EpisodeJumpLogic.indexForEpisodeNumber(eps, 87))
+        assertEquals(0, EpisodeJumpLogic.indexForEpisodeNumber(eps, 1))
+        assertEquals(-1, EpisodeJumpLogic.indexForEpisodeNumber(eps, 101))
+        assertEquals(-1, EpisodeJumpLogic.indexForEpisodeNumber(eps, 0))
+        // 集号不从 1 起（如特别篇编号）按真实集号匹配
+        val offset = (0..9).map { episode(1, it) }
+        assertEquals(5, EpisodeJumpLogic.indexForEpisodeNumber(offset, 5))
     }
 }
