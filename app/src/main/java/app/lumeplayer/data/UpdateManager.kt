@@ -25,6 +25,8 @@ object UpdateManager {
         val apkName: String,
         val downloadUrl: String,
         val sizeBytes: Long,
+        /** GitHub 资产 digest（sha256:<hex>），可得时下载后校验完整性。 */
+        val sha256: String? = null,
     )
 
     sealed interface CheckResult {
@@ -109,6 +111,9 @@ object UpdateManager {
                 apkName = picked,
                 downloadUrl = asset.optString("browser_download_url"),
                 sizeBytes = asset.optLong("size", 0L),
+                sha256 = asset.optString("digest")
+                    .removePrefix("sha256:").trim()
+                    .takeIf { it.length == 64 },
             )
         )
     }
@@ -222,28 +227,125 @@ object UpdateManager {
             .distinct()
             .joinToString("\n") { "• $it" }
 
-    /** 下载 APK 到 cacheDir/updates/，onProgress 回调 0..100（未知总大小时 -1）。 */
+    /** 续传决策（纯函数，可单测）：已有字节数 + HTTP 状态码 -> 动作。 */
+    enum class ResumeAction { APPEND, RESTART, ALREADY_COMPLETE, FAIL }
+
+    fun resumeAction(existingBytes: Long, httpCode: Int): ResumeAction = when {
+        httpCode == 206 && existingBytes > 0 -> ResumeAction.APPEND
+        httpCode == 416 && existingBytes > 0 -> ResumeAction.ALREADY_COMPLETE
+        httpCode in 200..299 -> ResumeAction.RESTART
+        else -> ResumeAction.FAIL
+    }
+
+    /** 完整性校验（纯函数）：大小对得上（已知时）且哈希对得上（可得时）。 */
+    fun isComplete(
+        fileBytes: Long, expectedBytes: Long,
+        actualSha256: String?, expectedSha256: String?,
+    ): Boolean {
+        if (fileBytes <= 0) return false
+        if (expectedBytes > 0 && fileBytes != expectedBytes) return false
+        if (!expectedSha256.isNullOrBlank() &&
+            !actualSha256.equals(expectedSha256, ignoreCase = true)) return false
+        return true
+    }
+
+    private fun sha256Hex(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(256 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * 下载 APK 到 cacheDir/updates/，支持断点续传：先写 <apk>.part，
+     * 中断（网络断/切后台/App 重启）后凭已有字节发 Range 继续；
+     * 服务器不支持 Range（200）则从头写；416 表示已下完。
+     * 失败自动重试最多 3 次（退避 2s/5s），每次都从断点继续。
+     * 大小/哈希校验通过后才改名为正式 APK 拉起安装。
+     * onProgress 回调 0..100（未知总大小时 -1），含已续传部分。
+     */
     suspend fun downloadApk(
         context: Context,
         info: UpdateInfo,
         onProgress: (Int) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // 清理旧版本安装包，避免缓存越积越大
-        dir.listFiles()?.forEach { if (it.name != info.apkName) it.delete() }
+        // 清理旧版本安装包与残片，避免缓存越积越大（保留本版 .part 续传）
+        dir.listFiles()?.forEach {
+            if (it.name != info.apkName && it.name != info.apkName + ".part") it.delete()
+        }
         val target = File(dir, info.apkName)
-        val request = Request.Builder()
+        val part = File(dir, info.apkName + ".part")
+        // 已有完整包直接用
+        if (target.exists() && isComplete(
+                target.length(), info.sizeBytes,
+                if (info.sha256 != null) sha256Hex(target) else null, info.sha256)) {
+            withContext(Dispatchers.Main) { onProgress(100) }
+            return@withContext target
+        }
+        var lastError: Exception? = null
+        for (attempt in 0..2) {
+            try {
+                downloadOnce(context, info, part, onProgress)
+                // 校验完整性，不过关删残片重下（下一轮从头）
+                val ok = isComplete(
+                    part.length(), info.sizeBytes,
+                    if (info.sha256 != null) sha256Hex(part) else null, info.sha256)
+                if (!ok) {
+                    part.delete()
+                    throw IllegalStateException("下载文件校验不通过，已清除请重试")
+                }
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) {
+                    part.copyTo(target, overwrite = true); part.delete()
+                }
+                withContext(Dispatchers.Main) { onProgress(100) }
+                return@withContext target
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt < 2) kotlinx.coroutines.delay(
+                    if (attempt == 0) 2000L else 5000L)
+            }
+        }
+        throw lastError ?: IllegalStateException("下载失败")
+    }
+
+    private suspend fun downloadOnce(
+        context: Context, info: UpdateInfo, part: File,
+        onProgress: (Int) -> Unit,
+    ) {
+        val existing = if (part.exists()) part.length() else 0L
+        // 残片比目标还大说明对不上，删掉重下
+        if (info.sizeBytes > 0 && existing > info.sizeBytes) part.delete()
+        val resumeFrom = if (part.exists()) part.length() else 0L
+        val builder = Request.Builder()
             .url(info.downloadUrl)
             .header("User-Agent", "LumePlayer/${currentVersionName(context)}")
-            .build()
-        http.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("下载失败（${resp.code}）")
+        if (resumeFrom > 0) builder.header("Range", "bytes=$resumeFrom-")
+        http.newCall(builder.build()).execute().use { resp ->
+            when (resumeAction(resumeFrom, resp.code)) {
+                ResumeAction.ALREADY_COMPLETE -> return
+                ResumeAction.FAIL ->
+                    throw IllegalStateException("下载失败（${resp.code}）")
+                ResumeAction.APPEND, ResumeAction.RESTART -> Unit
+            }
+            val append = resumeAction(resumeFrom, resp.code) == ResumeAction.APPEND
             val respBody = resp.body ?: throw IllegalStateException("下载响应为空")
-            val total = respBody.contentLength().takeIf { it > 0 } ?: info.sizeBytes
+            val total = when {
+                info.sizeBytes > 0 -> info.sizeBytes
+                append -> resumeFrom + respBody.contentLength().coerceAtLeast(0)
+                else -> respBody.contentLength()
+            }
             respBody.byteStream().use { input ->
-                target.outputStream().use { output ->
+                java.io.FileOutputStream(part, append).use { output ->
                     val buffer = ByteArray(64 * 1024)
-                    var downloaded = 0L
+                    var downloaded = if (append) resumeFrom else 0L
                     var lastPercent = -1
                     while (true) {
                         val read = input.read(buffer)
@@ -257,11 +359,16 @@ object UpdateManager {
                             withContext(Dispatchers.Main) { onProgress(percent) }
                         }
                     }
+                    output.flush()
                 }
             }
         }
-        if (target.length() <= 0L) throw IllegalStateException("下载文件为空")
-        target
+        if (part.length() <= 0L) throw IllegalStateException("下载文件为空")
+        // 没下满（连接提前断）抛错走重试，残片保留续传
+        if (info.sizeBytes > 0 && part.length() < info.sizeBytes) {
+            throw IllegalStateException(
+                "下载中断（${part.length()}/${info.sizeBytes}），将自动续传")
+        }
     }
 
     /** 拉起系统安装器。首次使用时系统会要求允许本 App「安装未知应用」。 */
