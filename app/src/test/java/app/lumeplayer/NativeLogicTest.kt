@@ -44,6 +44,10 @@ import app.lumeplayer.data.SearchGroup
 import app.lumeplayer.data.LibrarySort
 import app.lumeplayer.data.Chapter
 import app.lumeplayer.data.ChapterLogic
+import app.lumeplayer.data.TrickplayInfo
+import app.lumeplayer.data.TrickplayLogic
+import app.lumeplayer.data.EndsAtLogic
+import app.lumeplayer.data.NextUpLogic
 import app.lumeplayer.data.MediaSegment
 import app.lumeplayer.data.MusicLogic
 import app.lumeplayer.data.MusicTab
@@ -2226,5 +2230,133 @@ class NativeLogicTest {
         assertEquals(null, LibraryVisibilityLogic.decodeLastPosition(null))
         assertEquals("Home", LibraryVisibilityLogic.decodeLastPosition(
             LibraryVisibilityLogic.encodeLastPosition("Nope", null))?.tab)
+    }
+
+    @Test fun trickplayPickAndLocate() {
+        fun info(src: String, w: Int, count: Int = 250) = TrickplayInfo(
+            mediaSourceId = src, width = w, height = w * 9 / 16,
+            tileWidth = 10, tileHeight = 10, thumbnailCount = count,
+            intervalMs = 10_000)
+        // 优先当前媒体源；宽度选 >=320 的最小档
+        val infos = listOf(info("other", 320), info("cur", 640),
+            info("cur", 320), info("cur", 160))
+        assertEquals(320, TrickplayLogic.pick(infos, "cur")?.width)
+        assertEquals("cur", TrickplayLogic.pick(infos, "cur")?.mediaSourceId)
+        // 当前源没有档位时用其它源兜底；全小于目标选最大档
+        assertEquals("other", TrickplayLogic.pick(infos, "missing")
+            ?.mediaSourceId)
+        assertEquals(160, TrickplayLogic.pick(
+            listOf(info("a", 160), info("a", 120)), "a")?.width)
+        assertEquals(null, TrickplayLogic.pick(emptyList(), "a"))
+        assertEquals(null, TrickplayLogic.pick(
+            listOf(info("a", 320).copy(thumbnailCount = 0)), "a"))
+        // 坐标：0 秒第 0 张图集左上角；第 100 张缩略图进第 1 张图集
+        val picked = info("cur", 320)
+        assertEquals(0, TrickplayLogic.locate(picked, 0)?.tileIndex)
+        assertEquals(0, TrickplayLogic.locate(picked, 9_999)?.thumbnailIndex)
+        val t100 = TrickplayLogic.locate(picked, 1_000_000)
+        assertEquals(100, t100?.thumbnailIndex)
+        assertEquals(1, t100?.tileIndex)
+        assertEquals(0, t100?.column); assertEquals(0, t100?.row)
+        // 第 123 张：第 1 张图集内第 23 格 = 第 3 列第 2 行（0 起）
+        val t123 = TrickplayLogic.locate(picked, 1_230_000)
+        assertEquals(3, t123?.column); assertEquals(2, t123?.row)
+        // 超过末尾钳制到最后一张；负位置钳制到 0
+        assertEquals(249, TrickplayLogic.locate(picked, 99_000_000)
+            ?.thumbnailIndex)
+        assertEquals(0, TrickplayLogic.locate(picked, -5_000)
+            ?.thumbnailIndex)
+        // 降级章节图：取不晚于目标的最近带图章节下标
+        val chapters = listOf(
+            Chapter("片头", 0, imageTag = "a"),
+            Chapter("正片", 90L * 10_000_000, imageTag = null),
+            Chapter("高潮", 600L * 10_000_000, imageTag = "b"),
+            Chapter("片尾", 1_200L * 10_000_000, imageTag = "c"),
+        )
+        assertEquals(0, TrickplayLogic.fallbackChapterIndex(chapters, 60_000))
+        assertEquals(2, TrickplayLogic.fallbackChapterIndex(chapters, 700_000))
+        assertEquals(3, TrickplayLogic.fallbackChapterIndex(chapters, 9_999_999))
+        assertEquals(null, TrickplayLogic.fallbackChapterIndex(
+            listOf(Chapter("x", 100L * 10_000_000, imageTag = "a")), 1_000))
+        assertEquals(null, TrickplayLogic.fallbackChapterIndex(
+            emptyList(), 1_000))
+    }
+
+    @Test fun endsAtLogicWithSpeed() {
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        // 北京时间 2026-12-31 21:00，剩 35 分钟内容 1 倍速 -> 21:35
+        val now = java.time.ZonedDateTime.of(2026, 12, 31, 21, 0, 0, 0, zone)
+            .toInstant().toEpochMilli()
+        assertEquals("预计 21:35 结束", EndsAtLogic.label(
+            now, 0, 35 * 60_000L, 1f, zone))
+        // 2 倍速剩余真实时间减半
+        assertEquals("预计 21:17 结束", EndsAtLogic.label(
+            now, 0, 35 * 60_000L, 2f, zone))
+        // 已播一半
+        assertEquals("预计 21:17 结束", EndsAtLogic.label(
+            now, 35 * 30_000L, 35 * 60_000L, 1f, zone))
+        // 跨天加次日
+        val late = java.time.ZonedDateTime.of(2026, 12, 31, 23, 50, 0, 0, zone)
+            .toInstant().toEpochMilli()
+        assertEquals("预计 次日 00:20 结束", EndsAtLogic.label(
+            late, 0, 30 * 60_000L, 1f, zone))
+        // 时长未知/已播完不显示；倍速异常按 1 倍
+        assertEquals(null, EndsAtLogic.label(now, 0, 0, 1f, zone))
+        assertEquals(null, EndsAtLogic.label(now, 100, 100, 1f, zone))
+        assertEquals(60_000L, EndsAtLogic.remainingRealMs(0, 60_000, 0f))
+        assertEquals("还剩 32 分钟",
+            EndsAtLogic.remainingLabel(0, 32 * 60_000L, 1f))
+        assertEquals("还剩 1 小时 5 分钟",
+            EndsAtLogic.remainingLabel(0, 130 * 60_000L, 2f))
+        assertEquals(null, EndsAtLogic.remainingLabel(0, 0, 1f))
+    }
+
+    @Test fun nextUpPreEndLogic() {
+        val dur = 45 * 60_000L
+        // 有片尾段（最后 90 秒）在片尾开始出卡；无标记最后 20 秒
+        assertEquals(dur - 90_000, NextUpLogic.triggerAtMs(dur, dur - 90_000))
+        assertEquals(dur - 20_000, NextUpLogic.triggerAtMs(dur, null))
+        // 片尾段异常长最多提前 3 分钟；太短的视频不出卡
+        assertEquals(dur - 180_000, NextUpLogic.triggerAtMs(dur, 60_000))
+        assertEquals(null, NextUpLogic.triggerAtMs(15_000, null))
+        fun show(pos: Long, playing: Boolean = true,
+                 userPaused: Boolean = false, dismissed: Boolean = false,
+                 hasNext: Boolean = true, auto: Boolean = true) =
+            NextUpLogic.shouldShowPreEnd(
+                isEpisode = true, autoPlayNext = auto, hasNext = hasNext,
+                hasStartedPlaying = true, playing = playing,
+                userPaused = userPaused, dismissed = dismissed,
+                alreadyEnded = false, positionMs = pos, durationMs = dur,
+                outroStartMs = dur - 90_000)
+        assertEquals(false, show(dur - 91_000))
+        assertEquals(true, show(dur - 90_000))
+        assertEquals(true, show(dur - 1_000))
+        // 手动暂停/已取消/无下一集/关连播都不弹卡不抢播
+        assertEquals(false, show(dur - 30_000, userPaused = true))
+        assertEquals(false, show(dur - 30_000, playing = false))
+        assertEquals(false, show(dur - 30_000, dismissed = true))
+        assertEquals(false, show(dur - 30_000, hasNext = false))
+        assertEquals(false, show(dur - 30_000, auto = false))
+        // 倒回触发点之前收起（2 秒迟滞内不收）
+        assertEquals(true, NextUpLogic.shouldHidePreEnd(
+            dur - 95_000, dur, dur - 90_000))
+        assertEquals(false, NextUpLogic.shouldHidePreEnd(
+            dur - 91_000, dur, dur - 90_000))
+        // 倒计时按倍速折算向上取整
+        assertEquals(90, NextUpLogic.countdownSec(dur - 90_000, dur, 1f))
+        assertEquals(45, NextUpLogic.countdownSec(dur - 90_000, dur, 2f))
+        assertEquals(1, NextUpLogic.countdownSec(dur - 100, dur, 1f))
+        assertEquals(0, NextUpLogic.countdownSec(dur, dur, 1f))
+        // 自动跳片尾让位：连播开且有下一集或已取消时让位，否则照旧
+        assertEquals(true, NextUpLogic.outroSkipYieldsToCard(
+            true, true, hasNext = true, dismissed = false))
+        assertEquals(true, NextUpLogic.outroSkipYieldsToCard(
+            true, true, hasNext = false, dismissed = true))
+        assertEquals(false, NextUpLogic.outroSkipYieldsToCard(
+            true, true, hasNext = false, dismissed = false))
+        assertEquals(false, NextUpLogic.outroSkipYieldsToCard(
+            true, false, hasNext = true, dismissed = false))
+        assertEquals(false, NextUpLogic.outroSkipYieldsToCard(
+            false, true, hasNext = true, dismissed = false))
     }
 }

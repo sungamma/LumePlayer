@@ -254,11 +254,17 @@ class EmbyApi(private val session: ServerSession?) {
         return Parser.parseYears(raw)
     }
 
+    /** 当前服务器是否 Jellyfin（Trickplay 等 Jellyfin 独有能力判定）。 */
+    val isJellyfin: Boolean get() = session?.kind == ServerKind.JELLYFIN
+
     suspend fun itemDetail(itemId: String): MediaItem {
         val s = requireSession()
+        // Trickplay 是 Jellyfin 独有 Fields 值，Emby 不带，避免未知枚举报错
+        val trickplayField = if (s.kind == ServerKind.JELLYFIN) ",Trickplay" else ""
         val json = request("GET",
             "/Users/${s.userId}/Items/$itemId" +
-            "?Fields=Overview,MediaSources,People,Genres,Chapters&EnableUserData=true")
+            "?Fields=Overview,MediaSources,People,Genres,Chapters$trickplayField" +
+            "&EnableUserData=true")
         return tagItems(listOf(parseItem(json))).first()
     }
 
@@ -292,7 +298,9 @@ class EmbyApi(private val session: ServerSession?) {
         val season = if (seasonId != null) "&SeasonId=$seasonId" else ""
         val raw = requestRaw("GET",
             "/Shows/$seriesId/Episodes?UserId=${s.userId}$season" +
-            "&Fields=Overview,MediaSources,Chapters&EnableUserData=true&ImageTypeLimit=1")
+            "&Fields=Overview,MediaSources,Chapters" +
+            (if (s.kind == ServerKind.JELLYFIN) ",Trickplay" else "") +
+            "&EnableUserData=true&ImageTypeLimit=1")
         return SeriesLogic.sortedEpisodes(tagItems(Parser.parseItems(raw)))
     }
 
@@ -625,6 +633,20 @@ class EmbyApi(private val session: ServerSession?) {
         val tagPart = imageTag?.let { "&tag=$it" } ?: ""
         return "${s.serverUrl}/Items/$itemId/Images/Chapter/$chapterIndex" +
             "?maxWidth=$maxWidth&quality=85$tagPart"
+    }
+
+    /**
+     * Trickplay 图集地址：GET /Videos/{id}/Trickplay/{width}/{index}.jpg
+     * （Jellyfin 官方接口，带 MediaSourceId 选版本、api_key 鉴权，
+     * 与直连地址同方式）。界面按 TrickplayLogic 坐标裁切图集一格。
+     */
+    fun trickplayTileUrl(itemId: String, info: TrickplayInfo,
+                         tileIndex: Int): String? {
+        val s = session ?: return null
+        if (s.kind != ServerKind.JELLYFIN || !info.isUsable) return null
+        return "${s.serverUrl}/Videos/$itemId/Trickplay/${info.width}/" +
+            "$tileIndex.jpg?MediaSourceId=${info.mediaSourceId}" +
+            "&api_key=${s.accessToken}"
     }
 
     /** 演职员头像地址；无头像 tag 时也给地址，服务器无图则加载失败显示占位。 */
@@ -1137,6 +1159,7 @@ class EmbyApi(private val session: ServerSession?) {
                 .filter { it.name.isNotBlank() },
             officialRating = j.optString("OfficialRating").ifBlank { null },
             chapters = parseChapters(j.optJSONArray("Chapters")),
+            trickplay = parseTrickplay(j.optJSONObject("Trickplay")),
             album = j.optString("Album").ifBlank { null },
             albumId = j.optString("AlbumId").ifBlank { null },
             artists = parseGenres(j.optJSONArray("Artists")),
@@ -1156,6 +1179,33 @@ class EmbyApi(private val session: ServerSession?) {
                 imageTag = obj.optString("ImageTag").ifBlank { null },
             )
         }.sortedBy { it.startTicks }
+
+    /**
+     * Jellyfin Trickplay 字段：{媒体源id: {宽度: {Width,Height,
+     * TileWidth,TileHeight,ThumbnailCount,Interval}}}，拍平为档位列表；
+     * Emby 无此字段返回空，拖动预览走章节图/剧照降级。
+     */
+    private fun parseTrickplay(obj: JSONObject?): List<TrickplayInfo> {
+        if (obj == null) return emptyList()
+        val result = mutableListOf<TrickplayInfo>()
+        for (sourceId in obj.keys()) {
+            val byWidth = obj.optJSONObject(sourceId) ?: continue
+            for (widthKey in byWidth.keys()) {
+                val info = byWidth.optJSONObject(widthKey) ?: continue
+                result += TrickplayInfo(
+                    mediaSourceId = sourceId,
+                    width = info.optInt("Width").takeIf { it > 0 }
+                        ?: widthKey.toIntOrNull() ?: 0,
+                    height = info.optInt("Height"),
+                    tileWidth = info.optInt("TileWidth"),
+                    tileHeight = info.optInt("TileHeight"),
+                    thumbnailCount = info.optInt("ThumbnailCount"),
+                    intervalMs = info.optLong("Interval"),
+                )
+            }
+        }
+        return result.filter { it.isUsable }
+    }
 
     private fun parseGenres(array: JSONArray?): List<String> =
         if (array == null) emptyList()

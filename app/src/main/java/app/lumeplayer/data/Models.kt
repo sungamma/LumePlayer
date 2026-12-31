@@ -28,6 +28,8 @@ data class MediaItem(
     val officialRating: String? = null,
     /** 章节标记（Fields=Chapters 时服务器返回；跳过片头片尾用）。 */
     val chapters: List<Chapter> = emptyList(),
+    /** Jellyfin Trickplay 图集档位（Fields=Trickplay；Emby 无此字段为空）。 */
+    val trickplay: List<TrickplayInfo> = emptyList(),
     /** 来源服务器账号键（P1-8 聚合）：点播/详情按此找对应登录态；空=当前服务器。 */
     val serverKey: String = "",
     /** 离线下载本地文件路径：非空时播放走本地文件，不协商/不上报。 */
