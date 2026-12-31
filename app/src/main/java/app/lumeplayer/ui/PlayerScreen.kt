@@ -206,6 +206,12 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     }
     var nextPrompt by remember { mutableStateOf<MediaItem?>(null) }
     var nextCountdown by remember { mutableStateOf(10) }
+    // 片尾提前出卡（播完前）与播完后兜底卡区分：提前卡倒计时=
+    // 剩余播放时间，播完直接切集不二次倒计时；用户取消提前卡后
+    // 本集不再自动跳片尾/连播（nextDismissedItemId 记本集 id）
+    var nextPromptPreEnd by remember { mutableStateOf(false) }
+    var nextDismissedItemId by remember { mutableStateOf<String?>(null) }
+    var nextFetchAttemptedItemId by remember { mutableStateOf<String?>(null) }
     // Trickplay 档位（切集刷新，详情补拉）；拖动预览目标/增量/序号
     // （序号驱动自动消失，连续拖动/连按左右键不断刷新显示时长）
     var trickplayInfos by remember { mutableStateOf(item.trickplay) }
@@ -669,11 +675,20 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
      * 上一集停止上报（接近片尾自动标已看），版本沿用同名版本，
      * DV/mpv 内核不同时换引擎并把现有画面重新挂上。
      */
-    fun switchToEpisode(next: MediaItem) {
+    fun switchToEpisode(next: MediaItem,
+                        markCurrentFinished: Boolean = false) {
         if (next.id == currentItem.id) return
         val nextSource = SeriesLogic.pickEpisodeSource(next, currentSource?.name)
-        reporter?.stop(engine); reporter = null
-        nextPrompt = null; episodeDialog = false; chapterDialog = false; trackDialog = null
+        // 从下一集卡立即播放：本集按播完上报标已看（片尾段可能
+        // 还剩 >30 秒且未到 90%，普通 stop 不会标）
+        if (markCurrentFinished) {
+            val dur = maxOf(durationMs, lastKnownDurationMs)
+            reporter?.stopAt(dur, dur)
+        } else reporter?.stop(engine)
+        reporter = null
+        nextPrompt = null; nextPromptPreEnd = false
+        seekPreviewMs = null; seekPreviewDeltaMs = null
+        episodeDialog = false; chapterDialog = false; trackDialog = null
         endedItemId = null; error = null
         manualAudioItemId = null
         transcodingItemId = null; transcodeFallbackItemId = null
@@ -746,6 +761,23 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         endedItemId = currentItem.id
         reporter?.stopAt(pos, dur); reporter = null
         val finished = currentItem
+        // 片尾提前卡已在显示：播完直接切集，不再二次弹卡倒计时；
+        // 用户取消过提前卡：看完片尾正常退出，不再自动连播
+        val promptNext = nextPrompt
+        if (nextDismissedItemId == finished.id) {
+            nextPrompt = null; nextPromptPreEnd = false
+            onBack(); return
+        }
+        if (nextPromptPreEnd && promptNext != null && userPaused) {
+            // 手动暂停在片尾：留在卡片上等用户选择，不抢播
+            return
+        }
+        if (nextPromptPreEnd && promptNext != null) {
+            PlaybackLog.log("ended switch from pre-end card " +
+                "next=${promptNext.id}")
+            switchToEpisode(promptNext, markCurrentFinished = true)
+            return
+        }
         // 连播开关现读设置（配置同步可能在播放期间改过），不用进页快照
         val autoNext = playerSettings.autoPlayNext
         PlaybackLog.log("ended finished pos=$pos dur=$dur " +
@@ -770,6 +802,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             else {
                 controlsVisible = false
                 nextCountdown = 10
+                nextPromptPreEnd = false
                 nextPrompt = next
             }
         }
@@ -828,9 +861,22 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             globalOutroSec = manualOutroSec,
         )
     }
-    val activeSkip = if (error == null && nextPrompt == null && !locked &&
+    val nextEpisodeForCard =
+        if (currentItem.type == "Episode" && episodes.isNotEmpty())
+            SeriesLogic.nextEpisode(episodes, currentItem) else null
+    val activeSkipRaw = if (error == null && nextPrompt == null && !locked &&
         !isInPip)
         SkipLogic.activeAt(skipSegments, positionMs) else null
+    // 片尾段将出下一集卡时不显示「跳过片尾」按钮，避免与卡片抢
+    // 焦点/重复触发；用户取消卡片后按钮恢复，可手动跳过片尾
+    val activeSkip = if (activeSkipRaw?.kind == "outro" &&
+        nextDismissedItemId != currentItem.id &&
+        NextUpLogic.outroSkipYieldsToCard(
+            isEpisode = currentItem.type == "Episode",
+            autoPlayNext = playerSettings.autoPlayNext,
+            hasNext = nextEpisodeForCard != null,
+            dismissed = false))
+        null else activeSkipRaw
     // 自动跳过片头/片尾：进入标记时段且正在播放就自动跳（此前只有
     // 跳过按钮、从不自动跳，真机反馈标记后不能自动跳过）。
     // 每集每种只自动跳一次，用户手动倒回片头不会被再次拽走；
@@ -850,6 +896,27 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         if (!playing || skip.kind in autoSkipped ||
             skip.kind in justMarked) return@LaunchedEffect
         autoSkipped = autoSkipped + skip.kind
+        if (skip.kind == "outro") {
+            // 集列表还没拉到时先补拉再决定：有下一集且连播开时
+            // 片尾改为出下一集卡倒计时，不直接跳走；用户取消过
+            // 卡片同样不自动跳（他要看片尾）。无下一集/关连播
+            // 保持原自动跳片尾。提前卡触发见下方 effect。
+            if (currentItem.type == "Episode" &&
+                playerSettings.autoPlayNext && episodes.isEmpty()) {
+                ensureEpisodes(currentItem.seriesId)
+            }
+            val hasNext = SeriesLogic.nextEpisode(
+                episodes, currentItem) != null
+            if (NextUpLogic.outroSkipYieldsToCard(
+                    isEpisode = currentItem.type == "Episode",
+                    autoPlayNext = playerSettings.autoPlayNext,
+                    hasNext = hasNext,
+                    dismissed = nextDismissedItemId == currentItem.id)) {
+                PlaybackLog.log("outro yields to next-up card " +
+                    "hasNext=$hasNext")
+                return@LaunchedEffect
+            }
+        }
         PlaybackLog.log("auto skip ${skip.kind} " +
             "${skip.startMs}->${skip.endMs} pos=$positionMs")
         gestureHint = if (skip.kind == "intro") "已自动跳过片头"
@@ -860,6 +927,52 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         } else {
             engine.seekTo(skip.endMs)
             positionMs = skip.endMs
+        }
+    }
+    // 片尾下一集卡提前展示：进片尾段（或最后 20 秒）出卡，倒计时
+    // =剩余播放时间（按倍速），播完 handleEnded 直接切集；手动
+    // 暂停不弹卡，倒回正片收起（不算取消），取消后本集不再弹。
+    LaunchedEffect(positionMs, durationMs, playing, userPaused,
+        episodes, currentItem.id, skipSegments, nextPrompt) {
+        val outroStart = skipSegments
+            .firstOrNull { it.kind == "outro" }?.startMs
+        if (nextPrompt != null && nextPromptPreEnd) {
+            if (NextUpLogic.shouldHidePreEnd(
+                    positionMs, durationMs, outroStart)) {
+                nextPrompt = null; nextPromptPreEnd = false
+            }
+            return@LaunchedEffect
+        }
+        if (nextPrompt != null) return@LaunchedEffect
+        val nextEp = nextEpisodeForCard
+        if (NextUpLogic.shouldShowPreEnd(
+                isEpisode = currentItem.type == "Episode",
+                autoPlayNext = playerSettings.autoPlayNext,
+                hasNext = nextEp != null,
+                hasStartedPlaying = hasStartedPlaying,
+                playing = playing,
+                userPaused = userPaused,
+                dismissed = nextDismissedItemId == currentItem.id ||
+                    "outro" in justMarked,
+                alreadyEnded = endedItemId == currentItem.id,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                outroStartMs = outroStart) && nextEp != null) {
+            PlaybackLog.log("next-up pre-end card next=${nextEp.id} " +
+                "pos=$positionMs dur=$durationMs outro=$outroStart")
+            controlsVisible = false
+            nextPromptPreEnd = true
+            nextPrompt = nextEp
+        } else if (episodes.isEmpty() &&
+            currentItem.type == "Episode" &&
+            playerSettings.autoPlayNext &&
+            nextFetchAttemptedItemId != currentItem.id &&
+            NextUpLogic.triggerAtMs(durationMs, outroStart)
+                ?.let { positionMs >= it } == true) {
+            // 进片尾窗口但集列表还没拉到/拉取失败过：补拉一次，
+            // 拉到后本 effect 因 episodes 变化重新判定出卡
+            nextFetchAttemptedItemId = currentItem.id
+            scope.launch { ensureEpisodes(currentItem.seriesId) }
         }
     }
     // 集尾兜底检测：结束回调没来时（mpv keep-open 旧行为、DV 结束
@@ -1176,13 +1289,17 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 forceTranscode = transcodingItemId == currentItem.id)
         }
     }
-    // 「下一集」卡片倒计时：到时自动切集；TV 焦点落在「立即播放」
-    LaunchedEffect(nextPrompt) {
+    // 「下一集」卡片：TV 焦点落在「立即播放」。播完后兜底卡走
+    // 10 秒倒计时切集；片尾提前卡倒计时由剩余播放时间驱动，
+    // 播完 handleEnded 直接切集，这里不另起计时（不重复触发），
+    // 手动暂停时位置冻结、倒计时自然停住。
+    LaunchedEffect(nextPrompt, nextPromptPreEnd) {
         val next = nextPrompt ?: return@LaunchedEffect
         if (isTv) {
             delay(50)
             runCatching { nextPlayButtonFocus.requestFocus() }
         }
+        if (nextPromptPreEnd) return@LaunchedEffect
         while (nextCountdown > 0) {
             delay(1000)
             if (nextPrompt?.id != next.id) return@LaunchedEffect
@@ -1291,6 +1408,12 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     Key.Spacebar -> RemoteKey.Center
                     Key.MediaPlayPause -> RemoteKey.PlayPause
                     else -> RemoteKey.Other
+                }
+                // 下一集卡显示时媒体播放/暂停键仍可暂停/继续（倒计时
+                // 随位置冻结，不抢播）；方向/确认键交给卡片按钮
+                if (nextPrompt != null &&
+                    remoteKey == RemoteKey.PlayPause) {
+                    togglePlayPause(); return@onPreviewKeyEvent true
                 }
                 // 分工判定在 PlayerRemoteLogic：控制栏显示时方向键/确认键
                 // 放行给按钮区做焦点移动与触发，根节点不再拦截
@@ -1918,20 +2041,28 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             }
         }
         nextPrompt?.let { next ->
-            // 下一集卡片：倒计时自动切集，可立即播放或取消（取消=播完返回）
+            // 下一集卡片：片尾提前卡倒计时=剩余播放时间，播完自动
+            // 切集；可立即播放、暂停/继续、取消（提前卡取消=留下来
+            // 看片尾且本集不再连播；播完后兜底卡取消=返回）
+            val countdownSec = if (nextPromptPreEnd)
+                NextUpLogic.countdownSec(positionMs, durationMs, speed)
+            else nextCountdown
             Column(
                 Modifier.align(Alignment.BottomEnd).padding(20.dp)
                     .width(if (isTv) 380.dp else 320.dp)
                     .background(Surface1.copy(alpha = 0.95f), RoundedCornerShape(16.dp))
                     .padding(16.dp)
             ) {
-                Text("下一集 · ${nextCountdown} 秒后自动播放",
+                Text(when {
+                        nextPromptPreEnd && userPaused -> "下一集 · 已暂停"
+                        else -> "下一集 · ${countdownSec} 秒后自动播放"
+                    },
                     color = Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.width(128.dp).aspectRatio(16f / 9f)
                         .clip(RoundedCornerShape(8.dp)).background(Surface2)) {
-                        api.imageUrl(next, "Primary", 480)?.let {
+                        api.wideImageUrl(next, 480)?.let {
                             SafeAsyncImage(it, next.name, Modifier.matchParentSize())
                         }
                     }
@@ -1948,14 +2079,27 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     }
                 }
                 Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PlayerControlButton("▶ 立即播放（${nextCountdown}s）",
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PlayerControlButton("▶ 立即播放",
                         requester = nextPlayButtonFocus, primary = true) {
-                        switchToEpisode(next)
+                        switchToEpisode(next, markCurrentFinished = true)
+                    }
+                    if (nextPromptPreEnd) {
+                        PlayerControlButton(
+                            if (userPaused) "继续" else "暂停") {
+                            togglePlayPause()
+                        }
                     }
                     PlayerControlButton("取消") {
-                        nextPrompt = null
-                        onBack()
+                        if (nextPromptPreEnd) {
+                            nextDismissedItemId = currentItem.id
+                            nextPrompt = null
+                            nextPromptPreEnd = false
+                            showControls(focusButtons = isTv)
+                        } else {
+                            nextPrompt = null
+                            onBack()
+                        }
                     }
                 }
             }
