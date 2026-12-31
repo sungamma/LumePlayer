@@ -25,7 +25,13 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -2399,6 +2405,15 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     var selectedSeasonId by remember { mutableStateOf<String?>(null) }
+    // A6 选集定位/跳集状态：当前范围、已定位高亮集、焦点集、
+    // 跨季待跳集、数字键输入缓冲、进详情是否已自动定位过
+    var selectedRangeIndex by remember { mutableStateOf(0) }
+    var highlightedEpisodeId by remember { mutableStateOf<String?>(null) }
+    var focusedEpisodeId by remember { mutableStateOf<String?>(null) }
+    var pendingJump by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var digitBuffer by remember { mutableStateOf("") }
+    var locatedForSeriesId by remember { mutableStateOf<String?>(null) }
+    val episodeListState = rememberLazyListState()
     // 多版本集：点集后先选版本再播放/投屏
     var pendingEpisode by remember { mutableStateOf<Pair<MediaItem, Boolean>?>(null) }
     // 版本弹窗关闭后焦点回被点的那一集（A1）
@@ -2463,9 +2478,140 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                 it.seasonId == selectedSeasonId ||
                     (it.seasonId == null && "s${it.parentIndexNumber}" == selectedSeasonId)
             }
+            // A6：自动定位集（继续观看/下一未看）在当前季的下标与范围
+            val targetIndex = EpisodeJumpLogic
+                .targetIndexInSeason(seasonEpisodes, continueEp)
+            val ranges = EpisodeJumpLogic.ranges(seasonEpisodes)
+            val safeRangeIndex = selectedRangeIndex
+                .coerceIn(0, (ranges.size - 1).coerceAtLeast(0))
+
+            // 跳到本季某集：列表滚动到该集并高亮；focus=true 时 TV
+            // 焦点也落到该集行（确认键直接播放，与点集一致）。
+            fun jumpToIndex(index: Int, focus: Boolean) {
+                val ep = seasonEpisodes.getOrNull(index) ?: return
+                highlightedEpisodeId = ep.id
+                selectedRangeIndex = EpisodeJumpLogic
+                    .rangeIndexFor(index, seasonEpisodes.size)
+                seriesScope.launch {
+                    episodeListState.scrollToItem(index)
+                    if (focus) {
+                        delay(80)
+                        runCatching {
+                            episodeFocusRequesters[ep.id]?.requestFocus() }
+                    }
+                }
+            }
+            // 跳到任意集（可跨季）：先切季，待新季列表就绪后由
+            // pendingJump 效应滚动/落焦点。
+            fun jumpToEpisode(ep: MediaItem, focus: Boolean) {
+                highlightedEpisodeId = ep.id
+                val epSeasonId = ep.seasonId
+                    ?: "s${ep.parentIndexNumber}"
+                if (epSeasonId != selectedSeasonId &&
+                    seas.any { it.id == epSeasonId }) {
+                    selectedSeasonId = epSeasonId
+                }
+                pendingJump = ep.id to focus
+            }
+            LaunchedEffect(pendingJump, selectedSeasonId) {
+                val (epId, focus) = pendingJump ?: return@LaunchedEffect
+                val index = seasonEpisodes.indexOfFirst { it.id == epId }
+                if (index >= 0) {
+                    selectedRangeIndex = EpisodeJumpLogic
+                        .rangeIndexFor(index, seasonEpisodes.size)
+                    episodeListState.scrollToItem(index)
+                    if (focus) {
+                        delay(80)
+                        runCatching {
+                            episodeFocusRequesters[epId]?.requestFocus() }
+                    }
+                    pendingJump = null
+                }
+            }
+            // 进详情自动定位：选集列表内部滚动到继续观看/下一未看集，
+            // 页面顶部与播放按钮初始焦点保持不变（不抢焦点）；用户
+            // 下移到选集区时该集已在可见位置并高亮。
+            LaunchedEffect(series.id, selectedSeasonId, continueEp?.id) {
+                if (locatedForSeriesId != series.id && targetIndex >= 0) {
+                    locatedForSeriesId = series.id
+                    highlightedEpisodeId = continueEp?.id
+                    selectedRangeIndex = EpisodeJumpLogic
+                        .rangeIndexFor(targetIndex, seasonEpisodes.size)
+                    episodeListState.scrollToItem(targetIndex)
+                }
+            }
+            // 数字键直达：停顿约 0.9 秒后按输入集号跳集（本季内）
+            LaunchedEffect(digitBuffer) {
+                if (digitBuffer.isEmpty()) return@LaunchedEffect
+                delay(900)
+                val number = digitBuffer.toIntOrNull()
+                digitBuffer = ""
+                if (number != null) {
+                    val index = EpisodeJumpLogic
+                        .indexForEpisodeNumber(seasonEpisodes, number)
+                    if (index >= 0) jumpToIndex(index, focus = isTv)
+                }
+            }
             val ambience = rememberAmbienceColor(
                 api.imageUrl(seriesState, "Backdrop", 320))
             Column(Modifier.fillMaxSize().ambienceBackground(ambience)
+                // A6 遥控跳集：数字键输入集号直达；频道±/翻页键
+                // 一次跳一个范围（20 集）。只在详情页生效，不拦截
+                // 方向/确认键，长按菜单与直接播放不受影响。
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) {
+                        false
+                    } else {
+                        val digit = when (event.key) {
+                            Key.Zero, Key.NumPad0 -> 0
+                            Key.One, Key.NumPad1 -> 1
+                            Key.Two, Key.NumPad2 -> 2
+                            Key.Three, Key.NumPad3 -> 3
+                            Key.Four, Key.NumPad4 -> 4
+                            Key.Five, Key.NumPad5 -> 5
+                            Key.Six, Key.NumPad6 -> 6
+                            Key.Seven, Key.NumPad7 -> 7
+                            Key.Eight, Key.NumPad8 -> 8
+                            Key.Nine, Key.NumPad9 -> 9
+                            else -> null
+                        }
+                        when {
+                            digit != null -> {
+                                if (digitBuffer.length < 4) {
+                                    digitBuffer += digit.toString()
+                                }
+                                true
+                            }
+                            event.key == Key.ChannelDown ||
+                                event.key == Key.PageDown ||
+                                event.key == Key.MediaNext -> {
+                                val base = seasonEpisodes.indexOfFirst {
+                                    it.id == focusedEpisodeId }
+                                    .takeIf { it >= 0 }
+                                    ?: episodeListState
+                                        .firstVisibleItemIndex
+                                val index = EpisodeJumpLogic.pageJumpIndex(
+                                    base, seasonEpisodes.size, forward = true)
+                                if (index >= 0) jumpToIndex(index, focus = true)
+                                true
+                            }
+                            event.key == Key.ChannelUp ||
+                                event.key == Key.PageUp ||
+                                event.key == Key.MediaPrevious -> {
+                                val base = seasonEpisodes.indexOfFirst {
+                                    it.id == focusedEpisodeId }
+                                    .takeIf { it >= 0 }
+                                    ?: episodeListState
+                                        .firstVisibleItemIndex
+                                val index = EpisodeJumpLogic.pageJumpIndex(
+                                    base, seasonEpisodes.size, forward = false)
+                                if (index >= 0) jumpToIndex(index, focus = true)
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                }
                 .verticalScroll(rememberScrollState())) {
                 Box(Modifier.fillMaxWidth()
                         .then(if (isTv) Modifier.height(300.dp)
@@ -2547,30 +2693,151 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                     }
                     PeopleRow(api, seriesState.people, isTv, onPerson)
                     Spacer(Modifier.height(22.dp))
-                    Text("选集", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("选集", color = TextMain,
+                            fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        if (continueEp != null) {
+                            Spacer(Modifier.width(12.dp))
+                            // 一键回到继续观看/下一集（跨季也行）：
+                            // 手机点按滚动定位，TV 确认后焦点落该集
+                            Chip("⌖ ${EpisodeJumpLogic.targetBadge(continueEp)} " +
+                                episodeLabel(continueEp).substringBefore(" "),
+                                selected = false) {
+                                jumpToEpisode(continueEp, focus = isTv)
+                            }
+                        }
+                        if (digitBuffer.isNotEmpty()) {
+                            Spacer(Modifier.width(12.dp))
+                            Text("跳到第 $digitBuffer 集…", color = Accent,
+                                fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(seas) { season ->
                             Chip(season.name.ifBlank { "第 ${season.indexNumber ?: ""} 季" },
                                 season.id == selectedSeasonId) {
-                                selectedSeasonId = season.id
+                                if (season.id != selectedSeasonId) {
+                                    selectedSeasonId = season.id
+                                    selectedRangeIndex = 0
+                                    highlightedEpisodeId = null
+                                    // 切季后列表回到季首（定位集在本季
+                                    // 时由「定位」按钮/自动定位再跳）
+                                    seriesScope.launch {
+                                        episodeListState.scrollToItem(0) }
+                                }
                             }
                         }
                     }
-                    Spacer(Modifier.height(14.dp))
+                    // A6 长季快速跳集：范围行（1-20/21-40…）选范围，
+                    // 集数网格点集号直达该集行。100 集时范围行最多
+                    // 右移 4 次选到任意范围，网格确认即落到具体集；
+                    // 手机点按同样滚动定位。短季不显示，避免占版面。
+                    if (EpisodeJumpLogic.showJumpUi(seasonEpisodes.size)) {
+                        Spacer(Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement =
+                            Arrangement.spacedBy(10.dp)) {
+                            itemsIndexed(ranges) { rangeIndex, range ->
+                                Chip(range.label,
+                                    rangeIndex == safeRangeIndex) {
+                                    selectedRangeIndex = rangeIndex
+                                    jumpToIndex(range.startIndex,
+                                        focus = false)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        val range = ranges.getOrNull(safeRangeIndex)
+                        if (range != null) {
+                            val columns = EpisodeJumpLogic.gridColumns(isTv)
+                            val rangeIndices = (range.startIndex..range.endIndex)
+                                .toList()
+                            rangeIndices.chunked(columns).forEach { rowIndices ->
+                                Row(horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp)) {
+                                    rowIndices.forEach { index ->
+                                        val ep = seasonEpisodes[index]
+                                        val isTarget = ep.id == continueEp?.id
+                                        val isHighlighted =
+                                            ep.id == highlightedEpisodeId
+                                        Box(Modifier.weight(1f)
+                                            .height(if (isTv) 44.dp else 40.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(when {
+                                                isTarget -> Accent
+                                                isHighlighted ->
+                                                    Accent.copy(alpha = 0.35f)
+                                                else -> Surface2
+                                            })
+                                            .then(if (isHighlighted && !isTarget)
+                                                Modifier.border(2.dp, Accent,
+                                                    RoundedCornerShape(10.dp))
+                                                else Modifier)
+                                            .focusableClickable {
+                                                jumpToIndex(index,
+                                                    focus = isTv)
+                                            },
+                                            contentAlignment = Alignment.Center) {
+                                            Text(
+                                                EpisodeJumpLogic
+                                                    .episodeNumber(ep, index)
+                                                    .toString() +
+                                                    if (ep.played) " ✓" else "",
+                                                color = when {
+                                                    isTarget -> Color.White
+                                                    ep.played -> TextDim
+                                                    else -> TextMain
+                                                },
+                                                fontSize = 14.sp,
+                                                fontWeight = if (isTarget ||
+                                                    isHighlighted)
+                                                    FontWeight.Bold
+                                                    else FontWeight.Normal)
+                                        }
+                                    }
+                                    // 末行补齐空格，保证格子等宽
+                                    repeat(columns - rowIndices.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     if (seasonEpisodes.isEmpty()) {
                         Text("这一季还没有集", color = TextDim, fontSize = 14.sp)
-                    }
-                    seasonEpisodes.forEach { ep ->
-                        EpisodeRow(api, ep, isTv,
-                            requester = episodeFocusRequesters
-                                .getOrPut(ep.id) { FocusRequester() },
-                            onClick = { playEpisode(ep, cast = false) },
-                            onRestart = {
-                                playEpisode(DetailLogic.restartItem(ep),
-                                    cast = false)
-                            })
-                        Spacer(Modifier.height(10.dp))
+                    } else {
+                        // 集列表独立滚动区：进详情已自动滚到定位集，
+                        // 范围/网格/数字键跳集都只滚这里，页面顶部
+                        // 与播放按钮焦点不受影响。高度按可见约 4 集，
+                        // 短季按实际集数收紧不留大片空白。
+                        val visibleRows = minOf(seasonEpisodes.size, 4)
+                        val rowHeight = if (isTv) 142 else 128
+                        LazyColumn(state = episodeListState,
+                            modifier = Modifier.fillMaxWidth()
+                                .height((visibleRows * rowHeight).dp),
+                            verticalArrangement =
+                                Arrangement.spacedBy(10.dp)) {
+                            itemsIndexed(seasonEpisodes,
+                                key = { _, ep -> ep.id }) { _, ep ->
+                                EpisodeRow(api, ep, isTv,
+                                    requester = episodeFocusRequesters
+                                        .getOrPut(ep.id) { FocusRequester() },
+                                    highlighted = ep.id == continueEp?.id ||
+                                        ep.id == highlightedEpisodeId,
+                                    badge = if (ep.id == continueEp?.id)
+                                        EpisodeJumpLogic.targetBadge(ep)
+                                        else null,
+                                    onFocused = { focusedEpisodeId = ep.id },
+                                    onClick = { playEpisode(ep, cast = false) },
+                                    onRestart = {
+                                        playEpisode(
+                                            DetailLogic.restartItem(ep),
+                                            cast = false)
+                                    })
+                            }
+                        }
                     }
                     SimilarRow(api, similar, isTv, onItem)
                     Spacer(Modifier.height(32.dp))
@@ -2630,6 +2897,9 @@ private fun episodeLabel(ep: MediaItem): String {
 @Composable
 private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
                        requester: FocusRequester? = null,
+                       highlighted: Boolean = false,
+                       badge: String? = null,
+                       onFocused: (() -> Unit)? = null,
                        onClick: () -> Unit, onRestart: () -> Unit) {
     val epContext = androidx.compose.ui.platform.LocalContext.current
     val hideSpoiler = remember(ep.id) {
@@ -2654,8 +2924,13 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
     val epSource = ep.mediaSources.firstOrNull()
     val epDownload = DownloadManager.entryFor(ep.serverKey, ep.id, epSource?.id)
     Column {
-        FocusableCard(modifier = Modifier.focusRequester(cardFocus),
-            onClick = onClick, onLongClick = { showMenu = true }) {
+        // A6 定位集/跳集目标集：强调色描边高亮（与 TV 焦点描边
+        // 叠加时焦点放大+阴影仍可分辨）；防剧透/长按菜单不变。
+        FocusableCard(modifier = Modifier.focusRequester(cardFocus)
+            .then(if (highlighted) Modifier.border(2.dp, Accent,
+                RoundedCornerShape(16.dp)) else Modifier),
+            onClick = onClick, onLongClick = { showMenu = true },
+            onFocused = onFocused) {
             Row(Modifier.fillMaxWidth().padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(if (isTv) 190.dp else 140.dp)
@@ -2688,14 +2963,27 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
                 }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        listOfNotNull(
-                            epState.indexNumber?.let { "第 $it 集" },
-                            epState.name.ifBlank { null },
-                        ).joinToString(" · "),
-                        color = TextMain, fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            listOfNotNull(
+                                epState.indexNumber?.let { "第 $it 集" },
+                                epState.name.ifBlank { null },
+                            ).joinToString(" · "),
+                            color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false))
+                        if (badge != null) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(Modifier.clip(RoundedCornerShape(8.dp))
+                                .background(Accent)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)) {
+                                Text(badge, color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                     val meta = listOfNotNull(
                         Ticks.formatDuration(epState.runTimeTicks).ifBlank { null },
                         if (epState.played) "✓ 已看" else null,
