@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -313,39 +314,47 @@ fun rememberIsTv(): Boolean {
 @Composable
 fun Modifier.focusableClickable(onLongClick: (() -> Unit)? = null,
                                 onFocused: (() -> Unit)? = null,
+                                shape: Shape = RoundedCornerShape(16.dp),
                                 onClick: () -> Unit): Modifier =
     focusableClickableImpl(onClick, scaleOnFocus = true,
-        onLongClick = onLongClick, onFocused = onFocused)
+        onLongClick = onLongClick, onFocused = onFocused, shape = shape)
 
 /** 不放大版（首页轮播大图用，放大易闪/跳版），只描边+阴影。 */
 @Composable
 fun Modifier.focusableClickableNoScale(onLongClick: (() -> Unit)? = null,
                                        onFocused: (() -> Unit)? = null,
+                                       shape: Shape = RoundedCornerShape(16.dp),
                                        onClick: () -> Unit): Modifier =
     focusableClickableImpl(onClick, scaleOnFocus = false,
-        onLongClick = onLongClick, onFocused = onFocused)
+        onLongClick = onLongClick, onFocused = onFocused, shape = shape)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Modifier.focusableClickableImpl(onClick: () -> Unit,
                                             scaleOnFocus: Boolean,
                                             onLongClick: (() -> Unit)? = null,
-                                            onFocused: (() -> Unit)? = null): Modifier {
+                                            onFocused: (() -> Unit)? = null,
+                                            shape: Shape = RoundedCornerShape(16.dp)): Modifier {
     var focused by remember { mutableStateOf(false) }
     val enhanced = LocalAnimationEnhanced.current
     val scale by animateFloatAsState(
-        targetValue = if (focused && scaleOnFocus) 1.08f else 1f,
+        targetValue = if (focused && scaleOnFocus) 1.10f else 1f,
         animationSpec = tween(if (enhanced) 160 else 0),
         label = "focusScale",
     )
-    // 焦点必须远距离一眼可见（真机反馈选歌曲/文件夹没明显反馈）：
-    // 3dp 粗边框 + 放大 + 阴影，动画增强关时瞬时切换同样醒目
+    // 焦点全覆盖强样式（wei 真机反馈：选中/未选中几乎没区别、
+    // 圆形暂停按钮里套方形色块、设置页焦点移动奇怪）：
+    // 形状跟随控件本身（圆按钮圆形描边、海报 16dp 圆角），不再
+    // 一律套 12dp 圆角矩形；4dp 主文字色粗边框（与选中态的
+    // 强调色填充明确区分）+ 放大 + 阴影 + 强调色底色叠层，
+    // 远距离一眼看出焦点在哪，动画增强关时瞬时切换同样醒目。
     return this
         .scale(scale)
-        .then(if (focused) Modifier.shadow(12.dp, RoundedCornerShape(12.dp))
-            else Modifier)
-        .clip(RoundedCornerShape(12.dp))
-        .then(if (focused) Modifier.border(3.dp, Accent, RoundedCornerShape(12.dp)) else Modifier)
+        .then(if (focused) Modifier.shadow(16.dp, shape) else Modifier)
+        .clip(shape)
+        .then(if (focused) Modifier
+            .background(Accent.copy(alpha = 0.18f), shape)
+            .border(4.dp, TextMain, shape) else Modifier)
         .onFocusChanged {
             focused = it.isFocused || it.hasFocus
             if (it.isFocused) onFocused?.invoke()
@@ -385,32 +394,33 @@ fun FocusableCard(modifier: Modifier = Modifier, onClick: () -> Unit,
                   onFocused: (() -> Unit)? = null,
                   content: @Composable () -> Unit) {
     Box(modifier.background(Surface1, RoundedCornerShape(16.dp))
-        .focusableClickable(onLongClick, onFocused, onClick)) {
+        .focusableClickable(onLongClick, onFocused, onClick = onClick)) {
         content()
     }
 }
 
 /**
  * 给自带聚焦的控件（Button/TextButton 等）加 TV 可见焦点：
- * 聚焦时 3dp 强调色描边 + 轻微放大，远距离也看得清焦点在哪。
+ * 聚焦时 4dp 主文字色粗描边 + 放大 + 阴影 + 底色，与选中态
+ * 强调色填充区分，远距离也看得清焦点在哪。
  * 只叠描边不叠 focusable()，不产生第二个焦点节点。
  */
 @Composable
 fun Modifier.tvFocusHighlight(
-    shape: RoundedCornerShape = RoundedCornerShape(28.dp),
+    shape: Shape = RoundedCornerShape(28.dp),
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
     val enhanced = LocalAnimationEnhanced.current
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
+        targetValue = if (focused) 1.08f else 1f,
         animationSpec = tween(if (enhanced) 160 else 0),
         label = "tvFocusScale",
     )
     return this
         .scale(scale)
-        .then(if (focused) Modifier.shadow(12.dp, shape) else Modifier)
-        .then(if (focused) Modifier.border(3.dp, Accent, shape)
-            else Modifier)
+        .then(if (focused) Modifier.shadow(16.dp, shape)
+            .background(Accent.copy(alpha = 0.18f), shape)
+            .border(4.dp, TextMain, shape) else Modifier)
         .onFocusChanged { focused = it.isFocused || it.hasFocus }
 }
 

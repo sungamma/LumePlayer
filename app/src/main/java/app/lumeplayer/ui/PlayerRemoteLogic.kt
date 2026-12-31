@@ -62,3 +62,41 @@ object PlayerRemoteLogic {
             ?.removePrefix(prefix)?.takeIf { it.isNotBlank() }
     }
 }
+
+/**
+ * 遥控快速跳转步长（wei 真机反馈：只能 10 秒 10 秒点）：
+ * - 单点 ±10 秒不变；
+ * - 连点（1.5 秒内同方向再按）步长递增：10→20→30→60→120 秒，
+ *   连点几下就能跳几分钟，预览显示本轮累积增量；
+ * - 长按左右键（按键重复事件）按住越久步长越大，同上递增，
+ *   控制栏显示时也能长按快进/快退，不必先等控制栏隐藏；
+ * - 换方向或停顿超过窗口，步长回到 10 秒重新累积。
+ */
+object RemoteSeekLogic {
+    /** 连点窗口：上次跳转后多久内再按算连点。 */
+    const val STREAK_WINDOW_MS = 1500L
+
+    /** 第 streak 次连点（从 1 起）的单步毫秒。 */
+    fun streakStepMs(streak: Int): Long = when {
+        streak <= 1 -> 10_000L
+        streak == 2 -> 20_000L
+        streak == 3 -> 30_000L
+        streak == 4 -> 60_000L
+        else -> 120_000L
+    }
+
+    /** 长按重复计数（repeatCount 从 1 起）对应的单步毫秒。 */
+    fun longPressStepMs(repeatCount: Int): Long = when {
+        repeatCount <= 2 -> 10_000L
+        repeatCount <= 5 -> 20_000L
+        repeatCount <= 9 -> 30_000L
+        repeatCount <= 14 -> 60_000L
+        else -> 120_000L
+    }
+
+    /** 是否处于连点窗口内（同方向、间隔不超窗）。 */
+    fun inStreakWindow(lastSeekAtMs: Long, nowMs: Long,
+                       lastDirection: Int, direction: Int): Boolean =
+        lastSeekAtMs > 0 && direction == lastDirection &&
+            nowMs - lastSeekAtMs in 0..STREAK_WINDOW_MS
+}

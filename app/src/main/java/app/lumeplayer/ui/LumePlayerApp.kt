@@ -187,6 +187,10 @@ fun LumePlayerApp() {
         }
         // 从媒体库返回媒体库页时焦点回刚进的那个库（A1）
         var librariesRestoreKey by remember { mutableStateOf<String?>(null) }
+        // 音乐卡返回恢复（点艺术家/专辑进详情，返回焦点回原卡）
+        var musicRestoreKey by remember { mutableStateOf<String?>(null) }
+        // 主界面返回退出确认（防连续返回误退，默认取消）
+        var showExitConfirm by remember { mutableStateOf(false) }
 
         fun tabName(screen: Screen): String = when (screen) {
             Screen.Libraries -> "Libraries"
@@ -220,6 +224,11 @@ fun LumePlayerApp() {
         }
 
         BackHandler(enabled = backStack.size > 1) { goBack() }
+        // 根层级（主界面）返回不直接退出：弹确认框，焦点默认取消
+        BackHandler(enabled = backStack.size == 1 &&
+            accounts.isNotEmpty() && !addingServer) {
+            showExitConfirm = true
+        }
 
         // 启动自动检查更新（24 小时节流），发现新版弹窗提示并可在线更新
         AutoUpdateHost()
@@ -335,7 +344,12 @@ fun LumePlayerApp() {
                             onItem = { navigate(Screen.Detail(it.id, it.serverKey)) },
                             onPerson = { navigate(Screen.PersonWorks(it)) })
                         Screen.Music -> MusicScreen(hub, isTv,
-                            onCollection = { navigate(Screen.MusicCollection(it)) })
+                            restoreKey = musicRestoreKey,
+                            onFocusRestored = { musicRestoreKey = null },
+                            onCollection = {
+                                musicRestoreKey =
+                                    it.serverKey + "|" + it.id
+                                navigate(Screen.MusicCollection(it)) })
                         is Screen.MusicCollection -> MusicCollectionScreen(
                             hub, screen.item, isTv,
                             onCollection = { navigate(Screen.MusicCollection(it)) },
@@ -496,6 +510,33 @@ fun LumePlayerApp() {
                 }
             }
         }
+        if (showExitConfirm) {
+            val cancelFocus = remember {
+                androidx.compose.ui.focus.FocusRequester() }
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                kotlinx.coroutines.delay(80)
+                runCatching { cancelFocus.requestFocus() }
+            }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showExitConfirm = false },
+                title = { Text("退出 LumePlayer？") },
+                text = { Text("确定要退出应用吗？") },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        modifier = Modifier.tvFocusHighlight(),
+                        onClick = {
+                            showExitConfirm = false
+                            (context as? android.app.Activity)?.finish()
+                        }) { Text("退出") }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        modifier = Modifier.tvFocusHighlight()
+                            .focusRequester(cancelFocus),
+                        onClick = { showExitConfirm = false }) {
+                        Text("取消") }
+                })
+        }
         // 待机海报墙屏保（A11）：覆盖层盖住整页（含侧边/底部导航），
         // 底下界面不销毁，任意键/触摸退出回原界面焦点不丢；
         // 播放页/投屏页/音乐播放中不触发
@@ -646,7 +687,7 @@ private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
             },
             confirmButton = {},
             dismissButton = {
-                androidx.compose.material3.TextButton(
+                androidx.compose.material3.TextButton(modifier = Modifier.tvFocusHighlight(),
                     onClick = { showMore = false }) { Text("关闭") }
             },
         )

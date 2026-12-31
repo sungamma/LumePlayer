@@ -164,9 +164,9 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                     color = TextMain, fontSize = 14.sp)
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(syncServers, { syncServers = it })
+                    Checkbox(syncServers, { syncServers = it }, modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)))
                     Text("服务器列表", color = TextMain, fontSize = 14.sp)
-                    Checkbox(syncSettings, { syncSettings = it })
+                    Checkbox(syncSettings, { syncSettings = it }, modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)))
                     Text("设置", color = TextMain, fontSize = 14.sp)
                 }
                 Spacer(Modifier.height(8.dp))
@@ -217,7 +217,7 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                     val clipboard = context.getSystemService(
                         Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(
@@ -227,7 +227,7 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                 }) { Text("复制密钥") }
             },
             dismissButton = {
-                TextButton(onClick = { newRecoveryKey = null }) {
+                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { newRecoveryKey = null }) {
                     Text("我已保存")
                 }
             },

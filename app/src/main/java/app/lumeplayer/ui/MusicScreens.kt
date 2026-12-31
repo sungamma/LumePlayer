@@ -51,6 +51,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,6 +86,8 @@ private fun ServerHub.apiMap(): Map<String, EmbyApi> =
  */
 @Composable
 fun MusicScreen(hub: ServerHub, isTv: Boolean,
+                restoreKey: String? = null,
+                onFocusRestored: () -> Unit = {},
                 onCollection: (MediaItem) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -96,10 +99,13 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
     var hasMore by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var hasMusicLibrary by remember { mutableStateOf<Boolean?>(null) }
-    // TV 初始焦点落在当前选中页签上，不落左侧导航
+    // TV 初始焦点落在当前选中页签上，不落左侧导航；从艺术家/
+    // 专辑详情返回时焦点恢复到刚点的那张卡（restoreKey 命中后
+    // 由下方网格效应请求，页签效应让位不抢）
     val selectedTabFocus = remember { FocusRequester() }
+    val restoreCardFocus = remember { FocusRequester() }
     LaunchedEffect(isTv) {
-        if (isTv) {
+        if (isTv && restoreKey == null) {
             kotlinx.coroutines.delay(80)
             runCatching { selectedTabFocus.requestFocus() }
         }
@@ -219,7 +225,7 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                 verticalArrangement = Arrangement.Center) {
                 Text(error!!, color = TextDim, fontSize = 15.sp)
                 Spacer(Modifier.height(16.dp))
-                Button(onClick = { reload++ }) { Text("重试") }
+                Button(modifier = Modifier.tvFocusHighlight(), onClick = { reload++ }) { Text("重试") }
             }
             items == null -> Box(Modifier.fillMaxSize()) {
                 DelayedSkeleton(
@@ -262,20 +268,39 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
             }
             else -> {
                 val cards = items.orEmpty()
+                val gridState = rememberSaveable(tab,
+                    saver = androidx.compose.foundation.lazy.grid
+                        .LazyGridState.Saver) {
+                    androidx.compose.foundation.lazy.grid.LazyGridState() }
+                // 返回恢复：滚到刚点的卡并请求焦点，成功后清除记忆；
+                // 卡不在当前列表（数据变化）则落回页签，不丢焦点到导航
+                LaunchedEffect(cards, restoreKey) {
+                    if (!isTv || restoreKey == null) return@LaunchedEffect
+                    val index = cards.indexOfFirst {
+                        it.serverKey + "|" + it.id == restoreKey }
+                    if (index >= 0) {
+                        runCatching { gridState.scrollToItem(index) }
+                        kotlinx.coroutines.delay(80)
+                        runCatching { restoreCardFocus.requestFocus() }
+                    } else if (cards.isNotEmpty()) {
+                        runCatching { selectedTabFocus.requestFocus() }
+                    }
+                    if (cards.isNotEmpty()) onFocusRestored()
+                }
                 LazyVerticalGrid(
                     GridCells.Adaptive(if (isTv) 180.dp else 140.dp),
-                    state = rememberSaveable(tab,
-                        saver = androidx.compose.foundation.lazy.grid
-                            .LazyGridState.Saver) {
-                        androidx.compose.foundation.lazy.grid
-                            .LazyGridState() },
+                    state = gridState,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     gridItems(cards.withIndex().toList(),
                         key = { (index, it) ->
                             MusicLogic.lazyKey("card", index, it) },
                         contentType = { "card" }) { (_, item) ->
-                        MusicCard(hub, item, isTv) { onCollection(item) }
+                        MusicCard(hub, item, isTv,
+                            requester = if (restoreKey ==
+                                item.serverKey + "|" + item.id)
+                                restoreCardFocus else null) {
+                            onCollection(item) }
                     }
                     if (hasMore) item(key = "loadMore",
                         contentType = "loadMore") {
@@ -294,17 +319,20 @@ private fun LoadMoreButton(loading: Boolean, onClick: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(vertical = 12.dp),
         contentAlignment = Alignment.Center) {
         if (loading) CircularProgressIndicator(color = Accent)
-        else TextButton(onClick = onClick) { Text("加载更多", color = Accent) }
+        else TextButton(modifier = Modifier.tvFocusHighlight(), onClick = onClick) { Text("加载更多", color = Accent) }
     }
 }
 
 /** 专辑/艺术家/歌单卡片：方形封面 + 名称 + 副标题 + 来源标识。 */
 @Composable
 private fun MusicCard(hub: ServerHub, item: MediaItem, isTv: Boolean,
+                      requester: FocusRequester? = null,
                       onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)
             .clip(RoundedCornerShape(16.dp)).background(Surface2)
+            .then(if (requester != null)
+                Modifier.focusRequester(requester) else Modifier)
             .focusableClickable(onClick = onClick)) {
             val url = hub.apiFor(item).imageUrl(item, "Primary", 400)
             if (url != null && item.primaryImageTag != null) {
@@ -338,10 +366,13 @@ private fun musicIcon(type: String): ImageVector = when (type) {
 @Composable
 fun TrackRow(hub: ServerHub, track: MediaItem, isTv: Boolean,
              playing: Boolean = false, indexLabel: String? = null,
+             requester: FocusRequester? = null,
              onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth()
         .background(if (playing) Accent.copy(alpha = 0.14f) else Color.Transparent,
             RoundedCornerShape(12.dp))
+        .then(if (requester != null)
+            Modifier.focusRequester(requester) else Modifier)
         .focusableClickable(onClick = onClick)
         .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -401,6 +432,20 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
     var error by remember(item.id, item.serverKey) {
         mutableStateOf<String?>(null) }
     var reload by remember(item.id, item.serverKey) { mutableStateOf(0) }
+    // TV 初始焦点直达第一首歌（wei 反馈：点艺术家进来焦点落
+    // 「返回」、按下跑到首页；应直接进他的歌曲）。曲目加载完
+    // 请求一次；无曲目时不抢，焦点留系统默认。
+    val firstTrackFocus = remember(item.id, item.serverKey) {
+        FocusRequester() }
+    var firstTrackFocusDone by remember(item.id, item.serverKey) {
+        mutableStateOf(false) }
+    LaunchedEffect(tracks, isTv) {
+        if (isTv && !firstTrackFocusDone && !tracks.isNullOrEmpty()) {
+            firstTrackFocusDone = true
+            kotlinx.coroutines.delay(80)
+            runCatching { firstTrackFocus.requestFocus() }
+        }
+    }
     LaunchedEffect(item.id, item.serverKey, reload) {
         error = null
         tracks = null
@@ -428,7 +473,7 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("‹ 返回", color = Accent) }
+            TextButton(modifier = Modifier.tvFocusHighlight(), onClick = onBack) { Text("‹ 返回", color = Accent) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(if (isTv) 160.dp else 120.dp)
@@ -461,7 +506,7 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                         tracks?.takeIf { it.isNotEmpty() }?.let {
                             MusicPlayer.play(context, it, 0, hub.apiMap())
                         }
@@ -469,7 +514,7 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                         Icon(Icons.Filled.PlayArrow, "播放全部")
                         Text("播放全部")
                     }
-                    TextButton(onClick = {
+                    TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                         tracks?.takeIf { it.isNotEmpty() }?.let {
                             MusicPlayer.play(context, it,
                                 kotlin.random.Random.nextInt(it.size),
@@ -489,7 +534,7 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                 verticalArrangement = Arrangement.Center) {
                 Text(error!!, color = TextDim, fontSize = 15.sp)
                 Spacer(Modifier.height(16.dp))
-                Button(onClick = { reload++ }) { Text("重试") }
+                Button(modifier = Modifier.tvFocusHighlight(), onClick = { reload++ }) { Text("重试") }
             }
             tracks == null -> Box(Modifier.fillMaxSize()) {
                 DelayedSkeleton(SkeletonKind.MusicList, isTv)
@@ -500,7 +545,36 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                 val trackList = tracks.orEmpty()
                 val albumRows = MusicLogic.dedupeItems(albums)
                     .chunked(if (isTv) 5 else 3)
+                // 艺术家直达歌曲：歌曲列表在前、专辑墙在后；
+                // 专辑/歌单无专辑墙，顺序不变
+                val artistSongsFirst = item.type == "MusicArtist"
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (artistSongsFirst) {
+                        if (trackList.isEmpty()) {
+                            item(key = "emptyTracks", contentType = "empty") {
+                                Text("这里还没有歌曲", color = TextDim,
+                                    fontSize = 15.sp,
+                                    modifier = Modifier.padding(16.dp))
+                            }
+                        }
+                        itemsIndexed(trackList,
+                            key = { index, it ->
+                                MusicLogic.lazyKey("track", index, it) },
+                            contentType = { _, _ -> "track" }) { index, track ->
+                            TrackRow(hub, track, isTv,
+                                playing = MusicPlayer.current?.let {
+                                    it.serverKey == track.serverKey &&
+                                        it.id == track.id
+                                } == true,
+                                indexLabel = (track.indexNumber
+                                    ?: index + 1).toString(),
+                                requester = if (index == 0)
+                                    firstTrackFocus else null) {
+                                MusicPlayer.play(context, trackList, index,
+                                    hub.apiMap())
+                            }
+                        }
+                    }
                     if (albumRows.isNotEmpty()) {
                         item(key = "sectionAlbums", contentType = "section") {
                             SectionTitle("专辑")
@@ -533,13 +607,13 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                             SectionTitle("歌曲")
                         }
                     }
-                    if (trackList.isEmpty()) {
+                    if (!artistSongsFirst && trackList.isEmpty()) {
                         item(key = "emptyTracks", contentType = "empty") {
                             Text("这里还没有歌曲", color = TextDim, fontSize = 15.sp,
                                 modifier = Modifier.padding(16.dp))
                         }
                     }
-                    itemsIndexed(trackList,
+                    if (!artistSongsFirst) itemsIndexed(trackList,
                         key = { index, it ->
                             MusicLogic.lazyKey("track", index, it) },
                         contentType = { _, _ -> "track" }) { index, track ->
@@ -547,7 +621,9 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                             playing = MusicPlayer.current?.let {
                                 it.serverKey == track.serverKey && it.id == track.id
                             } == true,
-                            indexLabel = (track.indexNumber ?: index + 1).toString()) {
+                            indexLabel = (track.indexNumber ?: index + 1).toString(),
+                            requester = if (index == 0)
+                                firstTrackFocus else null) {
                             MusicPlayer.play(context, trackList, index,
                                 hub.apiMap())
                         }
@@ -593,7 +669,7 @@ fun MusicPlayerScreen(hub: ServerHub, isTv: Boolean, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("‹ 返回", color = Accent) }
+            TextButton(modifier = Modifier.tvFocusHighlight(), onClick = onBack) { Text("‹ 返回", color = Accent) }
             Spacer(Modifier.weight(1f))
             if (lyrics.isNotEmpty()) {
                 Chip("歌词", selected = showLyrics) { showLyrics = !showLyrics }
@@ -652,7 +728,7 @@ fun MusicPlayerScreen(hub: ServerHub, isTv: Boolean, onBack: () -> Unit) {
             colors = SliderDefaults.colors(
                 thumbColor = Accent, activeTrackColor = Accent,
                 inactiveTrackColor = Surface2),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.tvFocusHighlight().fillMaxWidth(),
         )
         Row(Modifier.fillMaxWidth()) {
             Text(MusicLogic.formatMs(
@@ -676,7 +752,7 @@ fun MusicPlayerScreen(hub: ServerHub, isTv: Boolean, onBack: () -> Unit) {
             }
             Box(Modifier.size(72.dp)
                 .background(Accent, RoundedCornerShape(36.dp))
-                .focusableClickable { MusicPlayer.togglePlayPause() },
+                .focusableClickable(shape = androidx.compose.foundation.shape.CircleShape) { MusicPlayer.togglePlayPause() },
                 contentAlignment = Alignment.Center) {
                 if (MusicPlayer.isBuffering && !MusicPlayer.isPlaying) {
                     CircularProgressIndicator(color = Color.White,
@@ -722,7 +798,7 @@ private fun ControlButton(icon: ImageVector, label: String,
     Box(Modifier.size(52.dp)
         .background(if (active) Accent.copy(alpha = 0.16f)
             else Color.Transparent, RoundedCornerShape(26.dp))
-        .focusableClickable(onClick = onClick),
+        .focusableClickable(shape = androidx.compose.foundation.shape.CircleShape, onClick = onClick),
         contentAlignment = Alignment.Center) {
         Icon(icon, label, tint = if (active) Accent else TextMain,
             modifier = Modifier.size(28.dp))

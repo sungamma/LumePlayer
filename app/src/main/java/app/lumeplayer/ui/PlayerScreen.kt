@@ -223,6 +223,12 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     var seekPreviewMs by remember { mutableStateOf<Long?>(null) }
     var seekPreviewDeltaMs by remember { mutableStateOf<Long?>(null) }
     var seekPreviewSeq by remember { mutableStateOf(0) }
+    // 遥控快速跳转本轮状态：连点/长按递增步长，预览累积增量
+    var lastRemoteSeekAtMs by remember { mutableLongStateOf(0) }
+    var remoteSeekStreak by remember { mutableStateOf(0) }
+    var remoteSeekDirection by remember { mutableStateOf(0) }
+    var remoteSeekSessionDeltaMs by remember { mutableLongStateOf(0) }
+    var remoteSeekTargetMs by remember { mutableStateOf<Long?>(null) }
     var episodeDialog by remember { mutableStateOf(false) }
     var chapterDialog by remember { mutableStateOf(false) }
     var loadGeneration by remember { mutableStateOf(0) }
@@ -328,6 +334,42 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             targetMs.coerceIn(0, durationMs) else targetMs.coerceAtLeast(0)
         seekPreviewDeltaMs = deltaMs
         seekPreviewSeq++
+    }
+
+    /**
+     * 遥控左右键跳转：单点 ±10 秒；1.5 秒内连点步长递增
+     * （10→20→30→60→120 秒）；长按重复事件按住越久步长越大。
+     * 目标以本轮上次目标为基准累加（引擎 seek 异步、位置轮询
+     * 有滞后），Trickplay 预览显示本轮累积增量与目标画面。
+     * 跳转只呼出控制栏不抢焦点，连点期间左右键继续跳转而不是
+     * 移焦点（此前快进一下控制栏弹出、再按就移焦点，只能
+     * 10 秒 10 秒点，是 wei 反馈的根源）。
+     */
+    fun remoteSeek(direction: Int, repeatCount: Int) {
+        val now = System.currentTimeMillis()
+        val inWindow = RemoteSeekLogic.inStreakWindow(
+            lastRemoteSeekAtMs, now, remoteSeekDirection, direction)
+        val step = if (repeatCount >= 1)
+            RemoteSeekLogic.longPressStepMs(repeatCount)
+        else {
+            remoteSeekStreak = if (inWindow) remoteSeekStreak + 1 else 1
+            RemoteSeekLogic.streakStepMs(remoteSeekStreak)
+        }
+        if (!inWindow) remoteSeekSessionDeltaMs = 0
+        val base = if (inWindow) remoteSeekTargetMs ?: positionMs
+            else positionMs
+        val rawTarget = base + direction * step
+        val target = if (durationMs > 0)
+            rawTarget.coerceIn(0, durationMs)
+        else rawTarget.coerceAtLeast(0)
+        remoteSeekSessionDeltaMs += target - base
+        remoteSeekTargetMs = target
+        remoteSeekDirection = direction
+        lastRemoteSeekAtMs = now
+        positionMs = target
+        engine.seekTo(target)
+        showSeekPreview(target, remoteSeekSessionDeltaMs)
+        showControls(focusButtons = false)
     }
 
     // 手势检测器读最新状态（不因状态变化重启检测器）
@@ -1483,8 +1525,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val remoteKey = when (event.key) {
-                    Key.DirectionLeft -> RemoteKey.Left
-                    Key.DirectionRight -> RemoteKey.Right
+                    Key.DirectionLeft, Key.MediaRewind -> RemoteKey.Left
+                    Key.DirectionRight, Key.MediaFastForward -> RemoteKey.Right
                     Key.DirectionUp -> RemoteKey.Up
                     Key.DirectionDown -> RemoteKey.Down
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter,
@@ -1498,6 +1540,23 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     remoteKey == RemoteKey.PlayPause) {
                     togglePlayPause(); return@onPreviewKeyEvent true
                 }
+                // 长按左右键 / 连点窗口内再按：直接快速跳转，控制栏
+                // 显示时也生效（对话框/下一集卡打开时不抢键）
+                val dialogOpen = trackDialog != null || episodeDialog ||
+                    chapterDialog || nextPrompt != null
+                if (!dialogOpen &&
+                    (remoteKey == RemoteKey.Left ||
+                        remoteKey == RemoteKey.Right)) {
+                    val direction = if (remoteKey == RemoteKey.Right) 1 else -1
+                    val repeat = event.nativeKeyEvent.repeatCount
+                    if (repeat >= 1 || RemoteSeekLogic.inStreakWindow(
+                            lastRemoteSeekAtMs,
+                            System.currentTimeMillis(),
+                            remoteSeekDirection, direction)) {
+                        remoteSeek(direction, repeat)
+                        return@onPreviewKeyEvent true
+                    }
+                }
                 // 分工判定在 PlayerRemoteLogic：控制栏显示时方向键/确认键
                 // 放行给按钮区做焦点移动与触发，根节点不再拦截
                 when (PlayerRemoteLogic.decide(
@@ -1505,16 +1564,10 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     trackDialog != null || episodeDialog || chapterDialog || nextPrompt != null,
                     remoteKey)) {
                     PlayerKeyAction.SeekBack -> {
-                        val target = (positionMs - 10_000).coerceAtLeast(0)
-                        engine.seekTo(target)
-                        showSeekPreview(target, -10_000)
-                        showControls(focusButtons = true); true
+                        remoteSeek(-1, 0); true
                     }
                     PlayerKeyAction.SeekForward -> {
-                        val target = positionMs + 10_000
-                        engine.seekTo(target)
-                        showSeekPreview(target, 10_000)
-                        showControls(focusButtons = true); true
+                        remoteSeek(1, 0); true
                     }
                     PlayerKeyAction.ShowControls -> {
                         showControls(focusButtons = true); true
@@ -1889,7 +1942,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     Box(Modifier.size(48.dp)
                         .background(Color.Black.copy(alpha = 0.45f),
                             androidx.compose.foundation.shape.CircleShape)
-                        .focusableClickable {
+                        .focusableClickable(shape = androidx.compose.foundation.shape.CircleShape) {
                             speed = PlayerGestureLogic.nextSpeed(speed)
                             playerSettings.playbackSpeed = speed
                             playerSettings.setSeriesPlaybackSpeed(
@@ -1958,7 +2011,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                                     showSeekPreview(target)
                                 }
                             },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.tvFocusHighlight().weight(1f)
                                 .padding(horizontal = 12.dp),
                         )
                         Text(Ticks.formatMs(durationMs),
@@ -2376,7 +2429,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 }
             },
             confirmButton = {
-                TextButton(onClick = { trackDialog = null }) { Text("关闭") }
+                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { trackDialog = null }) { Text("关闭") }
             },
         )
     }
@@ -2467,7 +2520,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 }
             },
             confirmButton = {
-                TextButton(onClick = { episodeDialog = false }) { Text("关闭") }
+                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { episodeDialog = false }) { Text("关闭") }
             },
         )
     }
@@ -2550,7 +2603,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 }
             },
             confirmButton = {
-                TextButton(onClick = { chapterDialog = false }) {
+                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { chapterDialog = false }) {
                     Text("关闭")
                 }
             },
@@ -2576,7 +2629,7 @@ private fun PlayerIconButton(icon: ImageVector, label: String,
                 if (primary) Accent.copy(alpha = 0.85f)
                 else Color.Black.copy(alpha = 0.45f),
                 androidx.compose.foundation.shape.CircleShape)
-            .focusableClickable(onClick = onClick),
+            .focusableClickable(shape = androidx.compose.foundation.shape.CircleShape, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, label, tint = Color.White,
@@ -2671,7 +2724,7 @@ fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolea
 
     Column(Modifier.fillMaxSize().background(Bg).padding(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { reportStopped(); onBack() }) {
+            TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { reportStopped(); onBack() }) {
                 Text("‹ 返回", color = Accent, fontSize = 16.sp)
             }
             Text("投屏", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -2736,21 +2789,21 @@ fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolea
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                    modifier = Modifier.tvFocusHighlight().weight(1f).padding(horizontal = 12.dp),
                 )
                 Text(Ticks.formatMs(castDuration), color = TextDim, fontSize = 13.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (transportState == "PAUSED_PLAYBACK") {
-                    Button(onClick = { scope.launch { runCatching { DlnaCast.play(device) } } }) {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = { scope.launch { runCatching { DlnaCast.play(device) } } }) {
                         Text("▶ 播放")
                     }
                 } else {
-                    Button(onClick = { scope.launch { runCatching { DlnaCast.pause(device) } } }) {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = { scope.launch { runCatching { DlnaCast.pause(device) } } }) {
                         Text("⏸ 暂停")
                     }
                 }
-                Button(onClick = {
+                Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                     reportStopped()
                     scope.launch { runCatching { DlnaCast.stop(device) } }
                     selected = null; status = "已停止投屏，进度已上报"
@@ -2768,10 +2821,10 @@ fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolea
                             val v = volume ?: return@Slider
                             scope.launch { runCatching { DlnaCast.setVolume(device, v) } }
                         },
-                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                        modifier = Modifier.tvFocusHighlight().weight(1f).padding(horizontal = 12.dp),
                     )
                     Text("$vol", color = TextDim, fontSize = 13.sp)
-                    TextButton(onClick = {
+                    TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                         muted = !muted
                         scope.launch { runCatching { DlnaCast.setMute(device, muted) } }
                     }) { Text(if (muted) "取消静音" else "静音", color = Accent) }

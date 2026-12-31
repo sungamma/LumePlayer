@@ -87,6 +87,7 @@ import app.lumeplayer.ui.SeedColorLogic
 import app.lumeplayer.ui.ThemeMode
 import app.lumeplayer.ui.PlayerRemoteLogic
 import app.lumeplayer.ui.RemoteKey
+import app.lumeplayer.ui.RemoteSeekLogic
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -430,6 +431,26 @@ class NativeLogicTest {
             PlayerRemoteLogic.decide(false, false, RemoteKey.PlayPause))
         assertEquals(PlayerKeyAction.TogglePlay,
             PlayerRemoteLogic.decide(true, false, RemoteKey.PlayPause))
+    }
+
+    @Test fun remoteSeekStepsGrowWithStreakAndLongPress() {
+        // 单点 10 秒，连点/长按递增，封顶 120 秒
+        assertEquals(10_000L, RemoteSeekLogic.streakStepMs(1))
+        assertEquals(20_000L, RemoteSeekLogic.streakStepMs(2))
+        assertEquals(30_000L, RemoteSeekLogic.streakStepMs(3))
+        assertEquals(60_000L, RemoteSeekLogic.streakStepMs(4))
+        assertEquals(120_000L, RemoteSeekLogic.streakStepMs(5))
+        assertEquals(120_000L, RemoteSeekLogic.streakStepMs(99))
+        assertEquals(10_000L, RemoteSeekLogic.longPressStepMs(1))
+        assertEquals(20_000L, RemoteSeekLogic.longPressStepMs(5))
+        assertEquals(30_000L, RemoteSeekLogic.longPressStepMs(9))
+        assertEquals(60_000L, RemoteSeekLogic.longPressStepMs(14))
+        assertEquals(120_000L, RemoteSeekLogic.longPressStepMs(30))
+        // 连点窗口：同方向 1.5 秒内算连点，换方向/超时不算
+        assertTrue(RemoteSeekLogic.inStreakWindow(1000, 2000, 1, 1))
+        assertFalse(RemoteSeekLogic.inStreakWindow(1000, 2000, 1, -1))
+        assertFalse(RemoteSeekLogic.inStreakWindow(1000, 3000, 1, 1))
+        assertFalse(RemoteSeekLogic.inStreakWindow(0, 1000, 1, 1))
     }
 
     @Test fun controlsAutoHideOnlyWhilePlayingWithoutDialog() {

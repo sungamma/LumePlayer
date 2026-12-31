@@ -522,7 +522,7 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
                 // requester 只挂在要恢复焦点的那张海报上（从详情返回列表时）
                 .then(if (requester != null) Modifier.focusRequester(requester)
                       else Modifier)
-                .focusableClickable(onLongClick, onFocused, onClick)
+                .focusableClickable(onLongClick, onFocused, onClick = onClick)
         ) {
             if (imageUrl != null) {
                 SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize(),
@@ -624,13 +624,16 @@ fun Chip(text: String, selected: Boolean,
     var focused by remember { mutableStateOf(false) }
     Box(
         Modifier
-            .scale(if (focused) 1.1f else 1f)
-            .then(if (focused) Modifier.shadow(10.dp, RoundedCornerShape(20.dp))
+            .scale(if (focused) 1.12f else 1f)
+            .then(if (focused) Modifier.shadow(16.dp, RoundedCornerShape(20.dp))
                 else Modifier)
             .clip(RoundedCornerShape(20.dp))
             .background(if (selected) Accent else Surface2)
-            .then(if (focused) Modifier.border(
-                3.dp, TextMain, RoundedCornerShape(20.dp)) else Modifier)
+            .then(if (focused) Modifier
+                .background(Accent.copy(alpha = 0.18f),
+                    RoundedCornerShape(20.dp))
+                .border(4.dp, TextMain, RoundedCornerShape(20.dp))
+                else Modifier)
             .then(if (requester != null) Modifier.focusRequester(requester)
                 else Modifier)
             .onFocusChanged {
@@ -663,7 +666,7 @@ fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
                 .clip(RoundedCornerShape(16.dp)).background(Surface2)
                 .then(if (requester != null) Modifier.focusRequester(requester)
                       else Modifier)
-                .focusableClickable(onLongClick, onFocused, onClick)
+                .focusableClickable(onLongClick, onFocused, onClick = onClick)
         ) {
             if (imageUrl != null) {
                 SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize(),
@@ -721,7 +724,7 @@ fun LibraryCard(name: String, subLabel: String?, imageUrl: String?,
             .clip(RoundedCornerShape(16.dp)).background(Surface2)
             .then(if (requester != null) Modifier.focusRequester(requester)
                 else Modifier)
-            .focusableClickable(onLongClick, onFocused, onClick)
+            .focusableClickable(onLongClick, onFocused, onClick = onClick)
     ) {
         // 占位首字垫底：无封面或封面加载失败时都不至于一片空白
         Text(name.take(1), color = TextDim, fontSize = 34.sp,

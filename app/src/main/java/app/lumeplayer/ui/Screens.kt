@@ -182,6 +182,8 @@ fun LumeSwitch(checked: Boolean,
                        enabled: Boolean = true) {
     Switch(checked = checked, onCheckedChange = onCheckedChange,
         enabled = enabled,
+        modifier = Modifier.tvFocusHighlight(
+            androidx.compose.foundation.shape.RoundedCornerShape(16.dp)),
         colors = SwitchDefaults.colors(
             checkedTrackColor = Accent,
             checkedThumbColor = Color.White,
@@ -198,7 +200,7 @@ private fun ErrorBox(message: String, onRetry: () -> Unit) {
         verticalArrangement = Arrangement.Center) {
         Text(message, color = TextDim, fontSize = 15.sp)
         Spacer(Modifier.height(16.dp))
-        Button(onClick = onRetry) { Text("重试") }
+        Button(modifier = Modifier.tvFocusHighlight(), onClick = onRetry) { Text("重试") }
     }
 }
 
@@ -1551,7 +1553,7 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = {
+                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                     menuLibrary = null
                     internalRestoreKey =
                         LibraryVisibilityLogic.keyFor(lib)
@@ -1713,7 +1715,7 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("‹ 返回", color = Accent, fontSize = 16.sp) }
+            TextButton(modifier = Modifier.tvFocusHighlight(), onClick = onBack) { Text("‹ 返回", color = Accent, fontSize = 16.sp) }
             Text(library.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             total?.let { t ->
                 Spacer(Modifier.width(12.dp))
@@ -1812,10 +1814,10 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                                 Spacer(Modifier.width(10.dp))
                                 Text("加载中…", color = TextDim, fontSize = 13.sp)
                             }
-                            loadMoreError != null -> TextButton(onClick = { loadMore() }) {
+                            loadMoreError != null -> TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { loadMore() }) {
                                 Text(loadMoreError!!, color = Accent, fontSize = 14.sp)
                             }
-                            hasMore -> TextButton(onClick = { loadMore() }) {
+                            hasMore -> TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { loadMore() }) {
                                 Text("加载更多（已加载 ${items.size} / ${total ?: items.size}）",
                                     color = Accent, fontSize = 14.sp)
                             }
@@ -1898,7 +1900,7 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack,
-                modifier = Modifier.focusRequester(backFocus)) {
+                modifier = Modifier.tvFocusHighlight().focusRequester(backFocus)) {
                 Text("‹ 返回", color = Accent, fontSize = 16.sp) }
             Text(title, color = TextMain, fontSize = 24.sp,
                 fontWeight = FontWeight.Bold)
@@ -2192,7 +2194,7 @@ fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
+            TextButton(modifier = Modifier.tvFocusHighlight(), onClick = onDismiss) { Text("关闭") }
         },
     )
 }
@@ -2266,7 +2268,7 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                             blurHash = current.backdropBlurHash,
                             placeholderSeed = current.id)
                     }
-                    TextButton(onClick = onBack, modifier = Modifier.padding(8.dp)) {
+                    TextButton(onClick = onBack, modifier = Modifier.tvFocusHighlight().padding(8.dp)) {
                         Text("‹ 返回", color = Color.White, fontSize = 16.sp)
                     }
                 }
@@ -2416,7 +2418,7 @@ private fun DetailIconButton(icon: ImageVector, label: String,
                 .background(if (selected) Accent else Surface2)
                 .then(if (requester != null)
                     Modifier.focusRequester(requester) else Modifier)
-                .focusableClickable { if (enabled) onClick() },
+                .focusableClickable(shape = androidx.compose.foundation.shape.CircleShape) { if (enabled) onClick() },
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, label,
@@ -2820,7 +2822,7 @@ private fun CollectionDetailScreen(api: EmbyApi, collection: MediaItem,
                                     placeholderSeed = collectionState.id)
                             }
                             TextButton(onClick = onBack,
-                                modifier = Modifier.padding(8.dp)
+                                modifier = Modifier.tvFocusHighlight().padding(8.dp)
                                     .focusRequester(backFocus)) {
                                 Text("‹ 返回", color = Color.White,
                                     fontSize = 16.sp)
@@ -3163,7 +3165,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                             blurHash = seriesState.backdropBlurHash,
                             placeholderSeed = seriesState.id)
                     }
-                    TextButton(onClick = onBack, modifier = Modifier.padding(8.dp)) {
+                    TextButton(onClick = onBack, modifier = Modifier.tvFocusHighlight().padding(8.dp)) {
                         Text("‹ 返回", color = Color.White, fontSize = 16.sp)
                     }
                 }
@@ -3417,7 +3419,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { closeVersionDialog(ep) }) { Text("取消") }
+                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { closeVersionDialog(ep) }) { Text("取消") }
             },
         )
     }
@@ -3624,7 +3626,7 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { closeMenu() }) { Text("取消") }
+                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { closeMenu() }) { Text("取消") }
             },
         )
     }
@@ -3840,12 +3842,12 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
                     onSearch = { runSearch(query, record = true) }),
                 modifier = Modifier.weight(1f))
             if (query.isNotBlank()) {
-                TextButton(onClick = { query = "" }) {
+                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { query = "" }) {
                     Text("清除", color = TextDim, fontSize = 14.sp)
                 }
             }
             Spacer(Modifier.width(8.dp))
-            Button(onClick = { runSearch(query, record = true) },
+            Button(modifier = Modifier.tvFocusHighlight(), onClick = { runSearch(query, record = true) },
                 enabled = query.isNotBlank() && !loading) { Text("搜索") }
         }
         // 联想词行：点选按该词重搜并记入历史
@@ -3877,7 +3879,7 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
                         Text("搜索历史", color = TextMain, fontSize = 17.sp,
                             fontWeight = FontWeight.Bold)
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = {
+                        TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                             historyStore.clear(); history = emptyList()
                         }) { Text("清空", color = TextDim, fontSize = 14.sp) }
                     }
@@ -4013,11 +4015,11 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
                                         Text("加载中…", color = TextDim, fontSize = 13.sp)
                                     }
                                     loadMoreError != null ->
-                                        TextButton(onClick = { loadMore() }) {
+                                        TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { loadMore() }) {
                                             Text(loadMoreError!!, color = Accent,
                                                 fontSize = 14.sp)
                                         }
-                                    hasMore -> TextButton(onClick = { loadMore() }) {
+                                    hasMore -> TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { loadMore() }) {
                                         Text("加载更多（已加载 ${items.size} / " +
                                             "$displayTotal）",
                                             color = Accent, fontSize = 14.sp)
@@ -4130,7 +4132,7 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) {
+            TextButton(modifier = Modifier.tvFocusHighlight(), onClick = onBack) {
                 Text("‹ 返回", color = Accent, fontSize = 16.sp)
             }
             Box(Modifier.width(52.dp).aspectRatio(2f / 3f)
@@ -4190,11 +4192,11 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
                                 Text("加载中…", color = TextDim, fontSize = 13.sp)
                             }
                             loadMoreError != null ->
-                                TextButton(onClick = { loadMore() }) {
+                                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { loadMore() }) {
                                     Text(loadMoreError!!, color = Accent,
                                         fontSize = 14.sp)
                                 }
-                            hasMore -> TextButton(onClick = { loadMore() }) {
+                            hasMore -> TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { loadMore() }) {
                                 Text("加载更多（已加载 ${items.size} / " +
                                     "${total ?: items.size}）",
                                     color = Accent, fontSize = 14.sp)
@@ -4265,7 +4267,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (category != null) {
-                TextButton(onClick = {
+                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                     pendingCategoryFocus = category
                     category = null
                 }) { Text("‹ 设置", color = Accent, fontSize = 16.sp) }
@@ -4414,21 +4416,21 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                         Row(horizontalArrangement =
                             Arrangement.spacedBy(8.dp)) {
                             if (!isCurrent) {
-                                Button(onClick = {
+                                Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                                     onSwitchServer(account.key)
                                 }) { Text("切换到此服务器") }
                             }
                             TextButton(onClick = {
                                 renameTarget = account
                                 renameText = account.displayName ?: ""
-                            }, modifier = Modifier.focusRequester(
+                            }, modifier = Modifier.tvFocusHighlight().focusRequester(
                                 serverButtonFocus.getOrPut(
                                     "rename-${account.key}") {
                                     FocusRequester() })) {
                                 Text("改备注名", color = TextDim) }
                             TextButton(onClick = {
                                 deleteTarget = account
-                            }, modifier = Modifier.focusRequester(
+                            }, modifier = Modifier.tvFocusHighlight().focusRequester(
                                 serverButtonFocus.getOrPut(
                                     "delete-${account.key}") {
                                     FocusRequester() })) {
@@ -4439,7 +4441,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     Spacer(Modifier.height(10.dp))
                 }
                 Button(onClick = onAddServer,
-                    modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    modifier = Modifier.tvFocusHighlight().fillMaxWidth().height(48.dp)) {
                     Text("＋ 添加服务器 / 账号", fontSize = 15.sp)
                 }
                 Spacer(Modifier.height(10.dp))
@@ -4464,7 +4466,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                         modifier = Modifier.fillMaxWidth())
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                         onRenameServer(target.key,
                             renameText.trim().ifBlank { null })
                         renameTarget = null
@@ -4472,7 +4474,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     }) { Text("保存") }
                 },
                 dismissButton = {
-                    TextButton(onClick = {
+                    TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                         renameTarget = null
                         returnServerFocus("rename-${target.key}")
                     }) {
@@ -4497,7 +4499,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                         else "")
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                         onRemoveServer(target.key)
                         deleteTarget = null
                         // 账号已删：焦点回添加服务器附近的改名位不存在，
@@ -4505,7 +4507,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     }) { Text("删除", color = Color(0xFFFF7A7A)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = {
+                    TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                         deleteTarget = null
                         returnServerFocus("delete-${target.key}")
                     }) {
@@ -4595,7 +4597,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             Modifier.border(2.dp, Accent,
                                 androidx.compose.foundation.shape.CircleShape)
                             else Modifier)
-                        .focusableClickable {
+                        .focusableClickable(shape = androidx.compose.foundation.shape.CircleShape) {
                             seedColor = 0
                             playerSettings.seedColor = 0
                             onThemeChange()
@@ -4613,7 +4615,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                                     androidx.compose.foundation.shape
                                         .CircleShape)
                                 else Modifier)
-                            .focusableClickable {
+                            .focusableClickable(shape = androidx.compose.foundation.shape.CircleShape) {
                                 seedColor = argb
                                 playerSettings.seedColor = argb
                                 onThemeChange()
@@ -4657,12 +4659,12 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                                     value = hue,
                                     onValueChange = { hue = it },
                                     valueRange = 0f..360f,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.tvFocusHighlight().fillMaxWidth(),
                                 )
                             }
                         },
                         confirmButton = {
-                            TextButton(onClick = {
+                            TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                                 seedColor =
                                     SeedColorLogic.seedFromHue(hue)
                                 playerSettings.seedColor = seedColor
@@ -4671,7 +4673,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             }) { Text("使用这个颜色") }
                         },
                         dismissButton = {
-                            TextButton(onClick = {
+                            TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                                 closeCustomColor()
                             }) { Text("取消") }
                         },
@@ -5040,7 +5042,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             color = TextDim, fontSize = 13.sp)
                     }
                     Spacer(Modifier.width(16.dp))
-                    Button(onClick = {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                         longPressSpeed =
                             PlayerGestureLogic.nextLongPressSpeed(longPressSpeed)
                         playerSettings.longPressSpeed = longPressSpeed
@@ -5075,7 +5077,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             color = TextDim, fontSize = 13.sp)
                     }
                     Spacer(Modifier.width(16.dp))
-                    Button(onClick = {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                         manualIntroSec = SkipLogic.nextSeconds(manualIntroSec)
                         playerSettings.manualIntroSec = manualIntroSec
                     }) { Text(SkipLogic.formatSeconds(manualIntroSec)) }
@@ -5089,7 +5091,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             color = TextDim, fontSize = 13.sp)
                     }
                     Spacer(Modifier.width(16.dp))
-                    Button(onClick = {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                         manualOutroSec = SkipLogic.nextSeconds(manualOutroSec)
                         playerSettings.manualOutroSec = manualOutroSec
                     }) { Text(SkipLogic.formatSeconds(manualOutroSec)) }
@@ -5112,7 +5114,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.width(16.dp))
-                    Button(onClick = {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                         subtitleStyle = subtitleStyle.copy(sizeIndex =
                             SubtitleStyleLogic.nextIndex(subtitleStyle.sizeIndex,
                                 SubtitleStyleLogic.sizeLabels.size))
@@ -5126,7 +5128,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.width(16.dp))
-                    Button(onClick = {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                         subtitleStyle = subtitleStyle.copy(colorIndex =
                             SubtitleStyleLogic.nextIndex(subtitleStyle.colorIndex,
                                 SubtitleStyleLogic.colorLabels.size))
@@ -5140,7 +5142,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.width(16.dp))
-                    Button(onClick = {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                         subtitleStyle = subtitleStyle.copy(backgroundIndex =
                             SubtitleStyleLogic.nextIndex(
                                 subtitleStyle.backgroundIndex,
@@ -5158,7 +5160,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.width(16.dp))
-                    Button(onClick = {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                         subtitleStyle = subtitleStyle.copy(positionIndex =
                             SubtitleStyleLogic.nextIndex(
                                 subtitleStyle.positionIndex,
@@ -5178,7 +5180,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             color = TextDim, fontSize = 13.sp)
                     }
                     Spacer(Modifier.width(16.dp))
-                    Button(onClick = {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                         subtitleDelayMs = SubtitleStyleLogic.clampDelayMs(
                             subtitleDelayMs - SubtitleStyleLogic.DELAY_STEP_MS)
                         playerSettings.subtitleDelayMs = subtitleDelayMs
@@ -5187,7 +5189,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     Text(SubtitleStyleLogic.formatDelay(subtitleDelayMs),
                         color = TextMain, fontSize = 14.sp)
                     Spacer(Modifier.width(8.dp))
-                    Button(onClick = {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                         subtitleDelayMs = SubtitleStyleLogic.clampDelayMs(
                             subtitleDelayMs + SubtitleStyleLogic.DELAY_STEP_MS)
                         playerSettings.subtitleDelayMs = subtitleDelayMs
@@ -5200,7 +5202,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         SettingsSection(Icons.Filled.Info, "关于与更新")
         UpdateSettingsCard()
         Spacer(Modifier.height(24.dp))
-        Button(onClick = onLogout, modifier = Modifier.height(50.dp)) {
+        Button(onClick = onLogout, modifier = Modifier.tvFocusHighlight().height(50.dp)) {
             Text(if (hub.accounts.size > 1) "退出当前服务器账号"
                 else "退出登录", fontSize = 16.sp)
         }
@@ -5428,7 +5430,7 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                         Row(horizontalArrangement =
                             Arrangement.spacedBy(10.dp)) {
                             if (entry.status == DownloadStatus.Done) {
-                                Button(onClick = {
+                                Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                                     val file = DownloadManager
                                         .videoFile(entry)
                                     onPlay(entry.item.copy(
@@ -5438,14 +5440,14 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                             }
                             if (entry.status ==
                                 DownloadStatus.Downloading) {
-                                Button(onClick = {
+                                Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                                     DownloadManager.pause(entry.key)
                                 }) { Text("暂停") }
                             }
                             if (entry.status == DownloadStatus.Paused ||
                                 entry.status == DownloadStatus.Failed ||
                                 entry.status == DownloadStatus.Queued) {
-                                Button(onClick = {
+                                Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                                     DownloadManager.start(
                                         hub.apiFor(entry.item.serverKey),
                                         entry.key)
@@ -5465,7 +5467,7 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                                                 ?.requestFocus() }
                                     }
                                 }
-                            }, modifier = Modifier.focusRequester(
+                            }, modifier = Modifier.tvFocusHighlight().focusRequester(
                                 entryFocus.getOrPut(entry.key) {
                                     FocusRequester() })) {
                                 Text("删除",

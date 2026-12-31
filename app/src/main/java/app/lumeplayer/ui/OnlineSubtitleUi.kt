@@ -91,7 +91,7 @@ fun OnlineSubtitleDialog(item: MediaItem, onDismiss: () -> Unit,
                         label = { Text("片名关键词") }, singleLine = true,
                         modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(10.dp))
-                    Button(onClick = { search() }, enabled = !searching) {
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = { search() }, enabled = !searching) {
                         Text("搜索")
                     }
                 }
@@ -141,7 +141,7 @@ fun OnlineSubtitleDialog(item: MediaItem, onDismiss: () -> Unit,
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
+            TextButton(modifier = Modifier.tvFocusHighlight(), onClick = onDismiss) { Text("关闭") }
         },
     )
 }

@@ -84,7 +84,7 @@ fun AutoUpdateHost() {
                 }
             },
             confirmButton = {
-                Button(onClick = {
+                Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                     state = UpdateUiState.Downloading(s.info, 0)
                     scope.launch {
                         runCatching {
@@ -105,7 +105,7 @@ fun AutoUpdateHost() {
                 }) { Text("立即更新") }
             },
             dismissButton = {
-                TextButton(onClick = { state = UpdateUiState.Idle }) { Text("以后再说") }
+                TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { state = UpdateUiState.Idle }) { Text("以后再说") }
             },
         )
         is UpdateUiState.Downloading -> AlertDialog(
@@ -134,7 +134,7 @@ fun AutoUpdateHost() {
             title = { Text("更新失败") },
             text = { Text(s.message) },
             confirmButton = {
-                Button(onClick = { state = UpdateUiState.Idle }) { Text("知道了") }
+                Button(modifier = Modifier.tvFocusHighlight(), onClick = { state = UpdateUiState.Idle }) { Text("知道了") }
             },
         )
         else -> Unit
@@ -199,7 +199,7 @@ fun UpdateSettingsCard() {
                         .verticalScroll(rememberScrollState()))
             },
             confirmButton = {
-                Button(onClick = { changelog = null }) { Text("知道了") }
+                Button(modifier = Modifier.tvFocusHighlight(), onClick = { changelog = null }) { Text("知道了") }
             },
         )
     }
@@ -233,7 +233,7 @@ fun UpdateSettingsCard() {
             }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
+                Button(modifier = Modifier.tvFocusHighlight(),
                     onClick = {
                         changelogLoading = true
                         scope.launch {
@@ -247,12 +247,12 @@ fun UpdateSettingsCard() {
             }
             Spacer(Modifier.height(10.dp))
             when (val s = state) {
-                UpdateUiState.Idle -> Button(onClick = ::check) { Text("检查更新") }
+                UpdateUiState.Idle -> Button(modifier = Modifier.tvFocusHighlight(), onClick = ::check) { Text("检查更新") }
                 UpdateUiState.Checking -> Text("正在检查更新…", color = TextDim, fontSize = 14.sp)
                 is UpdateUiState.UpToDate -> {
                     Text("已是最新版本", color = TextDim, fontSize = 14.sp)
                     Spacer(Modifier.height(8.dp))
-                    Button(onClick = ::check) { Text("重新检查") }
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = ::check) { Text("重新检查") }
                 }
                 is UpdateUiState.Available -> {
                     Text("发现新版本 v${s.info.versionName}（约 ${formatSize(s.info.sizeBytes)}）",
@@ -264,7 +264,7 @@ fun UpdateSettingsCard() {
                                 .verticalScroll(rememberScrollState()))
                     }
                     Spacer(Modifier.height(10.dp))
-                    Button(onClick = { download(s.info) }) { Text("立即更新") }
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = { download(s.info) }) { Text("立即更新") }
                 }
                 is UpdateUiState.Downloading -> {
                     if (s.percent >= 0) {
@@ -285,7 +285,7 @@ fun UpdateSettingsCard() {
                 is UpdateUiState.Failed -> {
                     Text(s.message, color = TextDim, fontSize = 14.sp)
                     Spacer(Modifier.height(8.dp))
-                    Button(onClick = ::check) { Text("重试") }
+                    Button(modifier = Modifier.tvFocusHighlight(), onClick = ::check) { Text("重试") }
                 }
             }
         }
