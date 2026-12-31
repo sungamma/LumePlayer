@@ -3735,7 +3735,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 Triple(Icons.Filled.Palette, "外观与动画",
                     "主题、动态取色、动画增强"),
                 Triple(Icons.Filled.PlayCircle, "播放",
-                    "连播、手势、跳过片头片尾"),
+                    "连播、手势、帧率匹配、音频直通"),
                 Triple(Icons.Filled.Subtitles, "字幕",
                     "字号、颜色、位置、延迟"),
                 Triple(Icons.Filled.Info, "关于与更新",
@@ -4336,6 +4336,52 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 Text("播放内核", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text("普通片子用 mpv 内核；杜比视界片子自动切换 DV 内核（P7 转 P8.1），App 内播放不跳转。",
                     color = TextDim, fontSize = 13.sp)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        StaticCard {
+            // A9 帧率匹配+音频直通：双内核共用，下次起播生效
+            var matchFrameRate by remember {
+                mutableStateOf(playerSettings.matchFrameRate) }
+            var audioPassthrough by remember {
+                mutableStateOf(playerSettings.audioPassthrough) }
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("帧率匹配", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("播放时按片源帧率切换显示刷新率（如 24p " +
+                            "电影切到 24Hz），减少抖动；退出播放自动恢复。" +
+                            "电视/盒子不支持或当前已匹配时不切换、不黑屏，" +
+                            "切换瞬间画面可能短暂黑一下。默认开。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    LumeSwitch(checked = matchFrameRate, onCheckedChange = {
+                        matchFrameRate = it
+                        playerSettings.matchFrameRate = it
+                    })
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("音频直通（功放/回音壁）", color = TextMain,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("把 AC3/EAC3/DTS/DTS-HD/TrueHD 原码流交给" +
+                            "功放或电视解码，功放屏上会显示源码格式；" +
+                            "双内核都生效。设备未报告支持的编码会自动" +
+                            "改回本机解码出声，不会无声。没接功放建议关" +
+                            "（默认关）；倍速播放时可能自动改回解码。" +
+                            "下次起播生效。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    LumeSwitch(checked = audioPassthrough,
+                        onCheckedChange = {
+                            audioPassthrough = it
+                            playerSettings.audioPassthrough = it
+                        })
+                }
             }
         }
         Spacer(Modifier.height(16.dp))

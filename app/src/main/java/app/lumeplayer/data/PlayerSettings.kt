@@ -282,6 +282,29 @@ class PlayerSettings(context: Context) {
                 LibraryVisibilityLogic.encodeHidden(value)).apply()
         }
 
+    /**
+     * 帧率匹配（A9，默认开）：播放时按片源帧率切显示刷新率
+     * （24p 电影切 24Hz 等整数倍），退出恢复；设备不支持/
+     * 当前已匹配时不切换。随配置同步导出/导入。
+     */
+    var matchFrameRate: Boolean
+        get() = prefs.getBoolean(KEY_MATCH_FRAME_RATE, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_MATCH_FRAME_RATE, value).apply()
+        }
+
+    /**
+     * 音频直通（A9，默认关）：开后把 AC3/EAC3/DTS/DTS-HD/TrueHD
+     * 原码流交给功放/电视解码（双内核）；设备未报告支持的编码
+     * 自动本机解码出声。默认关是怕没功放时电视误报支持导致无声，
+     * 有功放/回音壁再打开。随配置同步导出/导入。
+     */
+    var audioPassthrough: Boolean
+        get() = prefs.getBoolean(KEY_AUDIO_PASSTHROUGH, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUDIO_PASSTHROUGH, value).apply()
+        }
+
     /** 启动恢复上次位置（默认开）：回上次页签/上次媒体库。 */
     var restoreLastPosition: Boolean
         get() = prefs.getBoolean(KEY_RESTORE_LAST, true)
@@ -392,6 +415,8 @@ class PlayerSettings(context: Context) {
         private const val KEY_TV_FONT_TIER = "tv_font_tier"
         private const val KEY_HIDDEN_LIBRARIES = "hidden_library_keys"
         private const val KEY_RESTORE_LAST = "restore_last_position"
+        private const val KEY_MATCH_FRAME_RATE = "match_frame_rate"
+        private const val KEY_AUDIO_PASSTHROUGH = "audio_passthrough"
         private const val KEY_LAST_POSITION = "last_position"
     }
 }
