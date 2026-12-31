@@ -1,5 +1,6 @@
 package app.lumeplayer
 
+import app.lumeplayer.data.CollectionLogic
 import app.lumeplayer.data.DetailLogic
 import app.lumeplayer.data.DownloadLogic
 import app.lumeplayer.data.DownloadEntry
@@ -999,11 +1000,12 @@ class NativeLogicTest {
                 Person(id = "p2", name = "导演乙", type = "Director"),
             ),
         )
-        // 分组顺序电影→电视剧→单集→视频，空分组不出现，未知类型不进结果
-        assertEquals(listOf("电影", "电视剧", "单集", "视频"),
+        // 分组顺序电影→电视剧→合集→单集→视频，空分组不出现
+        assertEquals(listOf("电影", "电视剧", "合集", "单集", "视频"),
             results.groups.map { it.title })
         assertEquals(listOf("m1", "m2"), results.groups[0].items.map { it.id })
-        assertEquals(5, results.itemCount)
+        assertEquals(listOf("x1"), results.groups[2].items.map { it.id })
+        assertEquals(6, results.itemCount)
         assertEquals(listOf("p1", "p2"), results.people.map { it.id })
         assertFalse(results.isEmpty)
         assertTrue(SearchLogic.group(emptyList(), emptyList()).isEmpty)
@@ -2084,7 +2086,8 @@ class NativeLogicTest {
                 "favorites:1,random:1,library:1")
         assertEquals(
             listOf("featured", "libraries", "resume", "nextup",
-                "favorites", "watchlist", "random", "library"),
+                "favorites", "watchlist", "collections", "random",
+                "library"),
             oldConfig.map { it.first })
         assertTrue(HomeSectionConfigLogic.isVisible(
             oldConfig, "watchlist"))
@@ -3045,5 +3048,206 @@ class NativeLogicTest {
         assertEquals("2024", ScreensaverLogic.metaLine(
             ssPoster("a", year = 2024)))
         assertEquals("", ScreensaverLogic.metaLine(ssPoster("a")))
+    }
+
+    @Test fun collectionLibraryTypesAndQueryParams() {
+        // 合集库只查 BoxSet，其它库保持电影/剧集/视频
+        assertTrue(CollectionLogic.isCollectionLibrary("boxsets"))
+        assertTrue(CollectionLogic.isCollectionLibrary("BoxSets"))
+        assertFalse(CollectionLogic.isCollectionLibrary("movies"))
+        assertFalse(CollectionLogic.isCollectionLibrary(null))
+        assertEquals(listOf("BoxSet"),
+            CollectionLogic.includeTypesForLibrary("boxsets"))
+        assertEquals(listOf("Movie", "Series", "Video"),
+            CollectionLogic.includeTypesForLibrary("movies"))
+        assertEquals(listOf("Movie", "Series", "Video"),
+            CollectionLogic.includeTypesForLibrary(null))
+        // 合集库分页查询参数：ParentId + BoxSet + ChildCount
+        val libParams = LibraryQuery(
+            includeItemTypes = CollectionLogic
+                .includeTypesForLibrary("boxsets"))
+            .queryParams("boxlib", 0, 60)
+        assertEquals("BoxSet", libParams["IncludeItemTypes"])
+        assertEquals("Overview,ChildCount", libParams["Fields"])
+        // 全部合集查询：递归找 BoxSet、按名称排序
+        val allParams = CollectionLogic.collectionsQueryParams(60)
+        assertEquals("true", allParams["Recursive"])
+        assertEquals("BoxSet", allParams["IncludeItemTypes"])
+        assertEquals("SortName", allParams["SortBy"])
+        // 子条目查询：ParentId 直接子条目、不递归（防剧集展开成集）、
+        // 带 MediaSources 供主按钮直接播放
+        val childParams = CollectionLogic.childrenQueryParams("c1")
+        assertEquals("c1", childParams["ParentId"])
+        assertEquals("false", childParams["Recursive"])
+        assertTrue(childParams["IncludeItemTypes"]!!
+            .contains("Movie"))
+        assertTrue(childParams["IncludeItemTypes"]!!
+            .contains("Series"))
+        assertTrue(childParams["Fields"]!!.contains("MediaSources"))
+        assertTrue(CollectionLogic.toQueryString(childParams)
+            .contains("ParentId=c1&Recursive=false"))
+    }
+
+    @Test fun collectionChildrenSortByYearAndSummary() {
+        fun item(id: String, type: String = "Movie", year: Int? = null,
+                 name: String = id) = MediaItem(
+            id = id, name = name, type = type, productionYear = year)
+        val sorted = CollectionLogic.sortChildren(listOf(
+            item("m3", year = 2011, name = "第三部"),
+            item("m1", year = 2001, name = "第一部"),
+            item("s1", type = "Series", year = 2005, name = "Z剧集版"),
+            item("m2", year = 2005, name = "A第二部"),
+            item("m1", year = 2001, name = "重复"),
+            item("x1", type = "Audio", year = 1999),
+            item("", year = 1990),
+            item("m9", name = "无年份"),
+        ))
+        // 年份升序、无年份最后；同年按名称；去重、过滤音频/空 id
+        assertEquals(listOf("m1", "m2", "s1", "m3", "m9"),
+            sorted.map { it.id })
+        assertEquals("共 5 部  ·  2001–2011",
+            CollectionLogic.summary(sorted))
+        assertEquals("共 1 部  ·  2001",
+            CollectionLogic.summary(listOf(item("a", year = 2001))))
+        assertEquals("共 1 部",
+            CollectionLogic.summary(listOf(item("a"))))
+        // 空合集不报错、概要为空串
+        assertTrue(CollectionLogic.sortChildren(emptyList()).isEmpty())
+        assertEquals("", CollectionLogic.summary(emptyList()))
+    }
+
+    @Test fun collectionPickPlayableAndButtonLabel() {
+        fun movie(id: String, played: Boolean = false,
+                  position: Long = 0) = MediaItem(
+            id = id, name = "片$id", type = "Movie",
+            played = played, playbackPositionTicks = position)
+        // 优先看到一半的，其次第一部未看，全部看完回第一部
+        assertEquals("m2", CollectionLogic.pickPlayable(listOf(
+            movie("m1", played = true),
+            movie("m2", position = 600_000_000L),
+            movie("m3")))?.id)
+        assertEquals("m2", CollectionLogic.pickPlayable(listOf(
+            movie("m1", played = true), movie("m2")))?.id)
+        assertEquals("m1", CollectionLogic.pickPlayable(listOf(
+            movie("m1", played = true),
+            movie("m2", played = true)))?.id)
+        assertTrue(CollectionLogic.playButtonLabel(listOf(
+            movie("m1", played = true),
+            movie("m2", position = 600_000_000L)))!!
+            .startsWith("▶ 继续播放《片m2》"))
+        assertEquals("▶ 播放《片m1》",
+            CollectionLogic.playButtonLabel(listOf(movie("m1"))))
+        // 只有剧集的合集：主按钮打开第一部剧进详情
+        val seriesOnly = listOf(MediaItem(
+            id = "s1", name = "某剧", type = "Series"))
+        assertEquals(null, CollectionLogic.pickPlayable(seriesOnly))
+        assertEquals("s1", CollectionLogic.pickEntry(seriesOnly)?.id)
+        assertEquals("▶ 打开《某剧》",
+            CollectionLogic.playButtonLabel(seriesOnly))
+        // 空合集无主按钮
+        assertEquals(null, CollectionLogic.pickEntry(emptyList()))
+        assertEquals(null, CollectionLogic.playButtonLabel(emptyList()))
+    }
+
+    @Test fun collectionCleanAggregateAndHiddenLibrary() {
+        fun box(id: String, name: String, serverKey: String) = MediaItem(
+            id = id, name = name, type = "BoxSet", serverKey = serverKey)
+        val cleaned = CollectionLogic.cleanCollections(listOf(
+            box("c2", "B合集", "srvA"),
+            box("c1", "A合集", "srvA"),
+            box("c1", "A合集重复", "srvA"),
+            // 不同服务器同 id 是两个不同合集，都保留（来源角标区分）
+            box("c1", "A合集", "srvB"),
+            MediaItem(id = "m1", name = "电影", type = "Movie"),
+            box("", "无id", "srvA"),
+        ))
+        assertEquals(listOf("srvA|c1", "srvB|c1", "srvA|c2"),
+            cleaned.map { it.serverKey + "|" + it.id })
+        // 隐藏了 srvA 合集库：srvA 合集不在首页，srvB 照常；
+        // 没隐藏/无合集库入口时全部展示
+        val libraries = listOf(
+            LibraryView("boxlib", "合集", "boxsets", serverKey = "srvA"),
+            LibraryView("movlib", "电影", "movies", serverKey = "srvB"))
+        val hidden = listOf(
+            LibraryVisibilityLogic.keyFor("srvA", "boxlib"))
+        assertEquals(listOf("srvB|c1"),
+            CollectionLogic.visibleCollections(cleaned, libraries, hidden)
+                .map { it.serverKey + "|" + it.id })
+        assertEquals(cleaned, CollectionLogic.visibleCollections(
+            cleaned, libraries, emptyList()))
+        assertEquals(cleaned, CollectionLogic.visibleCollections(
+            cleaned, emptyList(), hidden))
+        // 无合集服务器：空列表原样返回，不报错
+        assertTrue(CollectionLogic.cleanCollections(emptyList()).isEmpty())
+        assertTrue(CollectionLogic.visibleCollections(
+            emptyList(), libraries, hidden).isEmpty())
+    }
+
+    @Test fun collectionHomeSectionConfigAndFeatured() {
+        fun box(id: String) = MediaItem(
+            id = id, name = id, type = "BoxSet",
+            backdropImageTag = "tag-$id")
+        fun movie(id: String) = MediaItem(
+            id = id, name = id, type = "Movie")
+        // 首页组装：合集板块在想看后、随机前；无合集不显示板块
+        val sections = HomeLogic.assemble(
+            resume = emptyList(), nextUp = emptyList(),
+            favorites = listOf(movie("fav1")),
+            random = listOf(movie("x1")),
+            featured = emptyList(), libraryRows = emptyList(),
+            globalLatest = listOf(movie("g1")),
+            watchlist = listOf(movie("w1")),
+            collections = listOf(box("c1"), box("c1")))
+        assertEquals(
+            listOf("favorites", "watchlist", "collections", "random",
+                "latest"),
+            sections.map { it.key })
+        assertEquals("合集", sections[2].title)
+        assertEquals(listOf("c1"), sections[2].items.map { it.id })
+        assertTrue(HomeLogic.assemble(
+            emptyList(), emptyList(), emptyList(), emptyList(),
+            emptyList(), emptyList(), emptyList(),
+            collections = emptyList()).isEmpty())
+        // 合集不进精选轮播（有背景图也不进），收藏行可含合集
+        val featured = HomeLogic.featuredItems(
+            random = emptyList(),
+            favorites = listOf(box("c1"), movie("m1")),
+            latest = emptyList())
+        assertEquals(listOf("m1"), featured.map { it.id })
+        // 板块配置：默认含合集且可隐藏；旧配置自动补到想看后
+        assertEquals("合集",
+            HomeSectionConfigLogic.LABELS["collections"])
+        val def = HomeSectionConfigLogic.parse(null)
+        assertTrue(HomeSectionConfigLogic.isVisible(def, "collections"))
+        val hidden = HomeSectionConfigLogic.toggle(def, "collections")
+        assertFalse(HomeSectionConfigLogic.isVisible(
+            hidden, "collections"))
+        assertEquals(listOf("favorites"),
+            HomeSectionConfigLogic.orderSections(
+                listOf(HomeSection("favorites", "收藏", emptyList()),
+                    HomeSection("collections", "合集", emptyList())),
+                hidden).map { it.key })
+    }
+
+    @Test fun collectionCardSubtitleWatchlistAndQuickMenu() {
+        val box = MediaItem(id = "c1", name = "系列合集", type = "BoxSet",
+            childCount = 9, unplayedItemCount = 3)
+        assertTrue(box.isCollection)
+        assertFalse(box.isPlayable)
+        assertEquals("合集  ·  共 9 部  ·  未看 3 部",
+            CollectionLogic.cardSubtitle(box))
+        // 服务器没给部数时只显示「合集」，不硬凑
+        assertEquals("合集", CollectionLogic.cardSubtitle(
+            box.copy(childCount = null, unplayedItemCount = null)))
+        assertEquals(null, CollectionLogic.cardSubtitle(
+            MediaItem(id = "m1", name = "电影", type = "Movie")))
+        // 合集可加想看/收藏，长按菜单不给下载与标记已看
+        assertTrue(WatchlistLogic.canAdd(box))
+        assertEquals("BoxSet",
+            WatchlistLogic.entryFor(box, "srvA")?.type)
+        assertFalse(QuickMenuLogic.canDownload(box))
+        assertFalse(QuickMenuLogic.canTogglePlayed(box))
+        assertEquals("合集", SearchLogic.typeLabel("BoxSet"))
+        assertEquals("合集", HomeLogic.libraryTypeLabel("boxsets"))
     }
 }

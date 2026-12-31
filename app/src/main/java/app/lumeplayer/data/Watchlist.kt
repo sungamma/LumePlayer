@@ -61,7 +61,7 @@ object WatchlistLogic {
     const val SECTION_TITLE = "想看清单"
 
     private val eligibleTypes =
-        setOf("Movie", "Series", "Episode", "Video")
+        setOf("Movie", "Series", "Episode", "Video", CollectionLogic.TYPE)
 
     /** 影视条目可加想看；音乐/人物/媒体库等不给（与已看切换同范围）。 */
     fun canAdd(item: MediaItem): Boolean =

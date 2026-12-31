@@ -96,6 +96,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lumeplayer.data.CollectionLogic
 import app.lumeplayer.data.DetailLogic
 import app.lumeplayer.data.DownloadManager
 import app.lumeplayer.data.DownloadStatus
@@ -547,6 +548,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             val favorites: List<MediaItem>,
             val random: List<MediaItem>,
             val latest: List<MediaItem>,
+            val collections: List<MediaItem>,
             val failed: Boolean,
         )
         val perServer = coroutineScope {
@@ -561,6 +563,10 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                     val latestJob = async {
                         runCatching { api.latestItems(null) }
                     }
+                    // 合集：无合集的服务器返回空，不报错、不占板块
+                    val collectionsJob = async {
+                        runCatching { api.collections() }
+                    }
                     val libResult = libJob.await()
                     val resumeResult = resumeJob.await()
                     val latestResult = latestJob.await()
@@ -574,6 +580,8 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                         favorites = favJob.await().getOrDefault(emptyList()),
                         random = randomJob.await().getOrDefault(emptyList()),
                         latest = latestResult.getOrDefault(emptyList()),
+                        collections = collectionsJob.await()
+                            .getOrDefault(emptyList()),
                         failed = libResult.isFailure &&
                             resumeResult.isFailure && latestResult.isFailure,
                     )
@@ -584,8 +592,12 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
         libraries = LibraryVisibilityLogic.visibleLibraries(
             perServer.flatMap { it.libraries },
             PlayerSettings(homeContext).hiddenLibraryKeys)
-        // 按库最新（聚合时每库标题带服务器名）与各库未看数并行拉
-        val rowLibraries = libraries.take(
+        // 按库最新（聚合时每库标题带服务器名）与各库未看数并行拉；
+        // 合集库不进按库最新行（下方「合集」板块专门展示，避免重复），
+        // 也不算未看数（合集库递归计数会与电影库重复）
+        val rowLibraries = libraries
+            .filterNot { CollectionLogic.isCollectionLibrary(it.collectionType) }
+            .take(
             (HomeLogic.MAX_LIBRARY_ROWS + 2) *
                 hub.visibleAccounts.size.coerceAtLeast(1))
         val (libraryRows, counts) = coroutineScope {
@@ -603,7 +615,10 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                         }.getOrDefault(emptyList()))
                 }
             }
-            val countJobs = libraries.map { lib ->
+            val countJobs = libraries
+                .filterNot {
+                    CollectionLogic.isCollectionLibrary(it.collectionType) }
+                .map { lib ->
                 async {
                     (lib.serverKey + "|" + lib.id) to runCatching {
                         hub.apiFor(lib).libraryUnplayedCount(lib.id)
@@ -638,6 +653,13 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                 PlayerSettings(homeContext).watchlistEntries,
                 hub.visibleAccounts.map { it.key }.toSet(),
                 hub.current?.key),
+            // 合集板块：聚合多服务器交错合并，卡片带来源角标；
+            // 隐藏了合集库的服务器其合集不在首页出现（B8 规则）
+            collections = CollectionLogic.visibleCollections(
+                AggregateLogic.mergeItems(
+                    perServer.map { it.collections }),
+                perServer.flatMap { it.libraries },
+                PlayerSettings(homeContext).hiddenLibraryKeys),
             libraryRows = libraryRows.map { row ->
                 val libKey = row.key.removePrefix("library:")
                 row.copy(unplayedCount = unplayedCounts[libKey])
@@ -1373,7 +1395,10 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
             account to result.getOrDefault(emptyList())
         }.filter { it.second.isNotEmpty() }
         groups = loaded
+        // 合集库不算未看数（递归计数与电影库重复，卡片只标「合集」）
         val libs = loaded.flatMap { it.second }
+            .filterNot {
+                CollectionLogic.isCollectionLibrary(it.collectionType) }
         if (libs.isNotEmpty()) {
             unplayedCounts = coroutineScope {
                 libs.map { lib ->
@@ -1561,12 +1586,22 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
     val gridState = rememberSaveable(library.id,
         saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver) {
         androidx.compose.foundation.lazy.grid.LazyGridState() }
-    val query = LibraryQuery(sort = sort, filter = filter, year = year)
+    // 合集库只查 BoxSet 条目（点进合集详情），其它库查电影/剧集/视频
+    val includeTypes = CollectionLogic
+        .includeTypesForLibrary(library.collectionType)
+    val isCollectionLibrary = CollectionLogic
+        .isCollectionLibrary(library.collectionType)
+    val query = LibraryQuery(sort = sort, filter = filter, year = year,
+        includeItemTypes = includeTypes)
     val hasMore = total != null &&
         LibraryPaging.hasMore(nextStart, total!!, lastPageSize)
 
-    // 年份列表单独拉：服务器不支持就不显示年份行
-    LaunchedEffect(library.id) { years = api.libraryYears(library.id) }
+    // 年份列表单独拉：服务器不支持就不显示年份行；
+    // 合集库不拉年份（合集本身无年份，筛了只会筛空）
+    LaunchedEffect(library.id) {
+        years = if (isCollectionLibrary) emptyList()
+            else api.libraryYears(library.id)
+    }
 
     // 首屏/切换排序筛选/年份/重试：重置分页从第一页拉
     LaunchedEffect(library.id, sort, filter, year, reload) {
@@ -1581,7 +1616,8 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
         // 放到数据回来、网格画出来之后异步做。
         val page = runCatching {
             withTimeoutOrNull(30_000) {
-                api.itemsPage(library.id, LibraryQuery(sort, filter, year), 0)
+                api.itemsPage(library.id, LibraryQuery(sort, filter, year,
+                    includeItemTypes = includeTypes), 0)
             }
         }
         if (gen == generation.value) {
@@ -1682,7 +1718,13 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
             total?.let { t ->
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    if (items.size < t) "共 $t 部 · 已加载 ${items.size}" else "共 $t 部",
+                    if (isCollectionLibrary) {
+                        if (items.size < t)
+                            "共 $t 个合集 · 已加载 ${items.size}"
+                        else "共 $t 个合集"
+                    } else if (items.size < t)
+                        "共 $t 部 · 已加载 ${items.size}"
+                    else "共 $t 部",
                     color = TextDim, fontSize = 13.sp)
             }
         }
@@ -1726,8 +1768,13 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
             error != null -> ErrorBox(error!!) { reload++ }
             loadingFirst -> LoadingBox()
             items.isEmpty() -> Text(
-                if (filter == LibraryFilter.All && year == null) "这个媒体库是空的"
-                else "没有符合筛选的条目，换个筛选试试",
+                when {
+                    filter != LibraryFilter.All || year != null ->
+                        "没有符合筛选的条目，换个筛选试试"
+                    isCollectionLibrary ->
+                        "服务器上还没有合集，在 Emby/Jellyfin 里把系列电影加入合集后这里就会出现"
+                    else -> "这个媒体库是空的"
+                },
                 color = TextDim)
             else -> LazyVerticalGrid(GridCells.Adaptive(posterCellDp(isTv)),
                 state = gridState,
@@ -1772,7 +1819,10 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                                 Text("加载更多（已加载 ${items.size} / ${total ?: items.size}）",
                                     color = Accent, fontSize = 14.sp)
                             }
-                            else -> Text("已显示全部 ${items.size} 部",
+                            else -> Text(
+                                if (isCollectionLibrary)
+                                    "已显示全部 ${items.size} 个合集"
+                                else "已显示全部 ${items.size} 部",
                                 color = TextDim, fontSize = 13.sp)
                         }
                     }
@@ -1853,7 +1903,11 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
             Text(title, color = TextMain, fontSize = 24.sp,
                 fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(12.dp))
-            Text("共 ${gridItems.size} 部", color = TextDim, fontSize = 13.sp)
+            Text(if (gridItems.isNotEmpty() &&
+                    gridItems.all { it.isCollection })
+                    "共 ${gridItems.size} 个合集"
+                else "共 ${gridItems.size} 部",
+                color = TextDim, fontSize = 13.sp)
         }
         Spacer(Modifier.height(12.dp))
         if (gridItems.isEmpty()) {
@@ -2082,7 +2136,9 @@ fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
                 runCatching { firstFocus.requestFocus() }
             }
             Column {
-                DialogChoiceRow("查看详情", selected = false,
+                DialogChoiceRow(
+                    if (current.isCollection) "查看合集" else "查看详情",
+                    selected = false,
                     requester = firstFocus) {
                     onDismiss(); onOpenDetail(current)
                 }
@@ -2143,6 +2199,7 @@ fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
 
 @Composable
 fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
+                 sourceLabel: String? = null,
                  onPlay: (MediaItem, MediaSource?) -> Unit,
                  onCast: (MediaItem, MediaSource?) -> Unit,
                  onItem: (MediaItem) -> Unit,
@@ -2174,7 +2231,7 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
         // 预取播放协商（60 秒时效）：点播放直接命中，起播更快；
         // 剧集预取继续观看那一集
         item?.let { loaded ->
-            if (!loaded.isSeries) {
+            if (loaded.isPlayable) {
                 api.prefetchPlayback(loaded.id,
                     loaded.mediaSources.firstOrNull()?.id)
             }
@@ -2188,6 +2245,9 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
     when {
         error != null -> ErrorBox(error!!) { reload++ }
         current == null -> LoadingBox(SkeletonKind.Detail)
+        current.isCollection -> CollectionDetailScreen(api, current,
+            similar, isTv, sourceLabel, onPlay, onCast, onItem,
+            onPerson, onGenre, onBack)
         current.isSeries -> SeriesDetailScreen(api, current, similar, isTv,
             onPlay, onCast, onItem, onPerson, onGenre, onBack)
         else -> {
@@ -2387,6 +2447,9 @@ private fun DetailIconButton(icon: ImageVector, label: String,
 private fun DetailToggleRow(api: EmbyApi, item: MediaItem,
                             onItemChanged: (MediaItem) -> Unit,
                             onPlayedChanged: () -> Unit = {},
+                            // 合集不给「标记已看」：服务器对 BoxSet
+                            // 标已看可能连带内含全部条目，语义不清
+                            showPlayed: Boolean = true,
                             trailing: @Composable () -> Unit = {}) {
     var busy by remember(item.id) { mutableStateOf(false) }
     var actionError by remember(item.id) { mutableStateOf<String?>(null) }
@@ -2470,11 +2533,14 @@ private fun DetailToggleRow(api: EmbyApi, item: MediaItem,
                     WatchlistLogic.detailLabel(inWatchlist),
                     selected = inWatchlist) { toggleWatchlist() }
             }
-            DetailIconButton(
-                if (item.played) Icons.Filled.CheckCircle
-                else Icons.Filled.RadioButtonUnchecked,
-                DetailLogic.playedLabel(item.played),
-                selected = item.played, enabled = !busy) { togglePlayed() }
+            if (showPlayed) {
+                DetailIconButton(
+                    if (item.played) Icons.Filled.CheckCircle
+                    else Icons.Filled.RadioButtonUnchecked,
+                    DetailLogic.playedLabel(item.played),
+                    selected = item.played, enabled = !busy) {
+                    togglePlayed() }
+            }
             trailing()
         }
         feedback?.let {
@@ -2609,6 +2675,257 @@ private fun SimilarRow(api: EmbyApi, similar: List<MediaItem>, isTv: Boolean,
             menuItem = null
             restoreId = target.serverKey + "|" + target.id
         }, onOpenDetail = { menuItem = null; onItem(it) })
+    }
+}
+
+
+/**
+ * 合集详情页（B2）：合集简介 + 内含电影/剧集网格（按年份升序）。
+ * 点条目进各自详情（可播放/选版本），长按出快捷菜单；主按钮直接
+ * 播放看到一半/第一部未看的（只有剧集时打开第一部剧）。
+ * TV 焦点：进页落主按钮，从子条目详情返回落回原海报，
+ * 长按菜单关闭落回原海报，空合集落返回键，焦点不丢到导航。
+ * 聚合多服务器时合集与内含条目都带来源角标（同一台服务器）。
+ */
+@Composable
+private fun CollectionDetailScreen(api: EmbyApi, collection: MediaItem,
+                                   similar: List<MediaItem>, isTv: Boolean,
+                                   sourceLabel: String?,
+                                   onPlay: (MediaItem, MediaSource?) -> Unit,
+                                   onCast: (MediaItem, MediaSource?) -> Unit,
+                                   onItem: (MediaItem) -> Unit,
+                                   onPerson: (Person) -> Unit,
+                                   onGenre: (String, String) -> Unit,
+                                   onBack: () -> Unit) {
+    var collectionState by remember(collection.id) {
+        mutableStateOf(collection) }
+    var children by remember(collection.id) {
+        mutableStateOf<List<MediaItem>?>(null) }
+    var error by remember(collection.id) { mutableStateOf<String?>(null) }
+    var reload by remember(collection.id) { mutableStateOf(0) }
+    var menuItem by remember(collection.id) {
+        mutableStateOf<MediaItem?>(null) }
+    val playFocus = remember { FocusRequester() }
+    val firstFocus = remember { FocusRequester() }
+    val restoreFocus = remember { FocusRequester() }
+    val memoryFocus = remember { FocusRequester() }
+    val backFocus = remember { FocusRequester() }
+    // 从子条目详情返回时焦点回原海报（saveable 跨导航保留，A1）
+    var focusedKey by rememberSaveable(collection.id) {
+        mutableStateOf<String?>(null) }
+    var internalRestoreKey by remember(collection.id) {
+        mutableStateOf<String?>(null) }
+    val gridState = rememberSaveable(collection.id,
+        saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver) {
+        androidx.compose.foundation.lazy.grid.LazyGridState() }
+
+    LaunchedEffect(collection.id, reload) {
+        error = null
+        runCatching { api.collectionChildren(collection.id) }
+            .onSuccess { children = it }
+            .onFailure { error = friendlyError(it) }
+    }
+    val list = children ?: emptyList()
+    val entry = CollectionLogic.pickEntry(list)
+    val playLabel = CollectionLogic.playButtonLabel(list)
+    // 预取主按钮条目的播放协商，点播放直接命中（与电影详情一致）
+    LaunchedEffect(entry?.id) {
+        entry?.takeIf { it.isPlayable }?.let {
+            api.prefetchPlayback(it.id, it.mediaSources.firstOrNull()?.id)
+        }
+    }
+    fun openEntry() {
+        val target = entry ?: return
+        if (target.isPlayable) {
+            onPlay(target, target.mediaSources.firstOrNull())
+        } else {
+            onItem(target)
+        }
+    }
+    val targetKey = (internalRestoreKey ?: focusedKey)
+        ?.takeIf { key -> list.any { it.serverKey + "|" + it.id == key } }
+    // TV 初始焦点只抢一次：有返回恢复目标落原海报，
+    // 否则落主按钮（空合集落返回键），不落左侧导航
+    var initialFocusDone by remember(collection.id) {
+        mutableStateOf(false) }
+    LaunchedEffect(children, isTv) {
+        if (isTv && !initialFocusDone && children != null) {
+            initialFocusDone = true
+            delay(80)
+            when {
+                targetKey != null -> {
+                    val index = list.indexOfFirst {
+                        it.serverKey + "|" + it.id == targetKey }
+                    // 网格第 0 项是页眉，子条目从第 2 项起
+                    if (index >= 0) {
+                        runCatching { gridState.scrollToItem(index + 2) }
+                        delay(50)
+                    }
+                    runCatching { restoreFocus.requestFocus() }
+                }
+                playLabel != null ->
+                    runCatching { playFocus.requestFocus() }
+                list.isNotEmpty() ->
+                    runCatching { firstFocus.requestFocus() }
+                else -> runCatching { backFocus.requestFocus() }
+            }
+        }
+    }
+    // 长按菜单关闭后焦点回原海报
+    LaunchedEffect(internalRestoreKey) {
+        if (internalRestoreKey != null) {
+            delay(60)
+            if (runCatching { restoreFocus.requestFocus() }.isSuccess) {
+                internalRestoreKey = null
+            }
+        }
+    }
+
+    when {
+        error != null -> ErrorBox(error!!) { reload++ }
+        children == null -> LoadingBox(SkeletonKind.Detail)
+        else -> {
+            val ambience = rememberAmbienceColor(
+                api.imageUrl(collectionState, "Backdrop", 320))
+            LazyVerticalGrid(GridCells.Adaptive(posterCellDp(isTv)),
+                state = gridState,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxSize()
+                    .ambienceBackground(ambience)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .focusProperties {
+                        enter = {
+                            if (focusedKey != null &&
+                                gridState.layoutInfo.visibleItemsInfo
+                                    .any { it.key == focusedKey })
+                                memoryFocus
+                            else FocusRequester.Default
+                        }
+                    }) {
+                item(span = { GridItemSpan(maxLineSpan) },
+                    key = "collection-header") {
+                    Column {
+                        Box(Modifier.fillMaxWidth()
+                                .then(if (isTv) Modifier.height(280.dp)
+                                    else Modifier.aspectRatio(16f / 9f))
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Surface2)) {
+                            api.imageUrl(collectionState, "Backdrop",
+                                if (isTv) 1280 else 960)?.let {
+                                SafeAsyncImage(it, collectionState.name,
+                                    Modifier.matchParentSize(),
+                                    blurHash =
+                                        collectionState.backdropBlurHash,
+                                    placeholderSeed = collectionState.id)
+                            }
+                            TextButton(onClick = onBack,
+                                modifier = Modifier.padding(8.dp)
+                                    .focusRequester(backFocus)) {
+                                Text("‹ 返回", color = Color.White,
+                                    fontSize = 16.sp)
+                            }
+                            SourceBadge(sourceLabel,
+                                Modifier.align(Alignment.TopEnd)
+                                    .padding(8.dp))
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Text(collectionState.name, color = TextMain,
+                            fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                        val meta = listOfNotNull(
+                            CollectionLogic.SECTION_TITLE,
+                            CollectionLogic.summary(list).ifBlank { null },
+                            collectionState.communityRating
+                                ?.let { "★ %.1f".format(it) },
+                            collectionState.unplayedItemCount
+                                ?.takeIf { it > 0 }?.let { "未看 $it 部" },
+                            collectionState.officialRating,
+                        ).joinToString("  ·  ")
+                        Spacer(Modifier.height(6.dp))
+                        Text(meta, color = TextDim, fontSize = 14.sp)
+                        GenreChips(collectionState.genres) {
+                            onGenre(it, collectionState.serverKey) }
+                        if (playLabel != null) {
+                            Spacer(Modifier.height(18.dp))
+                            Button(onClick = { openEntry() },
+                                modifier = Modifier.fillMaxWidth()
+                                    .height(52.dp)
+                                    .focusRequester(playFocus)
+                                    .tvFocusHighlight()) {
+                                Text(playLabel, fontSize = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        DetailToggleRow(api, collectionState,
+                            onItemChanged = { collectionState = it },
+                            showPlayed = false) {
+                            if (entry != null && entry.isPlayable) {
+                                DetailIconButton(Icons.Filled.Cast, "投屏",
+                                    selected = false) {
+                                    onCast(entry,
+                                        entry.mediaSources.firstOrNull())
+                                }
+                            }
+                        }
+                        collectionState.overview?.let {
+                            Spacer(Modifier.height(16.dp))
+                            ExpandableOverview(it)
+                        }
+                    }
+                }
+                item(span = { GridItemSpan(maxLineSpan) },
+                    key = "collection-contents-title") {
+                    Text("合集内容", color = TextMain,
+                        fontWeight = FontWeight.Bold, fontSize = 18.sp,
+                        modifier = Modifier.padding(top = 8.dp))
+                }
+                if (list.isEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) },
+                        key = "collection-empty") {
+                        Text("这个合集暂时没有内容，可能内含条目已被移除",
+                            color = TextDim, fontSize = 14.sp)
+                    }
+                }
+                items(list, key = { it.serverKey + "|" + it.id }) { item ->
+                    val key = item.serverKey + "|" + item.id
+                    PosterCard(item, api.imageUrl(item), isTv,
+                        fillWidth = true,
+                        sourceLabel = sourceLabel,
+                        requester = when {
+                            key == targetKey -> restoreFocus
+                            key == focusedKey -> memoryFocus
+                            item == list.firstOrNull() -> firstFocus
+                            else -> null
+                        },
+                        onLongClick = {
+                            focusedKey = key
+                            menuItem = item
+                        },
+                        onFocused = { focusedKey = key },
+                    ) { onItem(item) }
+                }
+                item(span = { GridItemSpan(maxLineSpan) },
+                    key = "collection-footer") {
+                    Column {
+                        PeopleRow(api, collectionState.people, isTv,
+                            onPerson)
+                        SimilarRow(api, similar, isTv, onItem)
+                        Spacer(Modifier.height(32.dp))
+                    }
+                }
+            }
+        }
+    }
+    menuItem?.let { target ->
+        ItemQuickMenu(api, target,
+            onDismiss = {
+                menuItem = null
+                focusedKey = target.serverKey + "|" + target.id
+                internalRestoreKey = target.serverKey + "|" + target.id
+            },
+            onOpenDetail = { menuItem = null; onItem(it) })
     }
 }
 

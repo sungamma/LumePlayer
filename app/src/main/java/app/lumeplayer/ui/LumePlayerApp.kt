@@ -436,6 +436,8 @@ fun LumePlayerApp() {
                             }, onBack = ::goBack)
                         is Screen.Detail -> DetailScreen(hub.apiFor(screen.serverKey),
                             screen.itemId, isTv,
+                            // 聚合时合集详情带来源角标（单服务器为 null）
+                            sourceLabel = hub.sourceLabel(screen.serverKey),
                             onPlay = { item, source ->
                                 // 主动点播解除继续观看隐藏（A5）
                                 playerSettings.clearHiddenResume(

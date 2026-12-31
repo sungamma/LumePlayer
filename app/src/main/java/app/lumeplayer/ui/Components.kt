@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lumeplayer.data.CollectionLogic
 import app.lumeplayer.data.MediaItem
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -549,14 +550,19 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
                     Modifier.align(Alignment.BottomStart)
                         .padding(start = 6.dp, bottom = 8.dp))
                 (item.unplayedItemCount ?: 0) > 0 -> PosterBadge(
-                    "未看 ${item.unplayedItemCount} 集",
+                    // 合集未看数单位是「部」，剧集是「集」
+                    if (item.isCollection)
+                        "未看 ${item.unplayedItemCount} 部"
+                    else "未看 ${item.unplayedItemCount} 集",
                     Modifier.align(Alignment.BottomStart)
                         .padding(start = 6.dp, bottom = 8.dp))
             }
         }
         Text(item.displayTitle, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-        val sub = listOfNotNull(item.productionYear?.toString(),
+        // 合集卡副标题显示「合集 · 共 N 部」，普通条目显示年份/评分
+        val sub = CollectionLogic.cardSubtitle(item) ?: listOfNotNull(
+            item.productionYear?.toString(),
             item.communityRating?.let { "★ %.1f".format(it) },
             item.unplayedItemCount?.takeIf { it > 0 }?.let { "未看 $it 集" },
         ).joinToString("  ")

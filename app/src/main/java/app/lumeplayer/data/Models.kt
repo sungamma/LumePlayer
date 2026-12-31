@@ -59,6 +59,8 @@ data class MediaItem(
             .ifBlank { null } ?: albumArtist?.ifBlank { null }
     val isPlayable: Boolean get() = type in setOf("Movie", "Episode", "Video", "Audio")
     val isSeries: Boolean get() = type == "Series"
+    /** 合集（BoxSet）：本身不可播放，点进合集详情看内含条目。 */
+    val isCollection: Boolean get() = type == CollectionLogic.TYPE
     /** 播放进度 0~1：优先服务器 PlayedPercentage，其次位置/时长。 */
     val progressFraction: Float
         get() = when {
@@ -346,8 +348,8 @@ data class LibraryQuery(
             "EnableUserData" to "true",
             "ImageTypeLimit" to "1",
             // 列表卡片不需要 MediaSources（详情页自己拉），带上会让
-            // 大媒体库响应又慢又大，只取 Overview
-            "Fields" to "Overview",
+            // 大媒体库响应又慢又大；ChildCount 给合集卡显示部数
+            "Fields" to "Overview,ChildCount",
         )
         filter.isPlayed?.let { params["IsPlayed"] = it.toString() }
         if (filter.isFavorite) params["IsFavorite"] = "true"
@@ -596,7 +598,8 @@ object QuickMenuLogic {
 object HomeSectionConfigLogic {
     val DEFAULT_KEYS = listOf(
         "featured", "libraries", "resume", "nextup",
-        "favorites", "watchlist", "random", "library")
+        "favorites", "watchlist", CollectionLogic.SECTION_KEY,
+        "random", "library")
     val LABELS = mapOf(
         "featured" to "精选推荐",
         "libraries" to "媒体库",
@@ -604,6 +607,7 @@ object HomeSectionConfigLogic {
         "nextup" to "接下来",
         "favorites" to "我的收藏",
         "watchlist" to "想看清单",
+        CollectionLogic.SECTION_KEY to CollectionLogic.SECTION_TITLE,
         "random" to "随机推荐",
         "library" to "各库最新添加",
     )
@@ -619,21 +623,26 @@ object HomeSectionConfigLogic {
                 result += key to (kv.getOrNull(1)?.trim() != "0")
             }
         }
+        val lateKeys = listOf(WatchlistLogic.SECTION_KEY,
+            CollectionLogic.SECTION_KEY)
         DEFAULT_KEYS.forEach { key ->
-            if (key != WatchlistLogic.SECTION_KEY && seen.add(key)) {
+            if (key !in lateKeys && seen.add(key)) {
                 result += key to true
             }
         }
-        // 旧版配置没有想看清单键：插到「我的收藏」后面并显示，
-        // 不沉到各库最新之后让用户找不到；用户排过序的以其为准
-        if (seen.add(WatchlistLogic.SECTION_KEY)) {
-            val favoritesIndex = result.indexOfFirst {
-                it.first == "favorites" }
-            if (favoritesIndex >= 0) {
-                result.add(favoritesIndex + 1,
-                    WatchlistLogic.SECTION_KEY to true)
-            } else {
-                result += WatchlistLogic.SECTION_KEY to true
+        // 旧版配置没有想看清单/合集键：依次插到「我的收藏」后面
+        // 并显示，不沉到各库最新之后让用户找不到；用户排过序的
+        // 以其为准（已在配置里的键不挪位置）
+        lateKeys.forEach { key ->
+            if (seen.add(key)) {
+                val anchor = result.indexOfLast {
+                    it.first == "favorites" ||
+                        it.first in lateKeys }
+                if (anchor >= 0) {
+                    result.add(anchor + 1, key to true)
+                } else {
+                    result += key to true
+                }
             }
         }
         return result
@@ -893,7 +902,8 @@ object HomeLogic {
     const val MAX_LIBRARY_ROWS = 6
     const val FEATURED_LIMIT = 5
 
-    private val visibleTypes = setOf("Movie", "Series", "Episode", "Video")
+    private val visibleTypes =
+        setOf("Movie", "Series", "Episode", "Video", CollectionLogic.TYPE)
 
     /** 行内去重（保序）、过滤非影视条目与 excludeIds、上限 limit。 */
     fun dedupe(items: List<MediaItem>, excludeIds: Set<String> = emptySet(),
@@ -912,8 +922,10 @@ object HomeLogic {
     fun featuredItems(random: List<MediaItem>, favorites: List<MediaItem>,
                       latest: List<MediaItem>,
                       limit: Int = FEATURED_LIMIT): List<MediaItem> {
+        // 单集与合集不进轮播：轮播点进去应是整部片/剧的详情，
+        // 合集在下方「合集」板块单独成行
         val pool = dedupe(random + favorites + latest)
-            .filter { it.type != "Episode" }
+            .filter { it.type != "Episode" && !it.isCollection }
         val (withBackdrop, without) = pool.partition { it.backdropImageTag != null }
         return (withBackdrop + without).take(limit.coerceAtLeast(0))
     }
@@ -956,7 +968,9 @@ object HomeLogic {
                  featured: List<MediaItem>,
                  libraryRows: List<HomeSection>,
                  globalLatest: List<MediaItem>,
-                 watchlist: List<MediaItem> = emptyList()): List<HomeSection> {
+                 watchlist: List<MediaItem> = emptyList(),
+                 collections: List<MediaItem> = emptyList()):
+                     List<HomeSection> {
         val sections = mutableListOf<HomeSection>()
         fun add(key: String, title: String, items: List<MediaItem>,
                 unplayedCount: Int? = null) {
@@ -970,6 +984,9 @@ object HomeLogic {
         add("favorites", "我的收藏", favorites)
         add(WatchlistLogic.SECTION_KEY, WatchlistLogic.SECTION_TITLE,
             watchlist)
+        // 合集板块：服务器无合集时 collections 为空，板块自动隐藏
+        add(CollectionLogic.SECTION_KEY, CollectionLogic.SECTION_TITLE,
+            collections)
         val randomCleaned = dedupe(random,
             excludeIds = (featured + favorites + watchlist)
                 .mapTo(mutableSetOf()) { it.serverKey + "|" + it.id })
@@ -1028,6 +1045,7 @@ object SearchLogic {
     private val groupOrder = listOf(
         "Movie" to "电影",
         "Series" to "电视剧",
+        CollectionLogic.TYPE to CollectionLogic.SECTION_TITLE,
         "Episode" to "单集",
         "Video" to "视频",
     )
@@ -1043,7 +1061,8 @@ object SearchLogic {
     }
 
     /**
-     * 组装分组结果：条目按类型分桶（未知类型不进搜索结果，避免点进去
+     * 组装分组结果：条目按类型分桶（合集单独成组；未知类型不进
+     * 搜索结果，避免点进去
      * 无处可去），按 id 去重；人物按 id 去重、过滤无 id/无名（点不进作品页）。
      */
     fun group(items: List<MediaItem>, people: List<Person>): SearchResults {

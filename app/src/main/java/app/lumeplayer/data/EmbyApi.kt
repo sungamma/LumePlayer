@@ -171,15 +171,47 @@ class EmbyApi(private val session: ServerSession?) {
         return tagItems(Parser.parseItems(raw))
     }
 
-    /** 首页收藏行：已收藏的电影/剧集/视频（单集收藏不单独成行）。 */
+    /** 首页收藏行：已收藏的电影/剧集/视频/合集（单集收藏不单独成行）。 */
     suspend fun favoriteItems(limit: Int = 20): List<MediaItem> {
         val s = requireSession()
         val raw = requestRaw("GET",
             "/Users/${s.userId}/Items?Recursive=true&IsFavorite=true" +
-            "&IncludeItemTypes=Movie,Series,Video&SortBy=SortName&SortOrder=Ascending" +
-            "&Limit=$limit&Fields=Overview&EnableUserData=true" +
+            "&IncludeItemTypes=Movie,Series,Video,BoxSet&SortBy=SortName&SortOrder=Ascending" +
+            "&Limit=$limit&Fields=Overview,ChildCount&EnableUserData=true" +
             "&EnableImageTypes=Primary,Backdrop,Thumb")
         return tagItems(Parser.parseItems(raw))
+    }
+
+    /**
+     * 全部合集（BoxSet）：首页「合集」板块用，聚合时各服务器
+     * 分别拉再交错合并（条目带 serverKey，卡片显示来源角标）。
+     * 服务器没有合集（或不支持该类型查询）时返回空列表，
+     * 首页不显示合集板块、不报错，不拖垮其它板块。
+     */
+    suspend fun collections(limit: Int = 60): List<MediaItem> {
+        val s = session ?: return emptyList()
+        val raw = runCatching {
+            requestRaw("GET", "/Users/${s.userId}/Items?" +
+                CollectionLogic.toQueryString(
+                    CollectionLogic.collectionsQueryParams(limit)))
+        }.getOrNull() ?: return emptyList()
+        return CollectionLogic.cleanCollections(
+            tagItems(Parser.parseItems(raw)))
+    }
+
+    /**
+     * 合集内含条目：按 ParentId 查直接子条目（电影/剧集/视频/
+     * 单集/嵌套合集），客户端按年份升序整理后展示。
+     * 空合集返回空列表，详情页显示空提示不报错。
+     */
+    suspend fun collectionChildren(collectionId: String):
+            List<MediaItem> {
+        val s = requireSession()
+        val raw = requestRaw("GET", "/Users/${s.userId}/Items?" +
+            CollectionLogic.toQueryString(
+                CollectionLogic.childrenQueryParams(collectionId)))
+        return CollectionLogic.sortChildren(
+            tagItems(Parser.parseItems(raw)))
     }
 
     /**
@@ -263,7 +295,7 @@ class EmbyApi(private val session: ServerSession?) {
         val trickplayField = if (s.kind == ServerKind.JELLYFIN) ",Trickplay" else ""
         val json = request("GET",
             "/Users/${s.userId}/Items/$itemId" +
-            "?Fields=Overview,MediaSources,People,Genres,Chapters$trickplayField" +
+            "?Fields=Overview,MediaSources,People,Genres,Chapters,ChildCount$trickplayField" +
             "&EnableUserData=true")
         return tagItems(listOf(parseItem(json))).first()
     }
@@ -305,7 +337,7 @@ class EmbyApi(private val session: ServerSession?) {
     }
 
     /**
-     * 搜索条目（分页）：电影/电视剧/单集/视频，保服务器相关度顺序，
+     * 搜索条目（分页）：电影/电视剧/合集/单集/视频，保服务器相关度顺序，
      * 返回条目与总数供「加载更多」判断。分组在 SearchLogic 里做。
      */
     suspend fun searchPage(term: String, startIndex: Int = 0,
@@ -314,10 +346,10 @@ class EmbyApi(private val session: ServerSession?) {
         val q = URLEncoder.encode(term.trim(), "UTF-8")
         val raw = requestRaw("GET",
             "/Users/${s.userId}/Items?SearchTerm=$q&Recursive=true" +
-            "&IncludeItemTypes=Movie,Series,Episode,Video" +
+            "&IncludeItemTypes=Movie,Series,BoxSet,Episode,Video" +
             "&StartIndex=${startIndex.coerceAtLeast(0)}&Limit=${limit.coerceAtLeast(1)}" +
             "&EnableTotalRecordCount=true&EnableUserData=true" +
-            "&ImageTypeLimit=1&Fields=Overview")
+            "&ImageTypeLimit=1&Fields=Overview,ChildCount")
         return tagPage(Parser.parseItemsPage(raw, startIndex))
     }
 
@@ -347,7 +379,7 @@ class EmbyApi(private val session: ServerSession?) {
     }
 
     /**
-     * 本地候选池：电影/电视剧/视频全量标题（上限 3000 部，字段从简），
+     * 本地候选池：电影/电视剧/合集/视频全量标题（上限 3000 部，字段从简），
      * 单集数量太大不进池（单集仍靠服务器搜索）。5 分钟缓存。
      */
     private suspend fun searchItemPool(): List<MediaItem> {
@@ -356,7 +388,7 @@ class EmbyApi(private val session: ServerSession?) {
         val s = requireSession()
         val raw = requestRaw("GET",
             "/Users/${s.userId}/Items?Recursive=true" +
-            "&IncludeItemTypes=Movie,Series,Video&SortBy=SortName" +
+            "&IncludeItemTypes=Movie,Series,BoxSet,Video&SortBy=SortName" +
             "&SortOrder=Ascending&Limit=$POOL_LIMIT" +
             "&EnableUserData=true&ImageTypeLimit=1")
         val pool = tagItems(Parser.parseItems(raw))
@@ -413,7 +445,7 @@ class EmbyApi(private val session: ServerSession?) {
         val raw = requestRaw("GET",
             "/Search/Hints?SearchTerm=$q&UserId=${s.userId}" +
             "&Limit=${limit.coerceAtLeast(1)}" +
-            "&IncludeItemTypes=Movie,Series,Episode,Video" +
+            "&IncludeItemTypes=Movie,Series,BoxSet,Episode,Video" +
             "&IncludePeople=true&IncludeMedia=true" +
             "&IncludeGenres=false&IncludeStudios=false&IncludeArtists=false")
         return SearchLogic.dedupeHints(Parser.parseSearchHints(raw), term)
