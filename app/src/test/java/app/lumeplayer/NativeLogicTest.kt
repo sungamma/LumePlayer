@@ -21,6 +21,9 @@ import app.lumeplayer.data.LibraryFilter
 import app.lumeplayer.data.LibraryPaging
 import app.lumeplayer.data.LibraryQuery
 import app.lumeplayer.data.HomeLogic
+import app.lumeplayer.data.HomeCacheLogic
+import app.lumeplayer.data.HomeCacheStore
+import app.lumeplayer.data.HomeSnapshot
 import app.lumeplayer.data.HomeSection
 import app.lumeplayer.data.HomeSectionConfigLogic
 import app.lumeplayer.data.HistoryLogic
@@ -3334,5 +3337,47 @@ class NativeLogicTest {
         assertFalse(QuickMenuLogic.canTogglePlayed(box))
         assertEquals("合集", SearchLogic.typeLabel("BoxSet"))
         assertEquals("合集", HomeLogic.libraryTypeLabel("boxsets"))
+    }
+
+    @Test fun homeCacheLogic() {
+        // 无缓存才显示骨架屏；有缓存瞬间显示、后台刷新
+        assertTrue(HomeCacheLogic.showSkeleton(false))
+        assertFalse(HomeCacheLogic.showSkeleton(true))
+        // 新鲜期内不重复拉，过期/手动重试/无缓存才拉
+        assertFalse(HomeCacheLogic.shouldRefresh(true, 0, false))
+        assertFalse(HomeCacheLogic.shouldRefresh(
+            true, HomeCacheLogic.FRESH_MS - 1, false))
+        assertTrue(HomeCacheLogic.shouldRefresh(
+            true, HomeCacheLogic.FRESH_MS, false))
+        assertTrue(HomeCacheLogic.shouldRefresh(true, 0, true))
+        assertTrue(HomeCacheLogic.shouldRefresh(false, 0, false))
+        // 键与顺序无关；切服务器/聚合/隐藏/想看变化键都变
+        val base = HomeCacheLogic.cacheKey(
+            listOf("b", "a"), true, listOf("l1"), listOf("r1"),
+            listOf("w1"))
+        assertEquals(base, HomeCacheLogic.cacheKey(
+            listOf("a", "b"), true, listOf("l1"), listOf("r1"),
+            listOf("w1")))
+        assertTrue(base != HomeCacheLogic.cacheKey(
+            listOf("a"), true, listOf("l1"), listOf("r1"), listOf("w1")))
+        assertTrue(base != HomeCacheLogic.cacheKey(
+            listOf("a", "b"), false, listOf("l1"), listOf("r1"),
+            listOf("w1")))
+        assertTrue(base != HomeCacheLogic.cacheKey(
+            listOf("a", "b"), true, emptyList(), listOf("r1"),
+            listOf("w1")))
+        // 快照存取：键不符视为无缓存；本页增删同步进快照
+        HomeCacheStore.clear()
+        val snap = HomeSnapshot(emptyList(),
+            listOf(HomeSection("resume", "继续观看", emptyList())),
+            emptyList(), emptyMap(), 1000L)
+        HomeCacheStore.put(base, snap)
+        assertEquals(snap, HomeCacheStore.get(base))
+        assertEquals(null, HomeCacheStore.get("other"))
+        HomeCacheStore.updateSections(base, emptyList())
+        assertEquals(emptyList<HomeSection>(),
+            HomeCacheStore.get(base)?.sections)
+        HomeCacheStore.clear()
+        assertEquals(null, HomeCacheStore.get(base))
     }
 }

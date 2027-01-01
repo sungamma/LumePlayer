@@ -374,11 +374,30 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                onSectionAll: (String, String, List<MediaItem>) -> Unit =
                    { _, _, _ -> },
                onLibrary: (LibraryView) -> Unit) {
-    var featured by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    var sections by remember { mutableStateOf<List<HomeSection>>(emptyList()) }
-    var libraries by remember { mutableStateOf<List<LibraryView>>(emptyList()) }
-    var unplayedCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    var loading by remember { mutableStateOf(true) }
+    // 首页数据缓存：二次进入瞬间显示上次快照、后台刷新替换，
+    // 不再每次等十几个接口全回来才出内容（图片本就有 Coil 缓存）
+    val homeContext = androidx.compose.ui.platform.LocalContext.current
+    val homeSettings = remember { PlayerSettings(homeContext) }
+    val homeCacheKey = remember(hub) {
+        app.lumeplayer.data.HomeCacheLogic.cacheKey(
+            hub.visibleAccounts.map { it.key }, hub.aggregate,
+            homeSettings.hiddenLibraryKeys, homeSettings.hiddenResumeKeys,
+            homeSettings.watchlistEntries.map {
+                it.serverKey + "|" + it.itemId })
+    }
+    val cachedHome = remember(homeCacheKey) {
+        app.lumeplayer.data.HomeCacheStore.get(homeCacheKey) }
+    var featured by remember {
+        mutableStateOf(cachedHome?.featured ?: emptyList()) }
+    var sections by remember {
+        mutableStateOf(cachedHome?.sections ?: emptyList()) }
+    var libraries by remember {
+        mutableStateOf(cachedHome?.libraries ?: emptyList()) }
+    var unplayedCounts by remember {
+        mutableStateOf(cachedHome?.unplayedCounts ?: emptyMap()) }
+    var loading by remember {
+        mutableStateOf(app.lumeplayer.data.HomeCacheLogic
+            .showSkeleton(cachedHome != null)) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     // 长按海报快捷菜单当前条目（收藏/已看/下载/详情），带所在板块：
@@ -394,7 +413,6 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
     val initialFocus = remember { FocusRequester() }
     var initialFocusDone by remember { mutableStateOf(false) }
     // 首页板块显隐/排序（设置「外观与动画」可调，参照 Infuse 板块设置）
-    val homeContext = androidx.compose.ui.platform.LocalContext.current
     val sectionConfig = remember {
         HomeSectionConfigLogic.parse(
             PlayerSettings(homeContext).homeSectionConfig)
@@ -539,7 +557,16 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
     }
     // hub 变化（切换服务器/聚合开关/增删账号）时整页按新范围重拉
     LaunchedEffect(reload, hub) {
-        loading = true
+        // 有缓存：不显示骨架屏，后台刷新；新鲜期内直接用缓存不拉
+        val ageMs = cachedHome?.let {
+            System.currentTimeMillis() - it.savedAtMs } ?: Long.MAX_VALUE
+        if (!app.lumeplayer.data.HomeCacheLogic.shouldRefresh(
+                cachedHome != null, ageMs, forced = reload > 0)) {
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = app.lumeplayer.data.HomeCacheLogic
+            .showSkeleton(cachedHome != null)
         error = null
         // 聚合模式：每个可见服务器并行拉各板块，再交错合并；
         // 单服务器模式 visibleAccounts 只有当前一台，行为与旧版一致。
@@ -593,13 +620,13 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             }.map { it.await() }
         }
         // 隐藏的媒体库首页不出现（媒体库行/各库最新行/未看数，B8）
-        libraries = LibraryVisibilityLogic.visibleLibraries(
+        val newLibraries = LibraryVisibilityLogic.visibleLibraries(
             perServer.flatMap { it.libraries },
             PlayerSettings(homeContext).hiddenLibraryKeys)
         // 按库最新（聚合时每库标题带服务器名）与各库未看数并行拉；
         // 合集库不进按库最新行（下方「合集」板块专门展示，避免重复），
         // 也不算未看数（合集库递归计数会与电影库重复）
-        val rowLibraries = libraries
+        val rowLibraries = newLibraries
             .filterNot { CollectionLogic.isCollectionLibrary(it.collectionType) }
             .take(
             (HomeLogic.MAX_LIBRARY_ROWS + 2) *
@@ -619,7 +646,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                         }.getOrDefault(emptyList()))
                 }
             }
-            val countJobs = libraries
+            val countJobs = newLibraries
                 .filterNot {
                     CollectionLogic.isCollectionLibrary(it.collectionType) }
                 .map { lib ->
@@ -631,17 +658,17 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             }
             rows.map { it.await() } to countJobs.map { it.await() }
         }
-        unplayedCounts = counts.mapNotNull { (id, count) ->
+        val newCounts = counts.mapNotNull { (id, count) ->
             count?.let { id to it }
         }.toMap()
         val favorites = AggregateLogic.mergeItems(
             perServer.map { it.favorites })
         val random = AggregateLogic.mergeItems(perServer.map { it.random })
         val latest = AggregateLogic.mergeItems(perServer.map { it.latest })
-        featured = HomeLogic.featuredItems(random, favorites, latest)
+        val newFeatured = HomeLogic.featuredItems(random, favorites, latest)
         // 本机隐藏的继续观看/接下来不出现（服务器清进度失败时兜底）
         val hiddenResume = PlayerSettings(homeContext).hiddenResumeKeys
-        sections = HomeLogic.assemble(
+        val newSections = HomeLogic.assemble(
             resume = ResumeLogic.filterVisible(
                 AggregateLogic.mergeItems(perServer.map { it.resume }),
                 hiddenResume),
@@ -650,7 +677,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                 hiddenResume),
             favorites = favorites,
             random = random,
-            featured = featured,
+            featured = newFeatured,
             // 想看清单本地快照：只展示当前可见服务器的条目，
             // 聚合时多服务器混排（带来源角标），不额外拉接口
             watchlist = WatchlistLogic.visibleItems(
@@ -666,12 +693,28 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                 PlayerSettings(homeContext).hiddenLibraryKeys),
             libraryRows = libraryRows.map { row ->
                 val libKey = row.key.removePrefix("library:")
-                row.copy(unplayedCount = unplayedCounts[libKey])
+                row.copy(unplayedCount = newCounts[libKey])
             },
             globalLatest = latest,
         )
+        // 整份快照一次替换：后台刷新期间旧内容保持不动，不混闪；
+        // 全部服务器失败且有缓存时保留缓存、不报错清屏
+        val allFailed = perServer.isNotEmpty() &&
+            perServer.all { it.failed }
+        if (!allFailed || cachedHome == null) {
+            featured = newFeatured
+            sections = newSections
+            libraries = newLibraries
+            unplayedCounts = newCounts
+            if (!allFailed) {
+                app.lumeplayer.data.HomeCacheStore.put(homeCacheKey,
+                    app.lumeplayer.data.HomeSnapshot(newFeatured,
+                        newSections, newLibraries, newCounts,
+                        System.currentTimeMillis()))
+            }
+        }
         loading = false
-        if (perServer.isNotEmpty() && perServer.all { it.failed }) {
+        if (allFailed && cachedHome == null) {
             error = "加载失败，请检查服务器连接后重试"
         }
     }
@@ -826,6 +869,8 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             } else {
                 ResumeLogic.removeFromSections(sections, item)
             }
+            app.lumeplayer.data.HomeCacheStore
+                .updateSections(homeCacheKey, sections)
             menuTarget = null
             internalRestoreKey = when {
                 neighbor != null -> "$section:$neighbor"
@@ -865,6 +910,8 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
             } else {
                 WatchlistLogic.removeFromSection(sections, item)
             }
+            app.lumeplayer.data.HomeCacheStore
+                .updateSections(homeCacheKey, sections)
         }
         ItemQuickMenu(hub.apiFor(target), target,
             fromResume = section == "resume" || section == "nextup",
