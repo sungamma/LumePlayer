@@ -189,6 +189,13 @@ val LocalAnimationEnhanced = compositionLocalOf { true }
 /** 读取动画增强生效值：手动选择优先，否则按内存/核数启发式。 */
 fun resolveAnimationEnhanced(context: Context,
                              settings: PlayerSettings): Boolean {
+    val (totalRamMb, cores) = deviceRamCores(context)
+    return AnimationLogic.resolve(
+        settings.animationEnhancedChoice, totalRamMb, cores)
+}
+
+/** 设备总内存 MB 与核数（动画增强/玻璃模糊低性能判定共用）。 */
+fun deviceRamCores(context: Context): Pair<Long, Int> {
     val am = context.getSystemService(Context.ACTIVITY_SERVICE)
         as? ActivityManager
     val totalRamMb = try {
@@ -198,9 +205,7 @@ fun resolveAnimationEnhanced(context: Context,
     } catch (e: Exception) {
         0L
     }
-    val cores = Runtime.getRuntime().availableProcessors()
-    return AnimationLogic.resolve(
-        settings.animationEnhancedChoice, totalRamMb, cores)
+    return totalRamMb to Runtime.getRuntime().availableProcessors()
 }
 
 private val LumeShapes = Shapes(

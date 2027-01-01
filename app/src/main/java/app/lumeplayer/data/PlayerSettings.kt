@@ -135,6 +135,28 @@ class PlayerSettings(context: Context) {
      * 低性能/API<31/动画增强关时由 GlassLogic 自动降级轻量玻璃，
      * 手动开也不能越过。用户在设置里拨过开关后以手动为准。
      */
+    /**
+     * 「界面风格」三档：Original=原始纯色界面（v0.7.2 前样子），
+     * LightGlass=轻量玻璃，TrueGlass=真玻璃实时模糊（低性能/
+     * API<31/动画增强关自动降级轻量）。null=没选过，默认真玻璃
+     * （降级规则兜底）；旧版 glass_effect 开关迁移：关->轻量、
+     * 开->真玻璃。随配置同步导出（exportJson 全键导出）。
+     */
+    var interfaceStyle: String?
+        get() = prefs.getString(KEY_INTERFACE_STYLE, null)
+            ?: when (glassEffectChoice) {
+                false -> "LightGlass"
+                true -> "TrueGlass"
+                null -> null
+            }
+        set(value) {
+            if (value == null) {
+                prefs.edit().remove(KEY_INTERFACE_STYLE).apply()
+            } else {
+                prefs.edit().putString(KEY_INTERFACE_STYLE, value).apply()
+            }
+        }
+
     var glassEffectChoice: Boolean?
         get() = if (prefs.contains(KEY_GLASS_EFFECT)) {
             prefs.getBoolean(KEY_GLASS_EFFECT, true)
@@ -500,6 +522,7 @@ class PlayerSettings(context: Context) {
         private const val KEY_DETAIL_AMBIENCE = "detail_ambience"
         private const val KEY_HOME_FOCUS_BACKDROP = "home_focus_backdrop"
         private const val KEY_GLASS_EFFECT = "glass_effect"
+        private const val KEY_INTERFACE_STYLE = "interface_style"
         private const val KEY_SCREENSAVER_MINUTES = "screensaver_minutes"
         private const val KEY_MANUAL_INTRO = "manual_intro_sec"
         private const val KEY_MANUAL_OUTRO = "manual_outro_sec"

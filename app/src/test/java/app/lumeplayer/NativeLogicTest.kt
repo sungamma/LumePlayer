@@ -43,6 +43,7 @@ import app.lumeplayer.player.FrameRateLogic
 import app.lumeplayer.player.AudioPassthroughLogic
 import app.lumeplayer.ui.AnimationLogic
 import app.lumeplayer.ui.GlassLogic
+import app.lumeplayer.ui.InterfaceStyle
 import app.lumeplayer.ui.HomeBackdropLogic
 import app.lumeplayer.ui.ScreensaverLogic
 import app.lumeplayer.ui.ScreensaverPoster
@@ -1734,29 +1735,38 @@ class NativeLogicTest {
     }
 
     @Test fun glassBlurResolveLogic() {
-        // 高性能手机 + Android 12+ + 动画增强开：默认跟随开
+        // 真玻璃档 + 高性能 + Android 12+ + 动画增强开：模糊生效
         assertEquals(true, GlassLogic.resolveBlurEnabled(
-            null, true, 34, 12288, 8))
+            InterfaceStyle.TrueGlass, true, 34, 12288, 8))
         assertEquals(true, GlassLogic.resolveBlurEnabled(
-            true, true, 31, 6144, 6))
-        // 手动关优先
+            InterfaceStyle.TrueGlass, true, 31, 6144, 6))
+        // 原始/轻量档不模糊
         assertEquals(false, GlassLogic.resolveBlurEnabled(
-            false, true, 34, 12288, 8))
-        // 动画增强关自动降级，手动开也不能越过
+            InterfaceStyle.Original, true, 34, 12288, 8))
         assertEquals(false, GlassLogic.resolveBlurEnabled(
-            null, false, 34, 12288, 8))
+            InterfaceStyle.LightGlass, true, 34, 12288, 8))
+        // 动画增强关自动降级轻量
         assertEquals(false, GlassLogic.resolveBlurEnabled(
-            true, false, 34, 12288, 8))
-        // API<31（Android 11 及以下）降级轻量版
+            InterfaceStyle.TrueGlass, false, 34, 12288, 8))
+        // API<31（Android 11 及以下）降级轻量
         assertEquals(false, GlassLogic.resolveBlurEnabled(
-            true, true, 30, 12288, 8))
+            InterfaceStyle.TrueGlass, true, 30, 12288, 8))
         // 低性能（≤3GB / ≤4GB 少核）降级，盒子保流畅
         assertEquals(false, GlassLogic.resolveBlurEnabled(
-            true, true, 34, 2048, 4))
+            InterfaceStyle.TrueGlass, true, 34, 2048, 4))
         assertEquals(false, GlassLogic.resolveBlurEnabled(
-            true, true, 34, 4096, 4))
+            InterfaceStyle.TrueGlass, true, 34, 4096, 4))
         assertEquals(true, GlassLogic.isLowPerformance(3072, 8))
         assertEquals(false, GlassLogic.isLowPerformance(8192, 8))
+        // 界面风格存储解析：没选过/坏值默认真玻璃（降级兜底）
+        assertEquals(InterfaceStyle.Original,
+            InterfaceStyle.fromStorage("Original"))
+        assertEquals(InterfaceStyle.LightGlass,
+            InterfaceStyle.fromStorage("LightGlass"))
+        assertEquals(InterfaceStyle.TrueGlass,
+            InterfaceStyle.fromStorage(null))
+        assertEquals(InterfaceStyle.TrueGlass,
+            InterfaceStyle.fromStorage("bogus"))
         // 染色混合与明暗判定
         assertEquals(0xFF000000.toInt(),
             GlassLogic.mixArgb(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0f))
