@@ -145,7 +145,10 @@ dependencies {
         to.attribute(strippedFfmpeg, true).attribute(artifactType, "aar")
     }
 
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+    // Compose BOM 2025.10.01（ui 1.9.4/material3 1.4.0）：与现有
+    // Kotlin 2.2.20/AGP 9.1.1 兼容的稳定组合，Haze 1.7.2 基于
+    // compose ui 1.10 构建、kotlin-stdlib 2.2.21，同 minor 可读
+    val composeBom = platform("androidx.compose:compose-bom:2025.10.01")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
@@ -159,6 +162,9 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    // 玻璃特效实时背景模糊（Apache-2.0，见 LICENSES.md）：
+    // 只给导航/弹窗大面积浮层，低性能/API<31 自动降级轻量玻璃
+    implementation("dev.chrisbanes.haze:haze:1.7.2")
 
     // DV 内核：Media3/ExoPlayer（版本与 DV Player 移植源码一致）
     val media3 = "1.12.0-rc02"
