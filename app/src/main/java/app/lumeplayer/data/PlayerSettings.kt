@@ -131,6 +131,23 @@ class PlayerSettings(context: Context) {
         }
 
     /**
+     * 「玻璃特效」手动选择：null=从未选过，默认跟随动画增强；
+     * 低性能/API<31/动画增强关时由 GlassLogic 自动降级轻量玻璃，
+     * 手动开也不能越过。用户在设置里拨过开关后以手动为准。
+     */
+    var glassEffectChoice: Boolean?
+        get() = if (prefs.contains(KEY_GLASS_EFFECT)) {
+            prefs.getBoolean(KEY_GLASS_EFFECT, true)
+        } else null
+        set(value) {
+            if (value == null) {
+                prefs.edit().remove(KEY_GLASS_EFFECT).apply()
+            } else {
+                prefs.edit().putBoolean(KEY_GLASS_EFFECT, value).apply()
+            }
+        }
+
+    /**
      * 「待机海报墙屏保」闲置档位（分钟，0=关）手动选择：
      * null=从未选过，由 ScreensaverLogic 给默认值（TV 默认
      * 5 分钟开、手机默认关）；用户在设置里选过后以手动为准，
@@ -482,6 +499,7 @@ class PlayerSettings(context: Context) {
         private const val KEY_HOME_SECTIONS = "home_section_config"
         private const val KEY_DETAIL_AMBIENCE = "detail_ambience"
         private const val KEY_HOME_FOCUS_BACKDROP = "home_focus_backdrop"
+        private const val KEY_GLASS_EFFECT = "glass_effect"
         private const val KEY_SCREENSAVER_MINUTES = "screensaver_minutes"
         private const val KEY_MANUAL_INTRO = "manual_intro_sec"
         private const val KEY_MANUAL_OUTRO = "manual_outro_sec"

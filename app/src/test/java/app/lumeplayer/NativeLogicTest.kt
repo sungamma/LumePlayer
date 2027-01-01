@@ -42,6 +42,7 @@ import app.lumeplayer.player.CastLogic
 import app.lumeplayer.player.FrameRateLogic
 import app.lumeplayer.player.AudioPassthroughLogic
 import app.lumeplayer.ui.AnimationLogic
+import app.lumeplayer.ui.GlassLogic
 import app.lumeplayer.ui.HomeBackdropLogic
 import app.lumeplayer.ui.ScreensaverLogic
 import app.lumeplayer.ui.ScreensaverPoster
@@ -1730,6 +1731,41 @@ class NativeLogicTest {
         assertEquals(true, AnimationLogic.resolve(true, 2048, 4))
         assertEquals(false, AnimationLogic.resolve(false, 12288, 8))
         assertEquals(false, AnimationLogic.resolve(null, 2048, 4))
+    }
+
+    @Test fun glassBlurResolveLogic() {
+        // 高性能手机 + Android 12+ + 动画增强开：默认跟随开
+        assertEquals(true, GlassLogic.resolveBlurEnabled(
+            null, true, 34, 12288, 8))
+        assertEquals(true, GlassLogic.resolveBlurEnabled(
+            true, true, 31, 6144, 6))
+        // 手动关优先
+        assertEquals(false, GlassLogic.resolveBlurEnabled(
+            false, true, 34, 12288, 8))
+        // 动画增强关自动降级，手动开也不能越过
+        assertEquals(false, GlassLogic.resolveBlurEnabled(
+            null, false, 34, 12288, 8))
+        assertEquals(false, GlassLogic.resolveBlurEnabled(
+            true, false, 34, 12288, 8))
+        // API<31（Android 11 及以下）降级轻量版
+        assertEquals(false, GlassLogic.resolveBlurEnabled(
+            true, true, 30, 12288, 8))
+        // 低性能（≤3GB / ≤4GB 少核）降级，盒子保流畅
+        assertEquals(false, GlassLogic.resolveBlurEnabled(
+            true, true, 34, 2048, 4))
+        assertEquals(false, GlassLogic.resolveBlurEnabled(
+            true, true, 34, 4096, 4))
+        assertEquals(true, GlassLogic.isLowPerformance(3072, 8))
+        assertEquals(false, GlassLogic.isLowPerformance(8192, 8))
+        // 染色混合与明暗判定
+        assertEquals(0xFF000000.toInt(),
+            GlassLogic.mixArgb(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0f))
+        assertEquals(0xFFFFFFFF.toInt(),
+            GlassLogic.mixArgb(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 1f))
+        assertEquals(0xFF7F7F7F.toInt(),
+            GlassLogic.mixArgb(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0.5f))
+        assertEquals(true, GlassLogic.isDarkArgb(0xFF0B0E14.toInt()))
+        assertEquals(false, GlassLogic.isDarkArgb(0xFFF2F5FA.toInt()))
     }
 
     @Test fun musicQueueLogic() {
