@@ -248,7 +248,7 @@ private fun PosterCardSkeleton(width: androidx.compose.ui.unit.Dp?) {
 /** 横版卡骨架：与 WidePosterCard 同宽/16:9/标题行。 */
 @Composable
 private fun WideCardSkeleton(isTv: Boolean) {
-    Column(Modifier.width(if (isTv) 300.dp else 240.dp)) {
+    Column(Modifier.width(if (isTv) 300.dp else 240.dp).focusWholeCard()) {
         SkeletonBox(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
         Spacer(Modifier.height(6.dp))
         SkeletonBox(Modifier.fillMaxWidth(0.75f).height(16.dp), 5.dp)
@@ -515,14 +515,14 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
                sourceLabel: String? = null,
                onLongClick: (() -> Unit)? = null,
                onFocused: (() -> Unit)? = null, onClick: () -> Unit) {
-    Column(if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(if (isTv) 150.dp else 124.dp)) {
+    Column((if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(if (isTv) 150.dp else 124.dp)).focusWholeCard()) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(16.dp)).background(Surface2)
                 // requester 只挂在要恢复焦点的那张海报上（从详情返回列表时）
                 .then(if (requester != null) Modifier.focusRequester(requester)
                       else Modifier)
-                .focusableClickable(onLongClick, onFocused, onClick = onClick)
+                .focusableClickableNoScale(onLongClick, onFocused, onClick = onClick)
         ) {
             if (imageUrl != null) {
                 SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize(),
@@ -666,7 +666,7 @@ fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
                 .clip(RoundedCornerShape(16.dp)).background(Surface2)
                 .then(if (requester != null) Modifier.focusRequester(requester)
                       else Modifier)
-                .focusableClickable(onLongClick, onFocused, onClick = onClick)
+                .focusableClickableNoScale(onLongClick, onFocused, onClick = onClick)
         ) {
             if (imageUrl != null) {
                 SafeAsyncImage(imageUrl, item.name, Modifier.matchParentSize(),
@@ -720,11 +720,12 @@ fun LibraryCard(name: String, subLabel: String?, imageUrl: String?,
     Box(
         (if (fillWidth) Modifier.fillMaxWidth()
          else Modifier.width(if (isTv) 230.dp else 180.dp))
+            .focusWholeCard()
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(16.dp)).background(Surface2)
             .then(if (requester != null) Modifier.focusRequester(requester)
                 else Modifier)
-            .focusableClickable(onLongClick, onFocused, onClick = onClick)
+            .focusableClickableNoScale(onLongClick, onFocused, onClick = onClick)
     ) {
         // 占位首字垫底：无封面或封面加载失败时都不至于一片空白
         Text(name.take(1), color = TextDim, fontSize = 34.sp,

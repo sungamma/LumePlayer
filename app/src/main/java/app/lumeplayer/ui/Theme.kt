@@ -47,6 +47,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import app.lumeplayer.data.PlayerSettings
 
 // 深色视觉层级，不用毛玻璃：纯色 + 圆角卡片 + 焦点高亮。
@@ -393,13 +394,38 @@ private fun Modifier.focusableClickableImpl(onClick: () -> Unit,
         })
 }
 
+/**
+ * TV 焦点整卡放大：框+图+文字一起 scale 并浮出阴影、置于邻卡
+ * 之上（wei 真机反馈：只有图像变大、框子没变大，没有浮出感）。
+ * 挂在卡片最外层（包含标题文字的 Column/Box），内层点击改用
+ * focusableClickableNoScale 只留粗边框，避免双重放大。
+ * 动画增强关时瞬时放大仍保留，不丢焦点可见性。
+ */
+@Composable
+fun Modifier.focusWholeCard(shape: Shape = RoundedCornerShape(16.dp)): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    val enhanced = LocalAnimationEnhanced.current
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.12f else 1f,
+        animationSpec = tween(if (enhanced) 160 else 0),
+        label = "focusWholeCardScale",
+    )
+    return this
+        .zIndex(if (focused) 1f else 0f)
+        .scale(scale)
+        .then(if (focused) Modifier.shadow(24.dp, shape) else Modifier)
+        .onFocusChanged { focused = it.isFocused || it.hasFocus }
+}
+
 @Composable
 fun FocusableCard(modifier: Modifier = Modifier, onClick: () -> Unit,
                   onLongClick: (() -> Unit)? = null,
                   onFocused: (() -> Unit)? = null,
                   content: @Composable () -> Unit) {
-    Box(modifier.background(Surface1, RoundedCornerShape(16.dp))
-        .focusableClickable(onLongClick, onFocused, onClick = onClick)) {
+    Box(modifier.focusWholeCard()
+        .background(Surface1, RoundedCornerShape(16.dp))
+        .focusableClickableNoScale(onLongClick, onFocused,
+            onClick = onClick)) {
         content()
     }
 }
