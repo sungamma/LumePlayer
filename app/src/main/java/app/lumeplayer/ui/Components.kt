@@ -3,6 +3,7 @@ package app.lumeplayer.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
@@ -640,7 +641,7 @@ fun Chip(text: String, selected: Boolean,
                 focused = it.isFocused || it.hasFocus
                 if (it.isFocused) onFocused?.invoke()
             }
-            .clickable(role = Role.Button) { onClick() }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button) { onClick() }
             .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
         Text(text, color = if (selected) Color.White else TextMain,

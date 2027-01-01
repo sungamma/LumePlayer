@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -387,10 +388,18 @@ private fun Modifier.focusableClickableImpl(onClick: () -> Unit,
                         longFired -> { longFired = false; true }
                     else -> false
                 }
-            }.combinedClickable(role = Role.Button,
+            }.combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                // 不用默认涟漪/焦点状态层：它按矩形边界绘制，
+                // 圆按钮里会透出方形色块（wei TV 真机反馈复发）；
+                // 焦点反馈由上面的形状跟随粗边框+放大+阴影提供
+                indication = null,
+                role = Role.Button,
                 onLongClick = onLongClick) { onClick() }
         } else {
-            Modifier.clickable(role = Role.Button) { onClick() }
+            Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null, role = Role.Button) { onClick() }
         })
 }
 
