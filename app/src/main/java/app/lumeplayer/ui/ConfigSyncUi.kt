@@ -155,6 +155,7 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                PrivacyConsentLine()
                 Text("忘记密码可用恢复密钥登录；不提供重置密码，" +
                     "密码与恢复密钥都丢失时云端配置不可恢复。",
                     color = TextDim, fontSize = 12.sp)
@@ -380,6 +381,7 @@ fun SyncAccountLoginForm(onImported: () -> Unit) {
                 fontSize = 16.sp)
         }
         Spacer(Modifier.height(10.dp))
+        PrivacyConsentLine()
         Text("登录同步账号后自动下载已同步的服务器列表，" +
             "不用再手动输服务器地址。还没有同步账号？" +
             "先用服务器登录，进设置「配置同步」注册并上传。",

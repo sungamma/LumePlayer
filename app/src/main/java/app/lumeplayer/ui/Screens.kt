@@ -5272,7 +5272,11 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         }
         if (category == "关于与更新") {
         SettingsSection(Icons.Filled.Info, "关于与更新")
-        UpdateSettingsCard()
+        AboutAppCard(isTv)
+        Spacer(Modifier.height(14.dp))
+        AboutOpenSourceCard()
+        Spacer(Modifier.height(14.dp))
+        AboutPrivacyCard()
         Spacer(Modifier.height(24.dp))
         Button(onClick = onLogout, modifier = Modifier.tvFocusHighlight().height(50.dp)) {
             Text(if (hub.accounts.size > 1) "退出当前服务器账号"
