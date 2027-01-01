@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -67,7 +66,7 @@ fun AutoUpdateHost() {
     }
 
     when (val s = state) {
-        is UpdateUiState.Available -> AlertDialog(
+        is UpdateUiState.Available -> GlassAlertDialog(
             onDismissRequest = { state = UpdateUiState.Idle },
             title = { Text("发现新版本 v${s.info.versionName}") },
             text = {
@@ -108,7 +107,7 @@ fun AutoUpdateHost() {
                 TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { state = UpdateUiState.Idle }) { Text("以后再说") }
             },
         )
-        is UpdateUiState.Downloading -> AlertDialog(
+        is UpdateUiState.Downloading -> GlassAlertDialog(
             onDismissRequest = {},
             title = { Text("正在下载 v${s.info.versionName}") },
             text = {
@@ -129,7 +128,7 @@ fun AutoUpdateHost() {
             },
             confirmButton = {},
         )
-        is UpdateUiState.Failed -> AlertDialog(
+        is UpdateUiState.Failed -> GlassAlertDialog(
             onDismissRequest = { state = UpdateUiState.Idle },
             title = { Text("更新失败") },
             text = { Text(s.message) },
@@ -189,7 +188,7 @@ fun UpdateSettingsCard() {
     }
 
     if (changelog != null) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { changelog = null },
             title = { Text("v$currentVersion 更新日志") },
             text = {

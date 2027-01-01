@@ -64,7 +64,6 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Slider
@@ -2264,7 +2263,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 it.isExternal && ExternalSubtitleLogic.isTextSubtitle(it.codec)
             }
         } else emptyList()
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { trackDialog = null },
             title = { Text(if (kind == "audio") "选择音轨" else "选择字幕") },
             text = {
@@ -2477,7 +2476,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 }
             }
         }
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { episodeDialog = false },
             title = { Text("选集") },
             text = {
@@ -2548,7 +2547,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 runCatching { currentChapterFocus.requestFocus() }
             }
         }
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { chapterDialog = false },
             title = { Text("章节") },
             text = {

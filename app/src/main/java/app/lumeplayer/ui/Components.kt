@@ -827,7 +827,7 @@ fun SettingsEditField(label: String, value: String, isTv: Boolean,
             kotlinx.coroutines.delay(80)
             runCatching { fieldFocus.requestFocus() }
         }
-        androidx.compose.material3.AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { editing = false },
             title = { Text(label) },
             text = {

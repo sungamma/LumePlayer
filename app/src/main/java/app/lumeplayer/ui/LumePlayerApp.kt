@@ -549,7 +549,7 @@ fun LumePlayerApp() {
                 kotlinx.coroutines.delay(80)
                 runCatching { cancelFocus.requestFocus() }
             }
-            androidx.compose.material3.AlertDialog(
+            GlassAlertDialog(
                 onDismissRequest = { showExitConfirm = false },
                 title = { Text("退出 LumePlayer？") },
                 text = { Text("确定要退出应用吗？") },
@@ -686,7 +686,7 @@ private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
         }
     }
     if (showMore) {
-        androidx.compose.material3.AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { closeMore() },
             title = { Text("更多") },
             text = {

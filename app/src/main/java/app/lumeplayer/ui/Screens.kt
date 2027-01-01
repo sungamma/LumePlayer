@@ -44,7 +44,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -1519,7 +1518,7 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
         }
     }
     menuLibrary?.let { lib ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = {
                 menuLibrary = null
                 internalRestoreKey = LibraryVisibilityLogic.keyFor(lib)
@@ -2136,7 +2135,7 @@ fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
         }
     }
 
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(current.displayTitle, maxLines = 2,
             overflow = TextOverflow.Ellipsis) },
@@ -3410,7 +3409,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
     pendingEpisode?.let { (ep, cast) ->
         // 版本条目遥控器可聚焦，打开时焦点先落第一条
         val firstVersionFocus = remember(ep.id) { FocusRequester() }
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { closeVersionDialog(ep) },
             title = { Text("选择版本 · ${episodeLabel(ep)}") },
             text = {
@@ -3581,7 +3580,7 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
     }
     if (showMenu) {
         val firstFocus = remember(ep.id) { FocusRequester() }
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { closeMenu() },
             title = { Text(episodeLabel(epState).ifBlank { epState.name }) },
             text = {
@@ -4475,7 +4474,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         Spacer(Modifier.height(14.dp))
         ConfigSyncCard(onSynced = onConfigSynced)
         renameTarget?.let { target ->
-            AlertDialog(
+            GlassAlertDialog(
                 onDismissRequest = {
                     renameTarget = null
                     returnServerFocus("rename-${target.key}")
@@ -4506,7 +4505,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
             )
         }
         deleteTarget?.let { target ->
-            AlertDialog(
+            GlassAlertDialog(
                 onDismissRequest = {
                     deleteTarget = null
                     returnServerFocus("delete-${target.key}")
@@ -4662,7 +4661,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             if (seedColor != 0)
                                 SeedColorLogic.hueOf(seedColor) else 210f)
                     }
-                    AlertDialog(
+                    GlassAlertDialog(
                         onDismissRequest = { closeCustomColor() },
                         title = { Text("自定义种子色") },
                         text = {
