@@ -2813,18 +2813,18 @@ fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolea
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (transportState == "PAUSED_PLAYBACK") {
                     Button(modifier = Modifier.tvFocusHighlight(), onClick = { scope.launch { runCatching { DlnaCast.play(device) } } }) {
-                        Text("▶ 播放")
+                        Text("▶ 播放", maxLines = 1, softWrap = false)
                     }
                 } else {
                     Button(modifier = Modifier.tvFocusHighlight(), onClick = { scope.launch { runCatching { DlnaCast.pause(device) } } }) {
-                        Text("⏸ 暂停")
+                        Text("⏸ 暂停", maxLines = 1, softWrap = false)
                     }
                 }
                 Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                     reportStopped()
                     scope.launch { runCatching { DlnaCast.stop(device) } }
                     selected = null; status = "已停止投屏，进度已上报"
-                }) { Text("停止") }
+                }) { Text("停止", maxLines = 1, softWrap = false) }
             }
             volume?.let { vol ->
                 Spacer(Modifier.height(12.dp))
@@ -2844,7 +2844,7 @@ fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolea
                     TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
                         muted = !muted
                         scope.launch { runCatching { DlnaCast.setMute(device, muted) } }
-                    }) { Text(if (muted) "取消静音" else "静音", color = Accent) }
+                    }) { Text(if (muted) "取消静音" else "静音", color = Accent, maxLines = 1, softWrap = false) }
                 }
             }
         }

@@ -99,7 +99,9 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                 color = TextDim, fontSize = 13.sp)
             Spacer(Modifier.height(12.dp))
             if (!loggedIn) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Chip("账号密码登录", selected = !useKeyLogin) {
                         useKeyLogin = false
                     }
@@ -139,7 +141,7 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                                 "登录成功"
                             }
                         }) { loggedIn = true; password = "" }
-                    }) { Text("登录") }
+                    }) { Text("登录", maxLines = 1, softWrap = false) }
                     if (!useKeyLogin) {
                         TextButton(modifier = Modifier.tvFocusHighlight()
                             .focusRequester(registerFocus)
@@ -151,7 +153,7 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                                     client.register(email.trim(), password)
                                 "注册成功，请保存恢复密钥"
                             }) { loggedIn = true; password = "" }
-                        }) { Text("注册新账号") }
+                        }) { Text("注册新账号", maxLines = 1, softWrap = false) }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -165,9 +167,9 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(syncServers, { syncServers = it }, modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)))
-                    Text("服务器列表", color = TextMain, fontSize = 14.sp)
+                    Text("服务器列表", color = TextMain, fontSize = 14.sp, maxLines = 1, softWrap = false)
                     Checkbox(syncSettings, { syncSettings = it }, modifier = Modifier.tvFocusHighlight(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)))
-                    Text("设置", color = TextMain, fontSize = 14.sp)
+                    Text("设置", color = TextMain, fontSize = 14.sp, maxLines = 1, softWrap = false)
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -314,7 +316,9 @@ fun SyncAccountLoginForm(onImported: () -> Unit) {
     }
 
     Column(Modifier.fillMaxWidth()) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Chip("账号密码登录", selected = !useKeyLogin) {
                 useKeyLogin = false
             }

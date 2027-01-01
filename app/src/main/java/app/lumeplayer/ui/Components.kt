@@ -644,7 +644,7 @@ fun Chip(text: String, selected: Boolean,
             .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
         Text(text, color = if (selected) Color.White else TextMain,
-            fontSize = 13.sp,
+            fontSize = 13.sp, maxLines = 1, softWrap = false,
             fontWeight = if (selected || focused) FontWeight.Bold
                 else FontWeight.Normal)
     }

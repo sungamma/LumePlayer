@@ -91,7 +91,7 @@ fun OnlineSubtitleDialog(item: MediaItem, onDismiss: () -> Unit,
                         modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(10.dp))
                     Button(modifier = Modifier.tvFocusHighlight(), onClick = { search() }, enabled = !searching) {
-                        Text("搜索")
+                        Text("搜索", maxLines = 1, softWrap = false)
                     }
                 }
                 Spacer(Modifier.height(10.dp))

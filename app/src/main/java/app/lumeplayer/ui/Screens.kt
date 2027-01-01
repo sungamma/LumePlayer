@@ -271,7 +271,9 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
         if (onSyncImported != null) {
             // 两种登录分清楚：服务器登录=直连一台 Emby/Jellyfin；
             // 账号登录=登录同步账号拉回已同步的全部服务器
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Chip("服务器登录", selected = !accountMode) {
                     accountMode = false
                 }
@@ -1720,7 +1722,7 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(modifier = Modifier.tvFocusHighlight(), onClick = onBack) { Text("‹ 返回", color = Accent, fontSize = 16.sp) }
-            Text(library.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text(library.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             total?.let { t ->
                 Spacer(Modifier.width(12.dp))
                 Text(
@@ -1731,7 +1733,8 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                     } else if (items.size < t)
                         "共 $t 部 · 已加载 ${items.size}"
                     else "共 $t 部",
-                    color = TextDim, fontSize = 13.sp)
+                    color = TextDim, fontSize = 13.sp,
+                    maxLines = 1, softWrap = false)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -1909,13 +1912,16 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
                 modifier = Modifier.tvFocusHighlight().focusRequester(backFocus)) {
                 Text("‹ 返回", color = Accent, fontSize = 16.sp) }
             Text(title, color = TextMain, fontSize = 24.sp,
-                fontWeight = FontWeight.Bold)
+                fontWeight = FontWeight.Bold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f))
             Spacer(Modifier.width(12.dp))
             Text(if (gridItems.isNotEmpty() &&
                     gridItems.all { it.isCollection })
                     "共 ${gridItems.size} 个合集"
                 else "共 ${gridItems.size} 部",
-                color = TextDim, fontSize = 13.sp)
+                color = TextDim, fontSize = 13.sp,
+                maxLines = 1, softWrap = false)
         }
         Spacer(Modifier.height(12.dp))
         if (gridItems.isEmpty()) {
@@ -3859,12 +3865,12 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
                 modifier = Modifier.weight(1f))
             if (query.isNotBlank()) {
                 TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { query = "" }) {
-                    Text("清除", color = TextDim, fontSize = 14.sp)
+                    Text("清除", color = TextDim, fontSize = 14.sp, maxLines = 1, softWrap = false)
                 }
             }
             Spacer(Modifier.width(8.dp))
             Button(modifier = Modifier.tvFocusHighlight(), onClick = { runSearch(query, record = true) },
-                enabled = query.isNotBlank() && !loading) { Text("搜索") }
+                enabled = query.isNotBlank() && !loading) { Text("搜索", maxLines = 1, softWrap = false) }
         }
         // 联想词行：点选按该词重搜并记入历史
         if (query.isNotBlank() && hints.isNotEmpty()) {
@@ -4164,9 +4170,10 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
                 }
             }
             Spacer(Modifier.width(14.dp))
-            Column {
+            Column(Modifier.weight(1f)) {
                 Text(person.name, color = TextMain, fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold)
+                    fontWeight = FontWeight.Bold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
                 val sub = listOfNotNull(
                     person.roleLabel,
                     total?.let { "共 $it 部作品" },
@@ -4379,7 +4386,9 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     "单服务器模式只看当前切换到的服务器。两种模式随时可换。",
                     color = TextDim, fontSize = 13.sp)
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Chip("聚合所选服务器", selected = hub.aggregate) {
                         onAggregateChange(true)
                     }
@@ -4436,12 +4445,15 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                                 })
                         }
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement =
-                            Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp),
+                            verticalArrangement =
+                                Arrangement.spacedBy(4.dp)) {
                             if (!isCurrent) {
                                 Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                                     onSwitchServer(account.key)
-                                }) { Text("切换到此服务器") }
+                                }) { Text("切换到此服务器", maxLines = 1, softWrap = false) }
                             }
                             TextButton(onClick = {
                                 renameTarget = account
@@ -4450,7 +4462,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                                 serverButtonFocus.getOrPut(
                                     "rename-${account.key}") {
                                     FocusRequester() })) {
-                                Text("改备注名", color = TextDim) }
+                                Text("改备注名", color = TextDim, maxLines = 1, softWrap = false) }
                             TextButton(onClick = {
                                 deleteTarget = account
                             }, modifier = Modifier.tvFocusHighlight().focusRequester(
@@ -4644,7 +4656,9 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ThemeMode.entries.forEach { entry ->
                         Chip(entry.label, selected = themeMode == entry) {
                             themeMode = entry
@@ -4674,8 +4688,10 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     color = TextMain, fontSize = 15.sp,
                     fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
+                // 9 个色点一行放不下窄屏，FlowRow 自动换行不溢出
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     // 跟随壁纸/品牌（清自选）
                     Box(Modifier.size(40.dp)
                         .clip(androidx.compose.foundation.shape.CircleShape)
@@ -5271,16 +5287,16 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                         subtitleDelayMs = SubtitleStyleLogic.clampDelayMs(
                             subtitleDelayMs - SubtitleStyleLogic.DELAY_STEP_MS)
                         playerSettings.subtitleDelayMs = subtitleDelayMs
-                    }) { Text("-0.5") }
+                    }) { Text("-0.5", maxLines = 1, softWrap = false) }
                     Spacer(Modifier.width(8.dp))
                     Text(SubtitleStyleLogic.formatDelay(subtitleDelayMs),
-                        color = TextMain, fontSize = 14.sp)
+                        color = TextMain, fontSize = 14.sp, maxLines = 1, softWrap = false)
                     Spacer(Modifier.width(8.dp))
                     Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                         subtitleDelayMs = SubtitleStyleLogic.clampDelayMs(
                             subtitleDelayMs + SubtitleStyleLogic.DELAY_STEP_MS)
                         playerSettings.subtitleDelayMs = subtitleDelayMs
-                    }) { Text("+0.5") }
+                    }) { Text("+0.5", maxLines = 1, softWrap = false) }
                 }
             }
         }
@@ -5531,13 +5547,13 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                                     onPlay(entry.item.copy(
                                         localPath = file.absolutePath),
                                         entry.source)
-                                }) { Text("▶ 离线播放") }
+                                }) { Text("▶ 离线播放", maxLines = 1, softWrap = false) }
                             }
                             if (entry.status ==
                                 DownloadStatus.Downloading) {
                                 Button(modifier = Modifier.tvFocusHighlight(), onClick = {
                                     DownloadManager.pause(entry.key)
-                                }) { Text("暂停") }
+                                }) { Text("暂停", maxLines = 1, softWrap = false) }
                             }
                             if (entry.status == DownloadStatus.Paused ||
                                 entry.status == DownloadStatus.Failed ||
@@ -5546,7 +5562,7 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                                     DownloadManager.start(
                                         hub.apiFor(entry.item.serverKey),
                                         entry.key)
-                                }) { Text("继续下载") }
+                                }) { Text("继续下载", maxLines = 1, softWrap = false) }
                             }
                             TextButton(onClick = {
                                 val neighbor = FocusMemoryLogic

@@ -3,6 +3,7 @@ package app.lumeplayer.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -175,15 +176,19 @@ fun AboutOpenSourceCard() {
                 "LICENSES.md 一致。",
                 color = TextDim, fontSize = 13.sp)
             Spacer(Modifier.height(10.dp))
-            Row {
-                Button(modifier = Modifier.tvFocusHighlight(),
+            // 两按钮等宽横排+单行不换行：窄屏不再挤压竖排
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(modifier = Modifier.weight(1f).tvFocusHighlight(),
+                    contentPadding = androidx.compose.foundation.layout
+                        .PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                     onClick = { showLicenses = true }) {
-                    Text("第三方组件许可证")
+                    Text("第三方组件许可证", maxLines = 1, softWrap = false)
                 }
-                Spacer(Modifier.width(10.dp))
-                Button(modifier = Modifier.tvFocusHighlight(),
+                Button(modifier = Modifier.weight(1f).tvFocusHighlight(),
+                    contentPadding = androidx.compose.foundation.layout
+                        .PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                     onClick = { showGpl = true }) {
-                    Text("查看完整许可证")
+                    Text("查看完整许可证", maxLines = 1, softWrap = false)
                 }
             }
         }

@@ -208,7 +208,9 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                 color = TextDim, fontSize = 13.sp)
         }
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             MusicTab.entries.forEach { entry ->
                 Chip(entry.label, selected = tab == entry,
                     requester = if (tab == entry) selectedTabFocus
@@ -510,15 +512,15 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(modifier = Modifier.tvFocusHighlight(), onClick = {
+                    Button(modifier = Modifier.weight(1f).tvFocusHighlight(), onClick = {
                         tracks?.takeIf { it.isNotEmpty() }?.let {
                             MusicPlayer.play(context, it, 0, hub.apiMap())
                         }
                     }, enabled = !tracks.isNullOrEmpty()) {
                         Icon(Icons.Filled.PlayArrow, "播放全部")
-                        Text("播放全部")
+                        Text("播放全部", maxLines = 1, softWrap = false)
                     }
-                    TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
+                    TextButton(modifier = Modifier.weight(1f).tvFocusHighlight(), onClick = {
                         tracks?.takeIf { it.isNotEmpty() }?.let {
                             MusicPlayer.play(context, it,
                                 kotlin.random.Random.nextInt(it.size),
@@ -526,7 +528,7 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                         }
                     }, enabled = !tracks.isNullOrEmpty()) {
                         Icon(Icons.Filled.Shuffle, "随机播放", tint = Accent)
-                        Text("随机播放", color = Accent)
+                        Text("随机播放", color = Accent, maxLines = 1, softWrap = false)
                     }
                 }
             }
