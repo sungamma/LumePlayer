@@ -132,6 +132,9 @@ fun LumePlayerApp() {
         val glassBlurEnabled = GlassLogic.resolveBlurEnabled(
             interfaceStyle, animationEnhanced,
             android.os.Build.VERSION.SDK_INT, deviceRamMb, deviceCores)
+        val glassLiquidEnabled = GlassLogic.resolveLiquidEnabled(
+            interfaceStyle, animationEnhanced,
+            android.os.Build.VERSION.SDK_INT, deviceRamMb, deviceCores)
         val hazeState = rememberHazeState()
         // 待机海报墙屏保（A11）：档位选择（null=没选过，TV 默认开/
         // 手机默认关）+ 设置页「立即预览」计数
@@ -312,6 +315,7 @@ fun LumePlayerApp() {
             LocalAnimationEnhanced provides animationEnhanced,
             LocalGlassBottomInset provides glassBottomInset,
             LocalGlassBlurEnabled provides glassBlurEnabled,
+            LocalGlassLiquidEnabled provides glassLiquidEnabled,
             LocalGlassHazeState provides
                 if (glassBlurEnabled) hazeState else null,
             // TV 字号三档：只放大文字（sp），布局 dp 不变；手机不生效

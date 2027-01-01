@@ -1767,6 +1767,24 @@ class NativeLogicTest {
             InterfaceStyle.fromStorage(null))
         assertEquals(InterfaceStyle.TrueGlass,
             InterfaceStyle.fromStorage("bogus"))
+        assertEquals(InterfaceStyle.LiquidGlass,
+            InterfaceStyle.fromStorage("LiquidGlass"))
+        // 液态玻璃：高性能+API31+动画开才折射，低性能/盒子降级
+        assertEquals(true, GlassLogic.resolveLiquidEnabled(
+            InterfaceStyle.LiquidGlass, true, 34, 12288, 8))
+        assertEquals(false, GlassLogic.resolveLiquidEnabled(
+            InterfaceStyle.LiquidGlass, true, 34, 2048, 4))
+        assertEquals(false, GlassLogic.resolveLiquidEnabled(
+            InterfaceStyle.LiquidGlass, true, 30, 12288, 8))
+        assertEquals(false, GlassLogic.resolveLiquidEnabled(
+            InterfaceStyle.LiquidGlass, false, 34, 12288, 8))
+        assertEquals(false, GlassLogic.resolveLiquidEnabled(
+            InterfaceStyle.TrueGlass, true, 34, 12288, 8))
+        // 液态档降级时模糊判定同样关（回退轻量）
+        assertEquals(false, GlassLogic.resolveBlurEnabled(
+            InterfaceStyle.LiquidGlass, true, 34, 2048, 4))
+        assertEquals(true, GlassLogic.resolveBlurEnabled(
+            InterfaceStyle.LiquidGlass, true, 34, 12288, 8))
         // 染色混合与明暗判定
         assertEquals(0xFF000000.toInt(),
             GlassLogic.mixArgb(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0f))

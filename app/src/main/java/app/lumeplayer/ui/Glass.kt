@@ -18,10 +18,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.glass.GlassStyle
+import dev.chrisbanes.haze.glass.hazeGlass
 
 /**
  * 玻璃特效（wei 批准轻量+实时模糊一起做）：
@@ -42,7 +46,10 @@ enum class InterfaceStyle(val label: String, val desc: String) {
     Original("原始界面", "纯色界面，无半透明、无高光描边，恢复玻璃特效前的样子"),
     LightGlass("轻量玻璃", "半透明染色+高光描边+渐变高光，全设备流畅"),
     TrueGlass("真玻璃", "实时模糊背景，海报墙透导航、弹窗透背景；" +
-        "低性能/Android 11 以下/动画增强关自动降级轻量玻璃");
+        "低性能/Android 11 以下/动画增强关自动降级轻量玻璃"),
+    LiquidGlass("液态玻璃", "实验折射+模糊+光照，边缘折射背景；" +
+        "高性能设备开启，低性能/盒子/Android 11 以下/" +
+        "动画增强关自动降级真玻璃或轻量玻璃");
 
     companion object {
         fun fromStorage(raw: String?): InterfaceStyle =
@@ -80,12 +87,23 @@ object GlassLogic {
                            animationEnhanced: Boolean,
                            sdkInt: Int, totalRamMb: Long,
                            cores: Int): Boolean {
-        if (style != InterfaceStyle.TrueGlass) return false
+        if (style != InterfaceStyle.TrueGlass &&
+            style != InterfaceStyle.LiquidGlass) return false
         if (!animationEnhanced) return false
         if (sdkInt < MIN_BLUR_SDK) return false
         if (isLowPerformance(totalRamMb, cores)) return false
         return true
     }
+
+    /** 液态玻璃折射是否生效：液态档 + 与真玻璃相同降级条件
+     *  （低性能/盒子/API<31/动画增强关降级，不开折射）。 */
+    fun resolveLiquidEnabled(style: InterfaceStyle,
+                             animationEnhanced: Boolean,
+                             sdkInt: Int, totalRamMb: Long,
+                             cores: Int): Boolean =
+        style == InterfaceStyle.LiquidGlass &&
+            resolveBlurEnabled(style, animationEnhanced, sdkInt,
+                totalRamMb, cores)
 
     /** 两个 ARGB 按比例混合（ratio=0 全 base，1 全 over），
      *  玻璃染色把强调色掺进表面色，跟随动态取色/氛围色。 */
@@ -112,8 +130,11 @@ object GlassLogic {
 /** 当前界面风格（原始/轻量/真玻璃），全 App 共用。 */
 val LocalInterfaceStyle = compositionLocalOf { InterfaceStyle.TrueGlass }
 
-/** 实时模糊生效值（真玻璃档+降级判定后），全 App 共用。 */
+/** 实时模糊生效值（真/液态玻璃档+降级判定后），全 App 共用。 */
 val LocalGlassBlurEnabled = compositionLocalOf { false }
+
+/** 液态玻璃折射生效值（液态档+降级判定后）。 */
+val LocalGlassLiquidEnabled = compositionLocalOf { false }
 
 /** Haze 背景捕获状态（壳层内容区 hazeSource，导航/弹窗
  *  hazeEffect 采样）；模糊未生效时为 null，走轻量玻璃。 */
@@ -287,7 +308,7 @@ fun GlassAlertDialog(
             .clip(shape)
             .then(if (blurEnabled && hazeState != null) {
                 // 实时模糊透背景：染色跟随动态取色，半径固定不动画
-                Modifier.hazeEffect(hazeState, glassHazeStyle())
+                Modifier.glassEffectLayer(hazeState, shape)
             } else Modifier)
             .then(if (original) Modifier
                 else Modifier.border(1.dp, glassHighlight(0.40f), shape)),
@@ -303,18 +324,41 @@ fun GlassAlertDialog(
     )
 }
 
-/** Haze 样式：背景色=玻璃染色（模糊边缘不露底），染色半透明
- *  跟随动态取色，固定 24dp 半径不动画，降级时用不透明度
- *  更高的 fallback 染色保文字可读。 */
+/**
+ * 玻璃效果层：液态档用 Haze Glass 实验折射（regular 样式 +
+ * 染色跟随动态取色 + 形状跟随容器），真玻璃档用 Haze Blur
+ * 实时模糊（固定 24dp 半径不动画）。降级判定在壳层完成，
+ * 这里只按生效值选效果；每屏只给导航/弹窗各一层。
+ */
+@OptIn(ExperimentalHazeApi::class)
 @Composable
-fun glassHazeStyle(tint: Color = glassTint()): HazeStyle = HazeStyle(
-    backgroundColor = tint,
-    tint = HazeTint(tint.copy(alpha = GlassLogic.BLUR_TINT_ALPHA)),
-    blurRadius = GlassLogic.BLUR_RADIUS_DP.dp,
-    noiseFactor = 0.04f,
-    fallbackTint = HazeTint(
-        tint.copy(alpha = GlassLogic.DIALOG_ALPHA)),
-)
+fun Modifier.glassEffectLayer(hazeState: HazeState,
+                              shape: RoundedCornerShape): Modifier {
+    val tint = glassTint()
+    return if (LocalGlassLiquidEnabled.current) {
+        this.hazeGlass(
+            input = HazeInput.Sources(hazeState),
+            style = GlassStyle.regular.then {
+                shape(shape)
+                backgroundColor(tint)
+                tint(tint.copy(alpha = GlassLogic.BLUR_TINT_ALPHA))
+            },
+        )
+    } else {
+        this.hazeBlur(
+            input = HazeInput.Sources(hazeState),
+            style = HazeBlurStyle {
+                backgroundColor(tint)
+                colorEffects(listOf(HazeColorEffect.tint(
+                    tint.copy(alpha = GlassLogic.BLUR_TINT_ALPHA))))
+                blurRadius(GlassLogic.BLUR_RADIUS_DP.dp)
+                noiseFactor(0.04f)
+                fallbackColorEffect(HazeColorEffect.tint(
+                    tint.copy(alpha = GlassLogic.DIALOG_ALPHA)))
+            },
+        )
+    }
+}
 
 /**
  * 玻璃横条（模糊版）：实时模糊开启时采样内容区背景模糊
@@ -334,7 +378,7 @@ fun Modifier.glassBlurBar(): Modifier {
     }
     return this
         .shadow(12.dp)
-        .hazeEffect(hazeState, glassHazeStyle())
+        .glassEffectLayer(hazeState, RoundedCornerShape(0.dp))
         .background(Brush.verticalGradient(listOf(
             topSheen, Color.Transparent)))
         .drawBehind {
@@ -357,7 +401,7 @@ fun Modifier.glassBlurSideBar(): Modifier {
     }
     return this
         .shadow(12.dp)
-        .hazeEffect(hazeState, glassHazeStyle())
+        .glassEffectLayer(hazeState, RoundedCornerShape(0.dp))
         .background(Brush.verticalGradient(listOf(
             sheen, Color.Transparent)))
         .drawBehind {

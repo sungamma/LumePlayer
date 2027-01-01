@@ -87,7 +87,7 @@ DLNA 投屏在局域网内发现设备并推送播放地址，不经过外网服
 • NextLib io.github.anilbeesetti:nextlib-media3ext — GPL-3.0（内含 FFmpeg，LGPL-3.0-or-later 构建）：DV 内核 FFmpeg 音频解码兜底
 • libmpv AAR io.github.midasvo:libmpv — GPL-3.0-or-later（内含 mpv + 以 GPL 构建的 FFmpeg）：mpv 内核
 • Jetpack Compose / AndroidX — Google — Apache-2.0：UI
-• Haze dev.chrisbanes.haze:haze — Chris Banes — Apache-2.0：玻璃特效实时背景模糊
+• Haze dev.chrisbanes.haze:haze / haze-blur / haze-glass — Chris Banes — Apache-2.0：真玻璃实时背景模糊与液态玻璃实验折射
 • OkHttp / Coil — Square / Coil contributors — Apache-2.0：网络 / 图片
 
 Dolby、Dolby Vision 为 Dolby Laboratories 商标，本项目与其无关联。

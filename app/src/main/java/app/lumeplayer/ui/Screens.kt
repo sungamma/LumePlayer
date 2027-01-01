@@ -4565,12 +4565,15 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                         Text("界面风格", color = TextMain, fontSize = 16.sp,
                             fontWeight = FontWeight.Bold)
                         Text("原始界面恢复纯色样子；轻量玻璃半透明质感；" +
-                            "真玻璃实时模糊背景。选择会记住并随配置同步。",
+                            "真玻璃实时模糊；液态玻璃实验折射。" +
+                            "选择会记住并随配置同步。",
                             color = TextDim, fontSize = 13.sp)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     InterfaceStyle.entries.forEach { entry ->
                         Chip(entry.label,
                             selected = interfaceStyle == entry) {
@@ -4582,11 +4585,23 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(interfaceStyle.desc +
-                    if (interfaceStyle == InterfaceStyle.TrueGlass &&
-                        !blurEffective) {
-                        "（当前设备已自动降级为轻量玻璃：低性能、" +
-                            "Android 11 以下或动画增强关闭）"
-                    } else "",
+                    when {
+                        interfaceStyle == InterfaceStyle.LiquidGlass &&
+                            !GlassLogic.resolveLiquidEnabled(
+                                interfaceStyle, animationEnhanced,
+                                android.os.Build.VERSION.SDK_INT,
+                                styleRamMb, styleCores) ->
+                            if (blurEffective) {
+                                "（当前设备已自动降级为真玻璃模糊）"
+                            } else {
+                                "（当前设备已自动降级为轻量玻璃）"
+                            }
+                        interfaceStyle == InterfaceStyle.TrueGlass &&
+                            !blurEffective ->
+                            "（当前设备已自动降级为轻量玻璃：低性能、" +
+                                "Android 11 以下或动画增强关闭）"
+                        else -> ""
+                    },
                     color = TextDim, fontSize = 13.sp)
             }
         }
