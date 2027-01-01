@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.height
@@ -276,8 +278,23 @@ fun LumePlayerApp() {
         val inPlayer = current is Screen.Player || current is Screen.Cast
 
         val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+        // 玻璃导航叠在内容之上：滚动列表底部留白避开导航/迷你条，
+        // 内容从半透明玻璃下透出来（海报墙透导航）。TV 侧栏占左，
+        // 底部只有迷你条时留迷你条高度；播放页全屏不留。
+        val showMiniBar = !inPlayer &&
+            current !is Screen.MusicPlayerScreen && MusicPlayer.hasQueue
+        val navBarBottomDp = with(baseDensity) {
+            WindowInsets.navigationBars.getBottom(this).toDp()
+        }
+        val glassBottomInset = when {
+            inPlayer -> 0.dp
+            isTv -> if (showMiniBar) 64.dp else 0.dp
+            else -> 68.dp + navBarBottomDp +
+                if (showMiniBar) 64.dp else 0.dp
+        }
         CompositionLocalProvider(
             LocalAnimationEnhanced provides animationEnhanced,
+            LocalGlassBottomInset provides glassBottomInset,
             // TV 字号三档：只放大文字（sp），布局 dp 不变；手机不生效
             androidx.compose.ui.platform.LocalDensity provides
                 if (isTv) androidx.compose.ui.unit.Density(
@@ -293,15 +310,15 @@ fun LumePlayerApp() {
         val overscanV = if (isTv && !inPlayer)
             DisplayLogic.paddingDp(maxHeight.value, overscanPercent).dp
             else 0.dp
-        Row(Modifier.fillMaxSize()
+        // 玻璃导航叠层：内容铺满全屏从玻璃导航下透出，TV 内容
+        // 左侧留侧栏宽（焦点目标不被侧栏遮住），手机底部靠列表
+        // contentPadding 留白（LocalGlassBottomInset）。
+        Box(Modifier.fillMaxSize()
             .padding(horizontal = overscanH, vertical = overscanV)) {
-            if (isTv && !inPlayer) {
-                TvSideNav(current, onSelect = ::switchTab)
-            }
-            Column(Modifier.weight(1f).fillMaxHeight()) {
                 // 播放页沉浸全屏不加 insets；其余页面顶部避开状态栏，
                 // TV 加 overscan 安全边距
-                Box(Modifier.weight(1f).fillMaxWidth()
+                Box(Modifier.fillMaxSize()
+                    .padding(start = if (isTv && !inPlayer) 176.dp else 0.dp)
                     .then(if (inPlayer) Modifier else Modifier.statusBarsPadding())) {
                     val screenContent: @Composable (Screen) -> Unit = { screen ->
                     when (screen) {
@@ -500,15 +517,30 @@ fun LumePlayerApp() {
                         ) { screen -> screenContent(screen) }
                     }
                 }
-                if (!inPlayer && current !is Screen.MusicPlayerScreen &&
-                    MusicPlayer.hasQueue) {
-                    MusicMiniBar(hub,
-                        onOpen = { navigate(Screen.MusicPlayerScreen) })
+                // 底部玻璃叠层：迷你播放条+手机底部导航同一块玻璃，
+                // 海报墙从半透明染色下透出来
+                if (showMiniBar || (!isTv && !inPlayer)) {
+                    Column(Modifier.align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(start = if (isTv && !inPlayer)
+                            176.dp else 0.dp)
+                        .glassBar()) {
+                        if (showMiniBar) {
+                            MusicMiniBar(hub,
+                                onOpen = {
+                                    navigate(Screen.MusicPlayerScreen) })
+                        }
+                        if (!isTv && !inPlayer) {
+                            PhoneBottomNav(current,
+                                onSelect = ::switchTab)
+                        }
+                    }
                 }
-                if (!isTv && !inPlayer) {
-                    PhoneBottomNav(current, onSelect = ::switchTab)
+                if (isTv && !inPlayer) {
+                    Box(Modifier.align(Alignment.CenterStart)) {
+                        TvSideNav(current, onSelect = ::switchTab)
+                    }
                 }
-            }
         }
         if (showExitConfirm) {
             val cancelFocus = remember {
@@ -569,7 +601,7 @@ private val navEntries = listOf(
 @Composable
 private fun TvSideNav(current: Screen, onSelect: (Screen) -> Unit) {
     Column(
-        Modifier.width(176.dp).fillMaxHeight().background(Surface1).padding(16.dp)
+        Modifier.width(176.dp).fillMaxHeight().glassSideBar().padding(16.dp)
     ) {
         Text("LumePlayer", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Text("Native", color = Accent, fontSize = 13.sp)
@@ -615,7 +647,7 @@ private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
     val moreEntries = navEntries.drop(3)
     val moreSelected = moreEntries.any { it.screen == current }
     Row(
-        Modifier.fillMaxWidth().background(Surface1).navigationBarsPadding()
+        Modifier.fillMaxWidth().navigationBarsPadding()
             .padding(vertical = 6.dp)
     ) {
         mainEntries.forEach { entry ->

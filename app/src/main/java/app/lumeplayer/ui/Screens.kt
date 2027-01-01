@@ -703,6 +703,8 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
         else -> LazyColumn(state = rememberSaveable(
             saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
             androidx.compose.foundation.lazy.LazyListState() },
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                bottom = LocalGlassBottomInset.current),
             modifier = Modifier.fillMaxSize()) {
             item {
                 Text("首页", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold,
@@ -1433,6 +1435,8 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        bottom = LocalGlassBottomInset.current),
                 modifier = Modifier.weight(1f).focusProperties {
                     enter = {
                         if (focusedLibKey != null &&
@@ -1782,6 +1786,8 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        bottom = LocalGlassBottomInset.current),
                 modifier = Modifier.weight(1f).focusProperties {
                     enter = {
                         if (focusedItemId != null &&
@@ -1920,6 +1926,8 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        bottom = LocalGlassBottomInset.current),
                 modifier = Modifier.weight(1f).focusProperties {
                     enter = {
                         if (focusedKey != null &&
@@ -2258,7 +2266,8 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
             val ambience = rememberAmbienceColor(
                 api.imageUrl(current, "Backdrop", 320))
             Column(Modifier.fillMaxSize().ambienceBackground(ambience)
-                .verticalScroll(rememberScrollState())) {
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = LocalGlassBottomInset.current)) {
                 Box(Modifier.fillMaxWidth()
                         .then(if (isTv) Modifier.height(300.dp)
                             else Modifier.aspectRatio(16f / 9f))
@@ -2793,6 +2802,8 @@ private fun CollectionDetailScreen(api: EmbyApi, collection: MediaItem,
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    bottom = LocalGlassBottomInset.current),
                 modifier = Modifier.fillMaxSize()
                     .ambienceBackground(ambience)
                     .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -3155,7 +3166,8 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                         }
                     }
                 }
-                .verticalScroll(rememberScrollState())) {
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = LocalGlassBottomInset.current)) {
                 Box(Modifier.fillMaxWidth()
                         .then(if (isTv) Modifier.height(300.dp)
                             else Modifier.aspectRatio(16f / 9f))
@@ -3944,6 +3956,8 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
                     }
                 }
                 LazyColumn(state = searchListState,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        bottom = LocalGlassBottomInset.current),
                     modifier = Modifier.weight(1f)) {
                     results.groups.forEach { group ->
                         item(key = "header-${group.key}") {
@@ -4173,6 +4187,8 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    bottom = LocalGlassBottomInset.current),
                 modifier = Modifier.weight(1f)) {
                 items(items, key = { it.id }) { item ->
                     PosterCard(item, api.imageUrl(item), isTv, fillWidth = true,
@@ -4264,7 +4280,9 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         // 焦点恢复在入口页组合后处理（见下方 LaunchedEffect）
         pendingCategoryFocus = backTo
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        .padding(start = 20.dp, end = 20.dp, top = 20.dp,
+            bottom = 20.dp + LocalGlassBottomInset.current)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (category != null) {
                 TextButton(modifier = Modifier.tvFocusHighlight(), onClick = {
@@ -5291,6 +5309,8 @@ fun HistoryScreen(hub: ServerHub, isTv: Boolean,
                 "还没有观看记录。看一部片或一集剧，这里就会出现。",
                 color = TextDim, fontSize = 14.sp)
             else -> LazyColumn(state = historyListState,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    bottom = LocalGlassBottomInset.current),
                 modifier = Modifier.weight(1f)) {
                 var lastLabel: String? = null
                 entries!!.forEachIndexed { index, entry ->
@@ -5407,6 +5427,8 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                 color = TextDim, fontSize = 15.sp)
         }
         LazyColumn(state = downloadsListState,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                bottom = LocalGlassBottomInset.current),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(DownloadManager.entries, key = { it.key }) { entry ->
                 StaticCard {

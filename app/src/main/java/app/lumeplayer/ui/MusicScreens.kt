@@ -248,6 +248,8 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                     saver = androidx.compose.foundation.lazy
                         .LazyListState.Saver) {
                     androidx.compose.foundation.lazy.LazyListState() },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        bottom = LocalGlassBottomInset.current),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     itemsIndexed(songs,
                         key = { index, it ->
@@ -291,6 +293,8 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                     GridCells.Adaptive(if (isTv) 180.dp else 140.dp),
                     state = gridState,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        bottom = LocalGlassBottomInset.current),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     gridItems(cards.withIndex().toList(),
                         key = { (index, it) ->
@@ -548,7 +552,9 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                 // 艺术家直达歌曲：歌曲列表在前、专辑墙在后；
                 // 专辑/歌单无专辑墙，顺序不变
                 val artistSongsFirst = item.type == "MusicArtist"
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        bottom = LocalGlassBottomInset.current),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (artistSongsFirst) {
                         if (trackList.isEmpty()) {
                             item(key = "emptyTracks", contentType = "empty") {
@@ -796,8 +802,9 @@ fun MusicPlayerScreen(hub: ServerHub, isTv: Boolean, onBack: () -> Unit) {
 private fun ControlButton(icon: ImageVector, label: String,
                           active: Boolean = false, onClick: () -> Unit) {
     Box(Modifier.size(52.dp)
-        .background(if (active) Accent.copy(alpha = 0.16f)
-            else Color.Transparent, RoundedCornerShape(26.dp))
+        .glassSurface(androidx.compose.foundation.shape.CircleShape,
+            tint = if (active) Accent else Surface2,
+            alpha = if (active) 0.30f else 0.55f, shadowDp = 4.dp)
         .focusableClickable(shape = androidx.compose.foundation.shape.CircleShape, onClick = onClick),
         contentAlignment = Alignment.Center) {
         Icon(icon, label, tint = if (active) Accent else TextMain,
@@ -838,7 +845,9 @@ private fun LyricsView(lines: List<LyricLine>, positionTicks: Long,
 @Composable
 fun MusicMiniBar(hub: ServerHub, onOpen: () -> Unit) {
     val track = MusicPlayer.current ?: return
-    Row(Modifier.fillMaxWidth().background(Surface1)
+    // 玻璃底由导航层底部叠层统一提供（与底部导航同一块玻璃），
+    // 这里只排内容，封面/文字在半透明染色上保持可读
+    Row(Modifier.fillMaxWidth()
         .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).focusableClickable(onClick = onOpen),
