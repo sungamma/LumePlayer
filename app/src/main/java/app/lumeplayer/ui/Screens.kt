@@ -752,8 +752,14 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                 bottom = LocalGlassBottomInset.current),
             modifier = Modifier.fillMaxSize()) {
             item {
-                Text("首页", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 12.dp, top = 10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 12.dp, top = 10.dp,
+                        end = 12.dp)) {
+                    Text("首页", color = TextMain, fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f))
+                    Chip("刷新", selected = false) { reload++ }
+                }
                 if (hub.isAggregating) {
                     Text("聚合 ${hub.visibleAccounts.size} 个服务器的内容",
                         color = TextDim, fontSize = 13.sp,
@@ -1370,11 +1376,22 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
                     restoreLibraryKey: String? = null,
                     onFocusRestored: () -> Unit = {},
                     onLibrary: (LibraryView) -> Unit) {
+    // 先显缓存后台刷新：二次进入瞬间显示，过期重拉，未看数不长期旧
+    val librariesCacheKey = remember(hub) {
+        "libraries|" + hub.aggregate + "|" +
+            hub.visibleAccounts.map { it.key }.sorted().joinToString(",")
+    }
+    val cachedLibraries = remember(librariesCacheKey) {
+        app.lumeplayer.data.PageCacheStore
+            .get<Pair<List<Pair<SavedServer, List<LibraryView>>>,
+                Map<String, Int>>>(librariesCacheKey)
+    }
     // 聚合模式按服务器分组展示全部媒体库；单服务器只显示当前一台
     var groups by remember {
-        mutableStateOf<List<Pair<SavedServer, List<LibraryView>>>?>(null)
+        mutableStateOf(cachedLibraries?.first?.first)
     }
-    var unplayedCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var unplayedCounts by remember {
+        mutableStateOf(cachedLibraries?.first?.second ?: emptyMap()) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     // TV 初始焦点落第一个媒体库卡（从某库返回时落回那个库，A1），
@@ -1426,6 +1443,12 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
         }
     }
     LaunchedEffect(reload, hub) {
+        val ageMs = cachedLibraries?.let {
+            System.currentTimeMillis() - it.second } ?: Long.MAX_VALUE
+        if (!app.lumeplayer.data.PageCacheLogic.shouldRefresh(
+                cachedLibraries != null, ageMs,
+                app.lumeplayer.data.PageCacheLogic.LIBRARIES_FRESH_MS,
+                forced = reload > 0)) return@LaunchedEffect
         error = null
         val results = coroutineScope {
             hub.visibleAccounts.map { account ->
@@ -1439,9 +1462,12 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
             }.map { it.await() }
         }
         if (results.isNotEmpty() && results.all { it.second.isFailure }) {
-            error = friendlyError(
-                results.first().second.exceptionOrNull() ?: Exception())
-            groups = emptyList()
+            // 有缓存保留已显示内容不清屏；无缓存才报错
+            if (cachedLibraries == null) {
+                error = friendlyError(
+                    results.first().second.exceptionOrNull() ?: Exception())
+                groups = emptyList()
+            }
             return@LaunchedEffect
         }
         val loaded = results.map { (account, result) ->
@@ -1463,12 +1489,19 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
                 }.map { it.await() }
             }.mapNotNull { (id, count) -> count?.let { id to it } }.toMap()
         }
+        app.lumeplayer.data.PageCacheStore.put(librariesCacheKey,
+            loaded to unplayedCounts, System.currentTimeMillis())
     }
     when {
         error != null -> ErrorBox(error!!) { reload++ }
         groups == null -> LoadingBox(SkeletonKind.Libraries)
         else -> Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Text("媒体库", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("媒体库", color = TextMain, fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f))
+                Chip("刷新", selected = false) { reload++ }
+            }
             Text(listOfNotNull(
                 if (hub.isAggregating)
                     "聚合 ${hub.visibleAccounts.size} 个服务器的媒体库"
@@ -1658,13 +1691,38 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
             else api.libraryYears(library.id)
     }
 
-    // 首屏/切换排序筛选/年份/重试：重置分页从第一页拉
+    // 首屏/切换排序筛选/年份/重试：有该查询缓存先瞬间显示、
+    // 后台刷新整页替换；无缓存才骨架屏。手动刷新强制重拉。
     LaunchedEffect(library.id, sort, filter, year, reload) {
         generation.value += 1
         val gen = generation.value
-        loadingFirst = true; loadingMore = false
+        val cacheKey = "libraryItems|" + api.cacheScope + "|" +
+            library.serverKey + "|" + library.id + "|" + sort + "|" +
+            filter + "|" + year + "|" + includeTypes
+        val cached = app.lumeplayer.data.PageCacheStore
+            .get<Pair<List<MediaItem>, Triple<Int?, Int, Int>>>(cacheKey)
+        if (cached != null) {
+            items = cached.first.first
+            total = cached.first.second.first
+            nextStart = cached.first.second.second
+            lastPageSize = cached.first.second.third
+        }
+        val ageMs = cached?.let {
+            System.currentTimeMillis() - it.second } ?: Long.MAX_VALUE
+        if (!app.lumeplayer.data.PageCacheLogic.shouldRefresh(
+                cached != null, ageMs,
+                app.lumeplayer.data.PageCacheLogic
+                    .LIBRARY_ITEMS_FRESH_MS,
+                forced = reload > 0)) {
+            loadingFirst = false
+            return@LaunchedEffect
+        }
+        loadingFirst = cached == null; loadingMore = false
         error = null; loadMoreError = null
-        items = emptyList(); total = null; nextStart = 0; lastPageSize = 0
+        if (cached == null) {
+            items = emptyList(); total = null; nextStart = 0
+            lastPageSize = 0
+        }
         // 注意：这里不能先 gridState.scrollToItem(0)——首屏时网格还没
         // 画出来（转圈分支），scrollToItem 会一直等布局永不返回，
         // 请求根本发不出去，分类页无限转圈（v0.3.0 修复）。回顶部
@@ -1678,15 +1736,26 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
         if (gen == generation.value) {
             page.onSuccess { result ->
                 if (result == null) {
-                    error = "加载超时，请检查服务器连接后重试"
+                    if (cached == null) {
+                        error = "加载超时，请检查服务器连接后重试"
+                    }
                 } else {
                     items = result.items
                     total = result.totalRecordCount
                     nextStart = result.startIndex + result.items.size
                     lastPageSize = result.items.size
-                    scope.launch { runCatching { gridState.scrollToItem(0) } }
+                    app.lumeplayer.data.PageCacheStore.put(cacheKey,
+                        result.items to Triple(result.totalRecordCount,
+                            nextStart, lastPageSize),
+                        System.currentTimeMillis())
+                    if (cached == null) {
+                        scope.launch {
+                            runCatching { gridState.scrollToItem(0) } }
+                    }
                 }
-            }.onFailure { error = friendlyError(it) }
+            }.onFailure {
+                if (cached == null) error = friendlyError(it)
+            }
             loadingFirst = false
         }
     }
@@ -1783,6 +1852,8 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                     color = TextDim, fontSize = 13.sp,
                     maxLines = 1, softWrap = false)
             }
+            Spacer(Modifier.width(8.dp))
+            Chip("刷新", selected = false) { reload++ }
         }
         Spacer(Modifier.height(8.dp))
         // 排序（Chip 遥控器可聚焦，选中态高亮）
@@ -2269,8 +2340,17 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                  onPerson: (Person) -> Unit,
                  onGenre: (String, String) -> Unit = { _, _ -> },
                  onBack: () -> Unit) {
-    var item by remember(itemId) { mutableStateOf<MediaItem?>(null) }
-    var similar by remember(itemId) { mutableStateOf<List<MediaItem>>(emptyList()) }
+    // 先显缓存后台刷新：续播/收藏/已看易变，新鲜期仅几秒、过期必拉
+    val detailCacheKey = remember(api, itemId) {
+        "detail|" + api.cacheScope + "|" + itemId }
+    val cachedDetail = remember(detailCacheKey) {
+        app.lumeplayer.data.PageCacheStore
+            .get<Pair<MediaItem, List<MediaItem>>>(detailCacheKey)
+    }
+    var item by remember(itemId) {
+        mutableStateOf(cachedDetail?.first?.first) }
+    var similar by remember(itemId) {
+        mutableStateOf(cachedDetail?.first?.second ?: emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedSource by remember(itemId) { mutableStateOf(0) }
     var reload by remember { mutableStateOf(0) }
@@ -2288,9 +2368,24 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
     var subtitleSavedHint by remember(itemId) { mutableStateOf<String?>(null) }
     val detailContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(itemId, reload) {
-        error = null
-        runCatching { item = api.itemDetail(itemId) }
-            .onFailure { error = friendlyError(it) }
+        val ageMs = cachedDetail?.let {
+            System.currentTimeMillis() - it.second } ?: Long.MAX_VALUE
+        if (app.lumeplayer.data.PageCacheLogic.shouldRefresh(
+                cachedDetail != null, ageMs,
+                app.lumeplayer.data.PageCacheLogic.VOLATILE_FRESH_MS,
+                forced = reload > 0)) {
+            error = null
+            runCatching { api.itemDetail(itemId) }
+                .onSuccess { loaded ->
+                    item = loaded
+                    app.lumeplayer.data.PageCacheStore.put(
+                        detailCacheKey, loaded to similar,
+                        System.currentTimeMillis())
+                }
+                .onFailure {
+                    if (cachedDetail == null) error = friendlyError(it)
+                }
+        }
         // 预取播放协商（60 秒时效）：点播放直接命中，起播更快；
         // 剧集预取继续观看那一集
         item?.let { loaded ->
@@ -2300,9 +2395,26 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
             }
         }
     }
-    // 相似推荐单独加载：失败只是不显示该行，不阻断详情
+    // 相似推荐单独加载：失败只是不显示该行，不阻断详情；
+    // 有缓存先显示，过期后台刷新
     LaunchedEffect(itemId) {
-        similar = runCatching { api.similarItems(itemId) }.getOrDefault(emptyList())
+        val ageMs = cachedDetail?.let {
+            System.currentTimeMillis() - it.second } ?: Long.MAX_VALUE
+        if (app.lumeplayer.data.PageCacheLogic.shouldRefresh(
+                cachedDetail != null, ageMs,
+                app.lumeplayer.data.PageCacheLogic
+                    .LIBRARY_ITEMS_FRESH_MS, forced = false)) {
+            val fetched = runCatching { api.similarItems(itemId) }
+                .getOrNull()
+            if (fetched != null) {
+                similar = fetched
+                item?.let { loaded ->
+                    app.lumeplayer.data.PageCacheStore.put(
+                        detailCacheKey, loaded to fetched,
+                        System.currentTimeMillis())
+                }
+            }
+        }
     }
     val current = item
     when {
@@ -2373,7 +2485,12 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                             overflow = TextOverflow.Ellipsis)
                     }
                     Spacer(Modifier.height(12.dp))
-                    DetailToggleRow(api, current, onItemChanged = { item = it }) {
+                    DetailToggleRow(api, current, onItemChanged = {
+                        item = it
+                        app.lumeplayer.data.PageCacheStore.put(
+                            detailCacheKey, it to similar,
+                            System.currentTimeMillis())
+                    }) {
                         if (DetailLogic.hasResume(current)) {
                             DetailIconButton(Icons.Filled.Replay, "从头播放",
                                 selected = false) {
@@ -3709,6 +3826,14 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
  * TV 遥控器可达。历史只在明确搜索时记录（点搜索/联想/历史/结果），
  * 防抖自动搜的中间词不记录。
  */
+/** 搜索结果缓存快照（先显缓存后台刷新用）。 */
+private data class SearchCacheSnapshot(
+    val items: List<MediaItem>,
+    val people: List<Person>,
+    val pageStates: Map<String, Triple<Int, Int, Int>>,
+    val localExtra: Int,
+)
+
 @Composable
 fun SearchScreen(hub: ServerHub, isTv: Boolean,
                  onItem: (MediaItem) -> Unit, onPerson: (Person) -> Unit) {
@@ -3749,14 +3874,38 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
     }
     val displayTotal = pageStates.values.sumOf { it.first } + localExtra
 
-    fun runSearch(termRaw: String, record: Boolean) {
+    fun runSearch(termRaw: String, record: Boolean,
+                  forced: Boolean = false) {
         val term = termRaw.trim()
         if (term.isBlank()) return
         if (record) history = historyStore.add(term)
         generation.value += 1
         val gen = generation.value
         pendingTerm = term
-        loading = true; loadingMore = false
+        // 同词缓存先瞬间显示，过期后台刷新；手动搜索强制重拉
+        val searchCacheKey = "search|" +
+            hub.visibleAccounts.map { it.key }.sorted()
+                .joinToString(",") + "|" + term.lowercase()
+        val cachedSearch = app.lumeplayer.data.PageCacheStore
+            .get<SearchCacheSnapshot>(searchCacheKey)
+        if (cachedSearch != null) {
+            items = cachedSearch.first.items
+            people = cachedSearch.first.people
+            pageStates = cachedSearch.first.pageStates
+            localExtra = cachedSearch.first.localExtra
+            searchedTerm = term
+            hasSearched = true
+        }
+        val ageMs = cachedSearch?.let {
+            System.currentTimeMillis() - it.second } ?: Long.MAX_VALUE
+        if (!app.lumeplayer.data.PageCacheLogic.shouldRefresh(
+                cachedSearch != null, ageMs,
+                app.lumeplayer.data.PageCacheLogic.SEARCH_FRESH_MS,
+                forced = forced)) {
+            loading = false
+            return
+        }
+        loading = cachedSearch == null; loadingMore = false
         error = null; loadMoreError = null
         scope.launch {
             // 聚合：每个可见服务器并行搜条目+演职员，再交错合并；
@@ -3778,9 +3927,11 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
             if (gen != generation.value) return@launch
             val successes = perServer.filter { it.second.isSuccess }
             if (successes.isEmpty()) {
-                error = friendlyError(
-                    perServer.firstOrNull()?.second?.exceptionOrNull()
-                        ?: Exception())
+                if (cachedSearch == null) {
+                    error = friendlyError(
+                        perServer.firstOrNull()?.second
+                            ?.exceptionOrNull() ?: Exception())
+                }
             } else {
                 items = AggregateLogic.mergeItems(
                     successes.map { it.second.getOrThrow().items })
@@ -3795,6 +3946,9 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
                     it.second.getOrThrow().localExtraCount
                 }
                 error = null
+                app.lumeplayer.data.PageCacheStore.put(searchCacheKey,
+                    SearchCacheSnapshot(items, people, pageStates,
+                        localExtra), System.currentTimeMillis())
             }
             searchedTerm = term
             hasSearched = true
@@ -3908,7 +4062,7 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
-                    onSearch = { runSearch(query, record = true) }),
+                    onSearch = { runSearch(query, record = true, forced = true) }),
                 modifier = Modifier.weight(1f))
             if (query.isNotBlank()) {
                 TextButton(modifier = Modifier.tvFocusHighlight(), onClick = { query = "" }) {
@@ -3916,7 +4070,7 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
                 }
             }
             Spacer(Modifier.width(8.dp))
-            Button(modifier = Modifier.tvFocusHighlight(), onClick = { runSearch(query, record = true) },
+            Button(modifier = Modifier.tvFocusHighlight(), onClick = { runSearch(query, record = true, forced = true) },
                 enabled = query.isNotBlank() && !loading) { Text("搜索", maxLines = 1, softWrap = false) }
         }
         // 联想词行：点选按该词重搜并记入历史
@@ -3978,7 +4132,7 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
                 }
             }
             error != null -> Box(Modifier.weight(1f)) {
-                ErrorBox(error!!) { runSearch(query, record = false) }
+                ErrorBox(error!!) { runSearch(query, record = false, forced = true) }
             }
             loading && results.isEmpty -> Box(Modifier.weight(1f)) { LoadingBox(SkeletonKind.Search) }
             hasSearched && results.isEmpty && !loading -> Box(

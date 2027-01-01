@@ -24,6 +24,8 @@ import app.lumeplayer.data.HomeLogic
 import app.lumeplayer.data.HomeCacheLogic
 import app.lumeplayer.data.HomeCacheStore
 import app.lumeplayer.data.HomeSnapshot
+import app.lumeplayer.data.PageCacheLogic
+import app.lumeplayer.data.PageCacheStore
 import app.lumeplayer.data.HomeSection
 import app.lumeplayer.data.HomeSectionConfigLogic
 import app.lumeplayer.data.HistoryLogic
@@ -3379,5 +3381,25 @@ class NativeLogicTest {
             HomeCacheStore.get(base)?.sections)
         HomeCacheStore.clear()
         assertEquals(null, HomeCacheStore.get(base))
+    }
+
+    @Test fun pageCacheLogic() {
+        // 易变数据新鲜期短、列表/搜索稍长，过期必刷新，手动强制
+        assertTrue(PageCacheLogic.VOLATILE_FRESH_MS <
+            PageCacheLogic.LIBRARY_ITEMS_FRESH_MS)
+        assertFalse(PageCacheLogic.shouldRefresh(
+            true, 1000, PageCacheLogic.VOLATILE_FRESH_MS, false))
+        assertTrue(PageCacheLogic.shouldRefresh(
+            true, PageCacheLogic.VOLATILE_FRESH_MS,
+            PageCacheLogic.VOLATILE_FRESH_MS, false))
+        assertTrue(PageCacheLogic.shouldRefresh(
+            true, 0, PageCacheLogic.SEARCH_FRESH_MS, true))
+        assertTrue(PageCacheLogic.shouldRefresh(
+            false, 0, PageCacheLogic.SEARCH_FRESH_MS, false))
+        PageCacheStore.clear()
+        PageCacheStore.put("k1", "v1", 100L)
+        assertEquals("v1" to 100L, PageCacheStore.get<String>("k1"))
+        assertEquals(null, PageCacheStore.get<String>("k2"))
+        PageCacheStore.clear()
     }
 }

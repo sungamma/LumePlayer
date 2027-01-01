@@ -26,6 +26,10 @@ import java.util.concurrent.TimeUnit
  * 保留服务器反向代理路径前缀；token 只走请求头/直连参数，不打日志。
  */
 class EmbyApi(private val session: ServerSession?) {
+    /** 页面缓存范围键（服务器+用户，不含 token）：防跨服串缓存。 */
+    val cacheScope: String =
+        session?.let { it.serverUrl + "|" + it.userId } ?: "none"
+
     companion object {
         const val CLIENT_NAME = "LumePlayer"
         private const val POOL_LIMIT = 3000
