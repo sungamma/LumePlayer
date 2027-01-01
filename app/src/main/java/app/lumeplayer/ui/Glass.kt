@@ -114,8 +114,9 @@ private fun colorToArgb(c: Color): Int =
 
 /** 高光描边色：暗色主题白高光，亮色主题黑细边。 */
 @Composable
-fun glassHighlight(alpha: Float = 0.35f): Color =
-    if (GlassLogic.isDarkArgb(colorToArgb(Bg))) {
+fun glassHighlight(alpha: Float = 0.35f,
+                   forceDark: Boolean = false): Color =
+    if (forceDark || GlassLogic.isDarkArgb(colorToArgb(Bg))) {
         Color.White.copy(alpha = alpha)
     } else {
         Color.Black.copy(alpha = alpha * 0.45f)
@@ -129,9 +130,11 @@ fun glassHighlight(alpha: Float = 0.35f): Color =
 @Composable
 fun Modifier.glassSurface(shape: Shape, tint: Color = glassTint(),
                           alpha: Float = GlassLogic.BAR_ALPHA,
-                          shadowDp: Dp = 8.dp): Modifier {
-    val highlight = glassHighlight()
-    val topSheen = if (GlassLogic.isDarkArgb(colorToArgb(Bg))) {
+                          shadowDp: Dp = 8.dp,
+                          forceDark: Boolean = false): Modifier {
+    val highlight = glassHighlight(forceDark = forceDark)
+    val topSheen = if (forceDark ||
+        GlassLogic.isDarkArgb(colorToArgb(Bg))) {
         Color.White.copy(alpha = 0.16f)
     } else {
         Color.White.copy(alpha = 0.45f)
@@ -156,9 +159,11 @@ fun Modifier.glassSurface(shape: Shape, tint: Color = glassTint(),
  */
 @Composable
 fun Modifier.glassBar(tint: Color = glassTint(),
-                      alpha: Float = GlassLogic.BAR_ALPHA): Modifier {
-    val highlight = glassHighlight(0.45f)
-    val topSheen = if (GlassLogic.isDarkArgb(colorToArgb(Bg))) {
+                      alpha: Float = GlassLogic.BAR_ALPHA,
+                      forceDark: Boolean = false): Modifier {
+    val highlight = glassHighlight(0.45f, forceDark)
+    val topSheen = if (forceDark ||
+        GlassLogic.isDarkArgb(colorToArgb(Bg))) {
         Color.White.copy(alpha = 0.14f)
     } else {
         Color.White.copy(alpha = 0.40f)

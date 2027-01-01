@@ -2423,8 +2423,12 @@ private fun DetailIconButton(icon: ImageVector, label: String,
             // 投屏/下载/字幕），44dp+8dp 间距窄屏靠 FlowRow 换行，
             // 不把末尾按钮挤成一条线。
             Modifier.size(44.dp)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(if (selected) Accent else Surface2)
+                // 玻璃圆按钮：未选中半透明透氛围背景，选中强调色玻璃
+                .glassSurface(androidx.compose.foundation.shape.CircleShape,
+                    tint = if (selected) Accent else Surface2,
+                    alpha = if (selected) 0.92f
+                        else GlassLogic.ICON_BUTTON_ALPHA,
+                    shadowDp = 5.dp)
                 .then(if (requester != null)
                     Modifier.focusRequester(requester) else Modifier)
                 .focusableClickable(shape = androidx.compose.foundation.shape.CircleShape) { if (enabled) onClick() },
