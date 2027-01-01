@@ -170,9 +170,13 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                     Text("设置", color = TextMain, fontSize = 14.sp)
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (mode in SyncMode.entries) {
-                        Button(modifier = Modifier.tvFocusHighlight(),
+                        Button(modifier = Modifier.weight(1f)
+                            .tvFocusHighlight(),
+                            contentPadding = androidx.compose.foundation
+                                .layout.PaddingValues(horizontal = 4.dp,
+                                    vertical = 8.dp),
                             onClick = {
                             val sections = buildSet {
                                 if (syncServers) add(SyncSection.Servers)
@@ -181,7 +185,8 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                             run({ client.runMode(mode, sections) }) {
                                 onSynced()
                             }
-                        }) { Text(mode.label) }
+                        }) { Text(mode.label, maxLines = 1,
+                                softWrap = false) }
                     }
                 }
                 Spacer(Modifier.height(6.dp))

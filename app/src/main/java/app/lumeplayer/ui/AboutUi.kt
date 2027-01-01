@@ -27,7 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,9 +107,24 @@ fun AboutAppCard(isTv: Boolean) {
     StaticCard {
         Column(Modifier.fillMaxWidth().padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Image(
-                    painterResource(R.mipmap.ic_launcher), "LumePlayer",
-                    Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)))
+                // 自适应图标是 adaptive-icon XML，painterResource 不支持
+                // 会直接闪退（v0.7.6 真机）；手动把图标 Drawable 画进位图
+                val iconBitmap = remember {
+                    runCatching {
+                        val d = context.getDrawable(R.mipmap.ic_launcher)
+                            ?: error("no icon")
+                        val bmp = android.graphics.Bitmap.createBitmap(
+                            168, 168, android.graphics.Bitmap.Config.ARGB_8888)
+                        d.setBounds(0, 0, 168, 168)
+                        d.draw(android.graphics.Canvas(bmp))
+                        bmp
+                    }.getOrNull()
+                }
+                if (iconBitmap != null) {
+                    Image(iconBitmap.asImageBitmap(), "LumePlayer",
+                        Modifier.size(56.dp)
+                            .clip(RoundedCornerShape(14.dp)))
+                }
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text("LumePlayer", color = TextMain, fontSize = 20.sp,
