@@ -1856,7 +1856,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 Row(Modifier.align(Alignment.TopCenter).fillMaxWidth()
                     .glassBar(tint = Color.Black,
                         alpha = GlassLogic.PLAYER_BAR_ALPHA,
-                        forceDark = true)
+                        forceDark = true, originalSolid = false)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack,
@@ -1945,7 +1945,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                             androidx.compose.foundation.shape.CircleShape,
                             tint = Color.Black,
                             alpha = GlassLogic.PLAYER_BUTTON_ALPHA,
-                            shadowDp = 6.dp, forceDark = true)
+                            shadowDp = 6.dp, forceDark = true,
+                            originalSolid = false)
                         .focusableClickable(shape = androidx.compose.foundation.shape.CircleShape) {
                             speed = PlayerGestureLogic.nextSpeed(speed)
                             playerSettings.playbackSpeed = speed
@@ -2001,7 +2002,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .glassBar(tint = Color.Black,
                         alpha = GlassLogic.PLAYER_BAR_ALPHA,
-                        forceDark = true)
+                        forceDark = true, originalSolid = false)
                     .padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(Ticks.formatMs(positionMs),
@@ -2113,8 +2114,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                     .width(if (hasImage) (if (isTv) 300.dp else 240.dp)
                         else 220.dp)
                     .glassSurface(RoundedCornerShape(16.dp),
-                        tint = Color.Black, alpha = 0.68f,
-                        forceDark = true)
+                        tint = Color.Black, alpha = 0.78f,
+                        forceDark = true, originalSolid = false)
                     .padding(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -2167,8 +2168,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             Box(
                 Modifier.align(Alignment.Center)
                     .glassSurface(RoundedCornerShape(16.dp),
-                        tint = Color.Black, alpha = 0.60f,
-                        forceDark = true)
+                        tint = Color.Black, alpha = 0.70f,
+                        forceDark = true, originalSolid = false)
                     .padding(horizontal = 20.dp, vertical = 12.dp)
             ) {
                 Text(hint, color = Color.White, fontSize = 17.sp,
@@ -2194,7 +2195,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             Column(
                 Modifier.align(Alignment.BottomEnd).padding(20.dp)
                     .width(if (isTv) 380.dp else 320.dp)
-                    .glassSurface(RoundedCornerShape(20.dp), alpha = 0.88f)
+                    .glassSurface(RoundedCornerShape(20.dp), tint = Surface1,
+                        alpha = 0.88f)
                     .padding(16.dp)
             ) {
                 Text(when {
@@ -2638,7 +2640,8 @@ private fun PlayerIconButton(icon: ImageVector, label: String,
                 tint = if (primary) Accent else Color.Black,
                 alpha = if (primary) 0.85f
                     else GlassLogic.PLAYER_BUTTON_ALPHA,
-                shadowDp = 6.dp, forceDark = true)
+                shadowDp = 6.dp, forceDark = true,
+                originalSolid = false)
             .focusableClickable(shape = androidx.compose.foundation.shape.CircleShape, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -2661,7 +2664,8 @@ private fun PlayerControlButton(text: String, requester: FocusRequester? = null,
             .glassSurface(RoundedCornerShape(14.dp),
                 tint = if (primary) Accent else Surface2,
                 alpha = if (primary) 0.92f else 0.78f,
-                shadowDp = 6.dp, forceDark = true)
+                shadowDp = 6.dp, forceDark = true,
+                originalSolid = false)
             .focusableClickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 9.dp)
     ) {

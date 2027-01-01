@@ -63,6 +63,8 @@ import app.lumeplayer.data.DownloadManager
 import app.lumeplayer.data.SessionStore
 import app.lumeplayer.data.MusicLogic
 import app.lumeplayer.player.MusicPlayer
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 
 sealed interface Screen {
     data object Home : Screen
@@ -99,7 +101,13 @@ fun LumePlayerApp() {
     var seedColor by remember {
         mutableStateOf(PlayerSettings(themeContext).seedColor)
     }
+    var interfaceStyle by remember {
+        mutableStateOf(InterfaceStyle.fromStorage(
+            PlayerSettings(themeContext).interfaceStyle))
+    }
     LumePlayerTheme(themeMode, dynamicColor, seedColor) {
+      CompositionLocalProvider(
+          LocalInterfaceStyle provides interfaceStyle) {
         val context = LocalContext.current
         val store = remember { SessionStore(context) }
         remember { DownloadManager.init(context) }
@@ -117,6 +125,14 @@ fun LumePlayerApp() {
         var animationEnhanced by remember {
             mutableStateOf(resolveAnimationEnhanced(context, playerSettings))
         }
+        // 界面风格三档：真玻璃才实时模糊，低性能/API<31/动画
+        // 增强关自动降级轻量玻璃（GlassLogic），设置页可切换
+        val (deviceRamMb, deviceCores) = remember {
+            deviceRamCores(context) }
+        val glassBlurEnabled = GlassLogic.resolveBlurEnabled(
+            interfaceStyle, animationEnhanced,
+            android.os.Build.VERSION.SDK_INT, deviceRamMb, deviceCores)
+        val hazeState = rememberHazeState()
         // 待机海报墙屏保（A11）：档位选择（null=没选过，TV 默认开/
         // 手机默认关）+ 设置页「立即预览」计数
         var screensaverChoice by remember {
@@ -273,7 +289,7 @@ fun LumePlayerApp() {
                 )
               }
             }
-            return@LumePlayerTheme
+            return@CompositionLocalProvider
         }
         val inPlayer = current is Screen.Player || current is Screen.Cast
 
@@ -295,6 +311,9 @@ fun LumePlayerApp() {
         CompositionLocalProvider(
             LocalAnimationEnhanced provides animationEnhanced,
             LocalGlassBottomInset provides glassBottomInset,
+            LocalGlassBlurEnabled provides glassBlurEnabled,
+            LocalGlassHazeState provides
+                if (glassBlurEnabled) hazeState else null,
             // TV 字号三档：只放大文字（sp），布局 dp 不变；手机不生效
             androidx.compose.ui.platform.LocalDensity provides
                 if (isTv) androidx.compose.ui.unit.Density(
@@ -318,6 +337,11 @@ fun LumePlayerApp() {
                 // 播放页沉浸全屏不加 insets；其余页面顶部避开状态栏，
                 // TV 加 overscan 安全边距
                 Box(Modifier.fillMaxSize()
+                    // 实时模糊背景捕获：只在玻璃模糊生效时挂一层，
+                    // 导航/弹窗采样它；降级轻量版时零额外开销
+                    .then(if (glassBlurEnabled && !inPlayer) {
+                        Modifier.hazeSource(hazeState)
+                    } else Modifier)
                     .padding(start = if (isTv && !inPlayer) 176.dp else 0.dp)
                     .then(if (inPlayer) Modifier else Modifier.statusBarsPadding())) {
                     val screenContent: @Composable (Screen) -> Unit = { screen ->
@@ -419,6 +443,8 @@ fun LumePlayerApp() {
                                 switchTab(Screen.Home)
                             },
                             onAnimationChange = { animationEnhanced = it },
+                            onInterfaceStyleChange = {
+                                interfaceStyle = it },
                             onScreensaverChange = {
                                 screensaverChoice =
                                     playerSettings.screensaverMinutesChoice
@@ -437,6 +463,8 @@ fun LumePlayerApp() {
                                 // 同步下载/合并后刷新账号与聚合模式
                                 applyAccounts(store.loadAccounts())
                                 aggregate = playerSettings.aggregateServers
+                                interfaceStyle = InterfaceStyle.fromStorage(
+                                    playerSettings.interfaceStyle)
                                 screensaverChoice =
                                     playerSettings.screensaverMinutesChoice
                                 refreshDisplaySettings()
@@ -524,7 +552,7 @@ fun LumePlayerApp() {
                         .fillMaxWidth()
                         .padding(start = if (isTv && !inPlayer)
                             176.dp else 0.dp)
-                        .glassBar()) {
+                        .glassBlurBar()) {
                         if (showMiniBar) {
                             MusicMiniBar(hub,
                                 onOpen = {
@@ -583,6 +611,7 @@ fun LumePlayerApp() {
         )
         }
         }
+      }
     }
 }
 
@@ -601,7 +630,7 @@ private val navEntries = listOf(
 @Composable
 private fun TvSideNav(current: Screen, onSelect: (Screen) -> Unit) {
     Column(
-        Modifier.width(176.dp).fillMaxHeight().glassSideBar().padding(16.dp)
+        Modifier.width(176.dp).fillMaxHeight().glassBlurSideBar().padding(16.dp)
     ) {
         Text("LumePlayer", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Text("Native", color = Accent, fontSize = 13.sp)

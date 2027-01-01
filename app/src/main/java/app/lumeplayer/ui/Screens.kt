@@ -50,6 +50,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Info
@@ -4244,6 +4245,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                    onToggleAggregateInclude: (String, Boolean) -> Unit,
                    onLogout: () -> Unit,
                    onAnimationChange: (Boolean) -> Unit = {},
+                   onInterfaceStyleChange: (InterfaceStyle) -> Unit = {},
                    onScreensaverChange: () -> Unit = {},
                    onPreviewScreensaver: () -> Unit = {},
                    onDisplayChange: () -> Unit = {},
@@ -4540,6 +4542,55 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         }
         if (category == "外观与动画") {
         SettingsSection(Icons.Filled.Palette, "外观与动画")
+        // 界面风格三档（最上方显眼入口）：原始/轻量玻璃/真玻璃
+        StaticCard {
+            var interfaceStyle by remember {
+                mutableStateOf(InterfaceStyle.fromStorage(
+                    playerSettings.interfaceStyle)) }
+            val (styleRamMb, styleCores) = remember {
+                deviceRamCores(context) }
+            val blurEffective = GlassLogic.resolveBlurEnabled(
+                interfaceStyle, animationEnhanced,
+                android.os.Build.VERSION.SDK_INT, styleRamMb, styleCores)
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.background(Accent.copy(alpha = 0.15f),
+                            RoundedCornerShape(10.dp)).padding(7.dp)) {
+                        Icon(Icons.Filled.BlurOn, "界面风格", tint = Accent,
+                            modifier = Modifier.width(20.dp)
+                                .height(20.dp))
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("界面风格", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("原始界面恢复纯色样子；轻量玻璃半透明质感；" +
+                            "真玻璃实时模糊背景。选择会记住并随配置同步。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    InterfaceStyle.entries.forEach { entry ->
+                        Chip(entry.label,
+                            selected = interfaceStyle == entry) {
+                            interfaceStyle = entry
+                            playerSettings.interfaceStyle = entry.name
+                            onInterfaceStyleChange(entry)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(interfaceStyle.desc +
+                    if (interfaceStyle == InterfaceStyle.TrueGlass &&
+                        !blurEffective) {
+                        "（当前设备已自动降级为轻量玻璃：低性能、" +
+                            "Android 11 以下或动画增强关闭）"
+                    } else "",
+                    color = TextDim, fontSize = 13.sp)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
         StaticCard {
             var themeMode by remember {
                 mutableStateOf(ThemeMode.fromStorage(
