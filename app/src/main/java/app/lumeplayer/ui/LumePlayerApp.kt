@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,6 +73,7 @@ sealed interface Screen {
     data object Search : Screen
     data object Settings : Screen
     data object Downloads : Screen
+    data object MoviePilot : Screen
     data object History : Screen
     data object Music : Screen
     data class MusicCollection(val item: MediaItem) : Screen
@@ -410,6 +412,7 @@ fun LumePlayerApp() {
                             onPlay = { item, source ->
                                 navigate(Screen.Player(item, source))
                             })
+                        Screen.MoviePilot -> MoviePilotScreen(isTv)
                         Screen.Settings -> SettingsScreen(hub, isTv,
                             onSwitchServer = { key ->
                                 applyAccounts(store.setCurrent(key))
@@ -628,6 +631,7 @@ private val navEntries = listOf(
     NavEntry(Screen.History, "观看记录", Icons.Filled.History),
     NavEntry(Screen.Music, "音乐", Icons.Filled.MusicNote),
     NavEntry(Screen.Downloads, "下载", Icons.Filled.Download),
+    NavEntry(Screen.MoviePilot, "找片", Icons.Filled.Movie),
     NavEntry(Screen.Settings, "设置", Icons.Filled.Settings),
 )
 

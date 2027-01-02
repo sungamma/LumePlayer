@@ -4799,7 +4799,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 Triple(Icons.Filled.Subtitles, "字幕",
                     "字号、颜色、位置、延迟"),
                 Triple(Icons.Filled.Language, "网络与代理",
-                    "更新与服务器分开走代理"),
+                    "分开走代理、MoviePilot 找片"),
                 Triple(Icons.Filled.Info, "关于与更新",
                     "版本、检查更新、退出登录"),
             )
@@ -5064,6 +5064,8 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 playerSettings.serverProxy = config
                 SharedHttp.refresh(context)
             })
+        Spacer(Modifier.height(14.dp))
+        MoviePilotSettingsCard(isTv)
         }
         if (category == "外观与动画") {
         SettingsSection(Icons.Filled.Palette, "外观与动画")
