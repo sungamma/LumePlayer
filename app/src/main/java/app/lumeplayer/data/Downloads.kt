@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -68,6 +69,22 @@ object DownloadLogic {
             ?.trim()?.lowercase()
             ?.takeIf { it.matches(Regex("[a-z0-9]{2,5}")) } ?: "mkv"
         return "video.$ext"
+    }
+
+    /** 整季/多集批量下载对单集的处置（可单测）。 */
+    enum class BatchAction { Enqueue, Resume, SkipDone, SkipActive }
+
+    /**
+     * 已下载完成/正在下载/已排队的不重复下载；暂停/失败的
+     * 断点续传；没记录的新加入队列。
+     */
+    fun batchAction(existing: DownloadStatus?): BatchAction = when (existing) {
+        null -> BatchAction.Enqueue
+        DownloadStatus.Done -> BatchAction.SkipDone
+        DownloadStatus.Downloading, DownloadStatus.Queued ->
+            BatchAction.SkipActive
+        DownloadStatus.Paused, DownloadStatus.Failed ->
+            BatchAction.Resume
     }
 
     fun formatSize(bytes: Long): String = when {
@@ -276,6 +293,61 @@ object DownloadManager {
             persist()
         }
         start(api, key)
+    }
+
+    /** 批量下载结果：新排队/续传数、跳过已下载数、跳过进行中数。 */
+    data class BatchResult(val queued: Int, val skippedDone: Int,
+                           val skippedActive: Int)
+
+    /**
+     * 整季/多集批量下载：已下载的跳过不重复、进行中的不重复排，
+     * 暂停/失败的断点续传；多集顺序下载不并行抢带宽，
+     * 进度在下载页与详情选集区都能看到。
+     */
+    fun enqueueMany(api: EmbyApi,
+                    items: List<Pair<MediaItem, MediaSource?>>): BatchResult {
+        var queued = 0; var skippedDone = 0; var skippedActive = 0
+        val keys = mutableListOf<String>()
+        for ((item, source) in items) {
+            val key = DownloadLogic.keyFor(item.serverKey, item.id,
+                source?.id)
+            val existing = entries.firstOrNull { it.key == key }
+            when (DownloadLogic.batchAction(existing?.status)) {
+                DownloadLogic.BatchAction.SkipDone -> skippedDone++
+                DownloadLogic.BatchAction.SkipActive -> skippedActive++
+                DownloadLogic.BatchAction.Enqueue -> {
+                    entries += DownloadEntry(
+                        key = key, item = item, source = source,
+                        fileName = DownloadLogic
+                            .fileNameFor(source?.container),
+                        totalBytes = source?.sizeBytes ?: 0,
+                        status = DownloadStatus.Queued)
+                    keys += key; queued++
+                }
+                DownloadLogic.BatchAction.Resume -> {
+                    update(key) { it.copy(
+                        status = DownloadStatus.Queued, error = null) }
+                    keys += key; queued++
+                }
+            }
+        }
+        persist()
+        if (keys.isNotEmpty()) {
+            scope.launch {
+                for (key in keys) {
+                    val entry = entries.firstOrNull { it.key == key }
+                        ?: continue
+                    if (entry.status == DownloadStatus.Done) continue
+                    if (jobs[key]?.isActive == true) continue
+                    jobs[key] = coroutineContext[Job]!!
+                    update(key) { it.copy(
+                        status = DownloadStatus.Downloading,
+                        error = null) }
+                    download(api, key)
+                }
+            }
+        }
+        return BatchResult(queued, skippedDone, skippedActive)
     }
 
     fun start(api: EmbyApi, key: String) {

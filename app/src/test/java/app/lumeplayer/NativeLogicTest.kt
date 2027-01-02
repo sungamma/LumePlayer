@@ -617,6 +617,19 @@ class NativeLogicTest {
         assertEquals(listOf("sub-2.srt"), decoded[0].subtitleFiles)
         assertEquals(0.4f, decoded[0].progress, 0.001f)
         assertTrue(DownloadLogic.decode("bad").isEmpty())
+        // 整季批量：已下载/进行中跳过不重复，暂停/失败续传
+        assertEquals(DownloadLogic.BatchAction.Enqueue,
+            DownloadLogic.batchAction(null))
+        assertEquals(DownloadLogic.BatchAction.SkipDone,
+            DownloadLogic.batchAction(DownloadStatus.Done))
+        assertEquals(DownloadLogic.BatchAction.SkipActive,
+            DownloadLogic.batchAction(DownloadStatus.Downloading))
+        assertEquals(DownloadLogic.BatchAction.SkipActive,
+            DownloadLogic.batchAction(DownloadStatus.Queued))
+        assertEquals(DownloadLogic.BatchAction.Resume,
+            DownloadLogic.batchAction(DownloadStatus.Paused))
+        assertEquals(DownloadLogic.BatchAction.Resume,
+            DownloadLogic.batchAction(DownloadStatus.Failed))
     }
 
     @Test fun playbackTuningLogic() {
