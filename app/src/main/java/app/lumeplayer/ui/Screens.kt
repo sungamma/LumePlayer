@@ -3148,6 +3148,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
     var digitBuffer by remember { mutableStateOf("") }
     var locatedForSeriesId by remember { mutableStateOf<String?>(null) }
     var downloadHint by remember(series.id) { mutableStateOf<String?>(null) }
+    var confirmSeasonDownload by remember(series.id) { mutableStateOf(false) }
     // 选集多选下载：长按单集菜单「多选下载」或点「多选」进入，
     // 点选/全选/选到此处（锚点=上次点选集），已下载自动跳过
     var episodeSelecting by remember(series.id) { mutableStateOf(false) }
@@ -3514,7 +3515,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                             verticalArrangement =
                                 Arrangement.spacedBy(8.dp)) {
                             Chip("⬇ 下载整季", selected = false) {
-                                batchDownload(seasonEpisodes, "整季下载")
+                                confirmSeasonDownload = true
                             }
                             val unwatched = seasonEpisodes.filter {
                                 !it.played }
@@ -3595,6 +3596,38 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                         downloadHint?.let { hint ->
                             Spacer(Modifier.height(6.dp))
                             Text(hint, color = Accent, fontSize = 13.sp)
+                        }
+                        if (confirmSeasonDownload) {
+                            GlassAlertDialog(
+                                onDismissRequest = {
+                                    confirmSeasonDownload = false },
+                                title = { Text("下载整季？") },
+                                text = {
+                                    Text("将下载本季共 " +
+                                        "${seasonEpisodes.size} 集，" +
+                                        "已下载的自动跳过不重复，" +
+                                        "顺序下载，进度见「更多 → 下载」。")
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        modifier = Modifier
+                                            .tvFocusHighlight(),
+                                        onClick = {
+                                            confirmSeasonDownload = false
+                                            batchDownload(
+                                                seasonEpisodes,
+                                                "整季下载")
+                                        }) { Text("开始下载") }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        modifier = Modifier
+                                            .tvFocusHighlight(),
+                                        onClick = {
+                                            confirmSeasonDownload = false
+                                        }) { Text("取消") }
+                                },
+                            )
                         }
                     }
                     // A6 长季快速跳集：范围行（1-20/21-40…）选范围，
@@ -6055,6 +6088,24 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                 Chip(if (selecting) "退出多选" else "☑ 批量管理",
                     selected = selecting) {
                     if (selecting) exitSelecting() else selecting = true
+                }
+                if (!selecting && DownloadManager.entries.any {
+                        it.status == DownloadStatus.Paused ||
+                            it.status == DownloadStatus.Failed ||
+                            it.status == DownloadStatus.Queued }) {
+                    Chip("▶ 全部继续", selected = false) {
+                        val n = DownloadManager.resumeAll {
+                            hub.apiFor(it) }
+                        deleteHint = "已继续 $n 项下载"
+                    }
+                }
+                if (!selecting && DownloadManager.entries.any {
+                        it.status == DownloadStatus.Downloading ||
+                            it.status == DownloadStatus.Queued }) {
+                    Chip("⏸ 全部暂停", selected = false) {
+                        val n = DownloadManager.pauseAll()
+                        deleteHint = "已暂停 $n 项下载"
+                    }
                 }
                 if (selecting) {
                     Chip("全选", selected =
