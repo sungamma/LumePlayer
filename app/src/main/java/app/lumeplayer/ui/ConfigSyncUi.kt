@@ -356,7 +356,7 @@ fun SyncAccountLoginForm(onImported: () -> Unit) {
         Spacer(Modifier.height(14.dp))
         OutlinedTextField(email, { email = it },
             label = { Text("同步账号邮箱") }, singleLine = true,
-            colors = lumeTextFieldColors(),
+            colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             keyboardActions = KeyboardActions(onNext = {
                 runCatching { secretFocus.requestFocus() }
@@ -368,7 +368,7 @@ fun SyncAccountLoginForm(onImported: () -> Unit) {
         if (useKeyLogin) {
             OutlinedTextField(recoveryText, { recoveryText = it },
                 label = { Text("恢复密钥（可粘贴）") },
-                colors = lumeTextFieldColors(),
+                colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                 keyboardOptions = KeyboardOptions(
                     imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {
@@ -384,7 +384,7 @@ fun SyncAccountLoginForm(onImported: () -> Unit) {
             OutlinedTextField(password, { password = it },
                 label = { Text("同步账号密码") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
-                colors = lumeTextFieldColors(),
+                colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                 keyboardOptions = KeyboardOptions(
                     imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {

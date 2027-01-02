@@ -86,11 +86,11 @@ fun MoviePilotSettingsCard(isTv: Boolean) {
             color = TextDim, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(baseUrl, { baseUrl = it }, singleLine = true,
-            label = { Text("地址，如 http://192.168.1.10:3000") },
+            label = { Text("地址，如 http://192.168.1.10:3000") }, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
             modifier = Modifier.fillMaxWidth().tvFocusHighlight())
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(apiKey, { apiKey = it }, singleLine = true,
-            label = { Text("API Key") },
+            label = { Text("API Key") }, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth().tvFocusHighlight())
         Spacer(Modifier.height(12.dp))
@@ -208,7 +208,7 @@ fun MoviePilotScreen(isTv: Boolean) {
             0 -> {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(query, { query = it }, singleLine = true,
-                        label = { Text("片名 / 剧名") },
+                        label = { Text("片名 / 剧名") }, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                         keyboardOptions = KeyboardOptions(
                             imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = {

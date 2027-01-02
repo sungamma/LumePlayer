@@ -486,6 +486,9 @@ fun Modifier.tvFocusHighlight(
  * 表单输入框统一配色：文字/标签/边框全走当前色板，
  * 亮色主题下不用默认浅色文字，对比度足够；聚焦边框强调色加粗感。
  */
+/** 全局输入框统一圆角，所有 OutlinedTextField 都用它。 */
+val LumeTextFieldShape = RoundedCornerShape(16.dp)
+
 @Composable
 fun lumeTextFieldColors(): TextFieldColors =
     OutlinedTextFieldDefaults.colors(
@@ -498,6 +501,8 @@ fun lumeTextFieldColors(): TextFieldColors =
         focusedPlaceholderColor = TextDim,
         unfocusedPlaceholderColor = TextDim,
         cursorColor = Accent,
+        focusedContainerColor = Surface1.copy(alpha = 0.55f),
+        unfocusedContainerColor = Surface1.copy(alpha = 0.55f),
     )
 
 /**

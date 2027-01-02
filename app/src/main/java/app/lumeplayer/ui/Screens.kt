@@ -306,7 +306,7 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
             }
             OutlinedTextField(server, { server = it }, label = { Text("服务器地址") },
                 placeholder = { Text("http://192.168.1.10:8096") }, singleLine = true,
-                colors = lumeTextFieldColors(),
+                colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 keyboardActions = KeyboardActions(
                     onNext = { runCatching { userFocus.requestFocus() } }),
@@ -323,7 +323,7 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
             }
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(user, { user = it }, label = { Text("用户名") },
-                singleLine = true, colors = lumeTextFieldColors(),
+                singleLine = true, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 keyboardActions = KeyboardActions(
                     onNext = { runCatching { passwordFocus.requestFocus() } }),
@@ -335,7 +335,7 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(password, { password = it }, label = { Text("密码") },
                 singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                colors = lumeTextFieldColors(),
+                colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {
                     keyboard?.hide()
@@ -4436,7 +4436,7 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it },
                 label = { Text("片名 / 剧名 / 演员名") },
-                singleLine = true,
+                singleLine = true, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
                     onSearch = { runSearch(query, record = true, forced = true) }),
@@ -5213,7 +5213,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 text = {
                     OutlinedTextField(renameText, { renameText = it },
                         label = { Text("备注名（留空恢复服务器名）") },
-                        singleLine = true,
+                        singleLine = true, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                         modifier = Modifier.fillMaxWidth())
                 },
                 confirmButton = {
@@ -5331,13 +5331,13 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 OutlinedTextField(customDevice, { customDevice = it },
                     label = { Text("自定义设备名（留空默认 Android）") },
                     placeholder = { Text("如 客厅电视") },
-                    singleLine = true, colors = lumeTextFieldColors(),
+                    singleLine = true, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                     modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(customUa, { customUa = it },
                     label = { Text("自定义 User-Agent（留空默认）") },
                     placeholder = { Text("LumePlayer") },
-                    singleLine = true, colors = lumeTextFieldColors(),
+                    singleLine = true, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                     modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(6.dp))
                 Text("设备名会显示在服务器的会话/设备列表里；" +

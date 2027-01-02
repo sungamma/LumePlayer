@@ -87,7 +87,7 @@ fun OnlineSubtitleDialog(item: MediaItem, onDismiss: () -> Unit,
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         keyword, { keyword = it },
-                        label = { Text("片名关键词") }, singleLine = true,
+                        label = { Text("片名关键词") }, singleLine = true, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                         modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(10.dp))
                     Button(modifier = Modifier.tvFocusHighlight(), onClick = { search() }, enabled = !searching) {

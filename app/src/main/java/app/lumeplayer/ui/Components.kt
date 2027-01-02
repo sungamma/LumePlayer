@@ -801,7 +801,7 @@ fun SettingsEditField(label: String, value: String, isTv: Boolean,
     if (!isTv) {
         androidx.compose.material3.OutlinedTextField(
             value, onValueChange, label = { Text(label) },
-            singleLine = true, colors = lumeTextFieldColors(),
+            singleLine = true, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
             visualTransformation = if (isPassword)
                 androidx.compose.ui.text.input.PasswordVisualTransformation()
             else androidx.compose.ui.text.input.VisualTransformation.None,
@@ -857,7 +857,7 @@ fun SettingsEditField(label: String, value: String, isTv: Boolean,
             text = {
                 androidx.compose.material3.OutlinedTextField(
                     draft, { draft = it }, singleLine = true,
-                    colors = lumeTextFieldColors(),
+                    colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                     visualTransformation = if (isPassword)
                         androidx.compose.ui.text.input
                             .PasswordVisualTransformation()

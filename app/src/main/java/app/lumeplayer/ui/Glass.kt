@@ -6,6 +6,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -297,13 +301,20 @@ fun GlassAlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = confirmButton,
         dismissButton = dismissButton,
+        // 弹窗内容统一：标题 20sp 半粗、正文 15sp，颜色走色板
         title = title?.let { t ->
             { CompositionLocalProvider(
-                LocalContentColor provides TextMain) { t() } }
+                LocalContentColor provides TextMain,
+                LocalTextStyle provides TextStyle(
+                    color = TextMain, fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold)) { t() } }
         },
         text = text?.let { t ->
             { CompositionLocalProvider(
-                LocalContentColor provides TextMain) { t() } }
+                LocalContentColor provides TextMain,
+                LocalTextStyle provides TextStyle(
+                    color = TextMain, fontSize = 15.sp,
+                    lineHeight = 22.sp)) { t() } }
         },
         modifier = modifier
             .then(if (original) Modifier
