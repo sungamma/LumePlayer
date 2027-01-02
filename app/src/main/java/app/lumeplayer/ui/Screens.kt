@@ -2374,6 +2374,35 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
     var subtitleSavedHint by remember(itemId) { mutableStateOf<String?>(null) }
     val detailContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(itemId, reload) {
+        // 季集与详情并行预取：不等详情回来再串行拉季集，
+        // 结果进季集缓存，SeriesDetail 直接命中先显
+        if (cachedDetail?.first?.first?.isSeries != false) {
+            val seriesKey = "series|" + api.cacheScope + "|" + itemId
+            val cachedSeries = app.lumeplayer.data.PageCacheStore
+                .get<Pair<List<MediaItem>, List<MediaItem>>>(seriesKey)
+            val seriesAge = cachedSeries?.let {
+                System.currentTimeMillis() - it.second } ?: Long.MAX_VALUE
+            if (app.lumeplayer.data.PageCacheLogic.shouldRefresh(
+                    cachedSeries != null, seriesAge,
+                    app.lumeplayer.data.PageCacheLogic.VOLATILE_FRESH_MS,
+                    forced = reload > 0)) {
+                detailScope.launch {
+                    runCatching {
+                        val epsDeferred = async { api.episodes(itemId) }
+                        val seasDeferred = async {
+                            runCatching { api.seasons(itemId) }
+                                .getOrDefault(emptyList()) }
+                        val eps = epsDeferred.await()
+                        val seas = seasDeferred.await()
+                        if (eps.isNotEmpty()) {
+                            app.lumeplayer.data.PageCacheStore.put(
+                                seriesKey, seas to eps,
+                                System.currentTimeMillis())
+                        }
+                    }
+                }
+            }
+        }
         val ageMs = cachedDetail?.let {
             System.currentTimeMillis() - it.second } ?: Long.MAX_VALUE
         if (app.lumeplayer.data.PageCacheLogic.shouldRefresh(
@@ -3134,8 +3163,19 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                                onBack: () -> Unit) {
     // 收藏/已看状态本地乐观更新，不等整页重拉
     var seriesState by remember(series.id) { mutableStateOf(series) }
-    var seasons by remember { mutableStateOf<List<MediaItem>?>(null) }
-    var episodes by remember { mutableStateOf<List<MediaItem>?>(null) }
+    // 季集先显缓存：再次进入详情瞬间显示，后台并行刷新；
+    // 此前季集无缓存且串行拉、整页骨架等两接口都回才显示，
+    // 每次进连续剧详情都慢（wei 反馈）
+    val seriesCacheKey = remember(api, series.id) {
+        "series|" + api.cacheScope + "|" + series.id }
+    val cachedSeries = remember(seriesCacheKey) {
+        app.lumeplayer.data.PageCacheStore
+            .get<Pair<List<MediaItem>, List<MediaItem>>>(seriesCacheKey)
+    }
+    var seasons by remember(series.id) {
+        mutableStateOf(cachedSeries?.first?.first) }
+    var episodes by remember(series.id) {
+        mutableStateOf(cachedSeries?.first?.second) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     var selectedSeasonId by remember { mutableStateOf<String?>(null) }
@@ -3173,10 +3213,31 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
     }
 
     LaunchedEffect(series.id, reload) {
+        val ageMs = cachedSeries?.let {
+            System.currentTimeMillis() - it.second } ?: Long.MAX_VALUE
+        if (!app.lumeplayer.data.PageCacheLogic.shouldRefresh(
+                cachedSeries != null, ageMs,
+                app.lumeplayer.data.PageCacheLogic.VOLATILE_FRESH_MS,
+                forced = reload > 0)) {
+            // 缓存还新鲜：直接用，不发请求
+            if (selectedSeasonId == null) {
+                val eps = episodes.orEmpty()
+                val cont = SeriesLogic.pickContinueEpisode(eps)
+                selectedSeasonId = cont?.seasonId
+                    ?: seasons?.firstOrNull { (it.indexNumber ?: 0) > 0 }?.id
+                    ?: seasons?.firstOrNull()?.id
+            }
+            return@LaunchedEffect
+        }
         error = null
         runCatching {
-            val eps = api.episodes(series.id)
-            val seas = runCatching { api.seasons(series.id) }.getOrDefault(emptyList())
+            // 季与集并行拉，不再串行等
+            val epsDeferred = async { api.episodes(series.id) }
+            val seasDeferred = async {
+                runCatching { api.seasons(series.id) }
+                    .getOrDefault(emptyList()) }
+            val eps = epsDeferred.await()
+            val seas = seasDeferred.await()
             episodes = eps
             seasons = seas.ifEmpty {
                 // 季接口失败时按集数据推导季列表，保证能选季
@@ -3194,7 +3255,13 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                     ?: seasons?.firstOrNull { (it.indexNumber ?: 0) > 0 }?.id
                     ?: seasons?.firstOrNull()?.id
             }
-        }.onFailure { error = friendlyError(it) }
+            app.lumeplayer.data.PageCacheStore.put(
+                seriesCacheKey, (seasons ?: emptyList()) to eps,
+                System.currentTimeMillis())
+        }.onFailure {
+            // 有缓存先显示时刷新失败不清屏
+            if (cachedSeries == null) error = friendlyError(it)
+        }
     }
 
     fun playEpisode(ep: MediaItem, cast: Boolean) {
