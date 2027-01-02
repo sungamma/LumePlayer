@@ -1034,6 +1034,48 @@ class NativeLogicTest {
         assertTrue(item.isFavorite)
     }
 
+    @Test fun detailNullAndAbnormalFieldsDoNotCrash() {
+        // 华语电影类详情闪退防护：服务器显式 null、重复演职员/
+        // 类型/版本/流、异常数值都清洗成可渲染的安全值。
+        val json = """{"Id":"m-null","Name":null,"Type":"Movie",
+            "Overview":null,"ProductionYear":99999,
+            "CommunityRating":"NaN","OfficialRating":null,
+            "ImageTags":{"Primary":null},"BackdropImageTags":[null],
+            "Genres":["剧情",null,"剧情","null",""],
+            "People":[
+              {"Id":"p1","Name":"演员甲","Role":null,"Type":"Actor"},
+              {"Id":"p1","Name":"演员甲","Role":null,"Type":"Actor"},
+              {"Id":null,"Name":null,"Type":"Actor"}],
+            "MediaSources":[
+              {"Id":"s1","Name":null,"Container":"mkv",
+               "MediaStreams":[
+                 {"Index":0,"Type":null,"Codec":null,"Width":999999},
+                 {"Index":0,"Type":null,"Codec":null,"Width":999999}]},
+              {"Id":"s1","Name":null,"Container":"mkv",
+               "MediaStreams":[]}],
+            "UserData":{"PlayedPercentage":"Infinity"}}"""
+        val parsed = EmbyApi.Parser.parseItems("[$json]")[0]
+        assertEquals("", parsed.name)
+        assertEquals(null, parsed.overview)
+        assertEquals(null, parsed.primaryImageTag)
+        assertEquals(null, parsed.backdropImageTag)
+        assertEquals(listOf("剧情"), parsed.genres)
+        val safe = DetailLogic.sanitizeForDetail(parsed)
+        assertEquals("未命名", safe.name)
+        assertEquals(null, safe.productionYear)
+        assertEquals(null, safe.communityRating)
+        assertEquals(1, safe.people.size)
+        assertEquals(1, safe.mediaSources.size)
+        assertEquals(1, safe.mediaSources[0].streams.size)
+        assertEquals("Other", safe.mediaSources[0].streams[0].type)
+        assertEquals(null, safe.mediaSources[0].streams[0].width)
+        assertEquals(null, safe.playedPercentage)
+        // 横行重复条目去重，避免 Lazy 列表重复 key 闪退
+        val dup = listOf(safe, safe,
+            safe.copy(serverKey = "other"))
+        assertEquals(2, DetailLogic.dedupeItems(dup).size)
+    }
+
     @Test fun favoriteAndPlayedToggleLogic() {
         val item = MediaItem(id = "m1", name = "片", type = "Movie",
             playbackPositionTicks = 12345, playedPercentage = 40.0)
@@ -3664,6 +3706,26 @@ class NativeLogicTest {
         assertEquals("themoviedb", payload.getString("media_source"))
         assertEquals("27205", payload.getString("media_id"))
         assertEquals("电影", payload.getString("type"))
+        // 库里已有：搜索结果不带 exist，逐条调 mediaserver/exists
+        val existsPath = MoviePilotLogic.libraryExistsPath(inception)
+        assertTrue(existsPath.startsWith("/api/v1/mediaserver/exists?"))
+        assertTrue(existsPath.contains("media_source=themoviedb"))
+        assertTrue(existsPath.contains("media_id=27205"))
+        assertTrue(existsPath.contains("tmdbid=27205"))
+        assertTrue(existsPath.contains("mtype=movie"))
+        assertTrue(MoviePilotLogic.parseLibraryExists(
+            """{"success":true,"data":{"item":{"id":"emby-1","title":"盗梦空间"}}}"""))
+        assertFalse(MoviePilotLogic.parseLibraryExists(
+            """{"success":true,"data":{"item":{}}}"""))
+        assertFalse(MoviePilotLogic.parseLibraryExists(
+            """{"success":true,"data":{"item":null}}"""))
+        assertTrue(MoviePilotLogic.parseLibraryExists(
+            """{"success":true,"data":{"exist":true}}"""))
+        // exist 字段形态容错（对象/字符串）
+        val existObj = MoviePilotLogic.parseMedia(
+            MoviePilotLogic.unwrapArray(
+                """[{"tmdb_id":2,"title":"乙","type":"电影","exist":{"server":"Emby"}}]"""))[0]
+        assertTrue(existObj.inLibrary)
     }
 
     @Test fun subtitleAlignOffsetAndDrift() {
