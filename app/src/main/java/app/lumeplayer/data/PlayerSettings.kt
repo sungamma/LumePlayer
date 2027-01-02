@@ -250,12 +250,49 @@ class PlayerSettings(context: Context) {
                 .apply()
         }
 
-    /** 字幕延迟（毫秒，正=晚出），记住上次调整。 */
+    /** 字幕延迟（毫秒，正=晚出），记住上次调整（全局默认）。 */
     var subtitleDelayMs: Long
         get() = SubtitleStyleLogic.clampDelayMs(prefs.getLong(KEY_SUB_DELAY, 0))
         set(value) {
             prefs.edit().putLong(KEY_SUB_DELAY,
                 SubtitleStyleLogic.clampDelayMs(value)).apply()
+        }
+
+    /**
+     * 按季记住的手动字幕延迟（剧集按整季、电影按条目，键同
+     * 字幕选择记忆）：同季各集字幕源一致时延迟一次调好整季套用；
+     * 没记过返回 null，调用方回退全局延迟。
+     */
+    fun seasonSubtitleDelayMs(memoryKey: String): Long? {
+        val key = "sub_delay_$memoryKey"
+        return if (prefs.contains(key)) {
+            SubtitleStyleLogic.clampDelayMs(prefs.getLong(key, 0))
+        } else null
+    }
+
+    fun setSeasonSubtitleDelayMs(memoryKey: String, delayMs: Long) {
+        prefs.edit().putLong("sub_delay_$memoryKey",
+            SubtitleStyleLogic.clampDelayMs(delayMs)).apply()
+    }
+
+    /**
+     * 字幕自动对齐（默认开）：下载/加载外挂字幕后，用另一条
+     * 服务器外挂轨作参考校正偏移与漂移，匹配度达到阈值才套用。
+     */
+    var subtitleAutoAlign: Boolean
+        get() = prefs.getBoolean(KEY_SUB_AUTO_ALIGN, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_SUB_AUTO_ALIGN, value).apply()
+        }
+
+    /** 自动对齐匹配度阈值（百分比，默认 85，钳制 50-100）。 */
+    var subtitleAlignThreshold: Int
+        get() = prefs.getInt(KEY_SUB_ALIGN_THRESHOLD,
+            SubtitleAlignLogic.DEFAULT_THRESHOLD_PERCENT)
+            .coerceIn(50, 100)
+        set(value) {
+            prefs.edit().putInt(KEY_SUB_ALIGN_THRESHOLD,
+                value.coerceIn(50, 100)).apply()
         }
 
     /** 整季记住的字幕选择（见 SubtitleChoiceLogic.memoryKey）。 */
@@ -432,6 +469,106 @@ class PlayerSettings(context: Context) {
             .apply()
     }
 
+    /**
+     * 播完行为：Countdown=弹下一集卡倒计时连播（默认，旧
+     * autoPlayNext=true），Direct=播完直接切下一集不倒计时，
+     * Stop=播完停止返回（旧 autoPlayNext=false）。没选过时
+     * 由旧开关迁移；改这里同步旧开关，旧版/同步兼容。
+     */
+    var endBehavior: String
+        get() = prefs.getString(KEY_END_BEHAVIOR, null)
+            ?: if (autoPlayNext) "Countdown" else "Stop"
+        set(value) {
+            val normalized = if (value in setOf(
+                    "Countdown", "Direct", "Stop")) value else "Countdown"
+            prefs.edit().putString(KEY_END_BEHAVIOR, normalized).apply()
+            autoPlayNext = normalized != "Stop"
+        }
+
+    /** 下一集卡倒计时秒数（5/10/15，默认 10）。 */
+    var countdownSeconds: Int
+        get() = prefs.getInt(KEY_COUNTDOWN_SECONDS, 10)
+            .let { if (it in setOf(5, 10, 15)) it else 10 }
+        set(value) {
+            prefs.edit().putInt(KEY_COUNTDOWN_SECONDS,
+                if (value in setOf(5, 10, 15)) value else 10).apply()
+        }
+
+    /** 默认画质码率上限 Mbps（0=原画）：Wi-Fi 与移动数据分别默认。 */
+    var qualityWifiMbps: Int
+        get() = QualityLogic.normalizeMbps(
+            prefs.getInt(KEY_QUALITY_WIFI, 0))
+        set(value) {
+            prefs.edit().putInt(KEY_QUALITY_WIFI,
+                QualityLogic.normalizeMbps(value)).apply()
+        }
+
+    var qualityMobileMbps: Int
+        get() = QualityLogic.normalizeMbps(
+            prefs.getInt(KEY_QUALITY_MOBILE, 10))
+        set(value) {
+            prefs.edit().putInt(KEY_QUALITY_MOBILE,
+                QualityLogic.normalizeMbps(value)).apply()
+        }
+
+    /** 高对比模式（默认关）：黑底白字黄强调，远距离/弱视更清楚。 */
+    var highContrast: Boolean
+        get() = prefs.getBoolean(KEY_HIGH_CONTRAST, false)
+        set(value) { prefs.edit().putBoolean(KEY_HIGH_CONTRAST, value).apply() }
+
+    /** 优先硬解（默认开）：关则 mpv 软件解码（个别片子硬解花屏时用）。 */
+    var preferHardwareDecode: Boolean
+        get() = prefs.getBoolean(KEY_PREFER_HW_DECODE, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PREFER_HW_DECODE, value).apply()
+        }
+
+    /** 缓冲/预读大小档：0小 1标准（默认） 2大。 */
+    var bufferTier: Int
+        get() = prefs.getInt(KEY_BUFFER_TIER, 1).coerceIn(0, 2)
+        set(value) {
+            prefs.edit().putInt(KEY_BUFFER_TIER,
+                value.coerceIn(0, 2)).apply()
+        }
+
+    /** 外部播放器兜底（默认开）：播放失败时可选用外部播放器打开。 */
+    var externalPlayerFallback: Boolean
+        get() = prefs.getBoolean(KEY_EXTERNAL_FALLBACK, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_EXTERNAL_FALLBACK, value).apply()
+        }
+
+    /** 进度上报失败重试次数（0-3，默认 1；仍失败进离线队列）。 */
+    var progressRetryCount: Int
+        get() = prefs.getInt(KEY_PROGRESS_RETRY, 1).coerceIn(0, 3)
+        set(value) {
+            prefs.edit().putInt(KEY_PROGRESS_RETRY,
+                value.coerceIn(0, 3)).apply()
+        }
+
+    /** 明文（http）连接警告（默认开）：添加 http 服务器时提醒。 */
+    var cleartextWarning: Boolean
+        get() = prefs.getBoolean(KEY_CLEARTEXT_WARNING, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_CLEARTEXT_WARNING, value).apply()
+        }
+
+    /** 自定义 User-Agent（空=默认 LumePlayer/版本）。 */
+    var customUserAgent: String
+        get() = prefs.getString(KEY_CUSTOM_UA, "") ?: ""
+        set(value) {
+            prefs.edit().putString(KEY_CUSTOM_UA,
+                NetworkIdentityLogic.sanitize(value)).apply()
+        }
+
+    /** 自定义设备名（空=默认 Android；服务器会话列表里显示）。 */
+    var customDeviceName: String
+        get() = prefs.getString(KEY_CUSTOM_DEVICE, "") ?: ""
+        set(value) {
+            prefs.edit().putString(KEY_CUSTOM_DEVICE,
+                NetworkIdentityLogic.sanitize(value)).apply()
+        }
+
     /** 配置同步：导出全部设置为带类型 JSON（bool/int/long/float/string/set）。 */
     fun exportJson(): String {
         val obj = JSONObject()
@@ -570,6 +707,8 @@ class PlayerSettings(context: Context) {
         private const val KEY_SUB_BG = "subtitle_background"
         private const val KEY_SUB_POS = "subtitle_position"
         private const val KEY_SUB_DELAY = "subtitle_delay_ms"
+        private const val KEY_SUB_AUTO_ALIGN = "subtitle_auto_align"
+        private const val KEY_SUB_ALIGN_THRESHOLD = "subtitle_align_threshold"
         private const val KEY_HIDDEN_RESUME = "hidden_resume_keys"
         private const val KEY_OVERSCAN = "overscan_percent"
         private const val KEY_TV_FONT_TIER = "tv_font_tier"
@@ -579,5 +718,17 @@ class PlayerSettings(context: Context) {
         private const val KEY_MATCH_FRAME_RATE = "match_frame_rate"
         private const val KEY_AUDIO_PASSTHROUGH = "audio_passthrough"
         private const val KEY_LAST_POSITION = "last_position"
+        private const val KEY_END_BEHAVIOR = "end_behavior"
+        private const val KEY_COUNTDOWN_SECONDS = "countdown_seconds"
+        private const val KEY_QUALITY_WIFI = "quality_wifi_mbps"
+        private const val KEY_QUALITY_MOBILE = "quality_mobile_mbps"
+        private const val KEY_HIGH_CONTRAST = "high_contrast"
+        private const val KEY_PREFER_HW_DECODE = "prefer_hw_decode"
+        private const val KEY_BUFFER_TIER = "buffer_tier"
+        private const val KEY_EXTERNAL_FALLBACK = "external_player_fallback"
+        private const val KEY_PROGRESS_RETRY = "progress_retry_count"
+        private const val KEY_CLEARTEXT_WARNING = "cleartext_warning"
+        private const val KEY_CUSTOM_UA = "custom_user_agent"
+        private const val KEY_CUSTOM_DEVICE = "custom_device_name"
     }
 }
