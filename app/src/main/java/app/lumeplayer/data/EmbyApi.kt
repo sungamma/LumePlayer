@@ -37,6 +37,13 @@ class EmbyApi(private val session: ServerSession?) {
         private const val POOL_TTL_MS = 5 * 60 * 1000L
         private const val NEGOTIATION_TTL_MS = 60 * 1000L
         const val VERSION = "0.1.0"
+        /** 自定义 UA/设备名（设置→网络与代理，空=默认；启动与改设置时注入）。 */
+        @Volatile var customUserAgent: String = ""
+        @Volatile var customDeviceName: String = ""
+        val userAgent: String
+            get() = customUserAgent.ifBlank { "$CLIENT_NAME/$VERSION" }
+        val deviceName: String
+            get() = customDeviceName.ifBlank { "Android" }
         private val JSON = "application/json; charset=utf-8".toMediaType()
         val deviceId: String = UUID.randomUUID().toString().replace("-", "").take(16)
 
@@ -67,7 +74,7 @@ class EmbyApi(private val session: ServerSession?) {
     @Volatile private var peoplePoolAt: Long = 0
 
     private fun authHeader(token: String?): String =
-        authHeaderValue(CLIENT_NAME, "Android", deviceId, VERSION, token)
+        authHeaderValue(CLIENT_NAME, deviceName, deviceId, VERSION, token)
 
     private suspend fun request(
         method: String, path: String, body: JSONObject? = null,
@@ -88,6 +95,7 @@ class EmbyApi(private val session: ServerSession?) {
             // Jellyfin 官方鉴权头（值与上面相同）；Emby 忽略多余的头
             .header("Authorization", authHeader(token))
             .header("Accept", "application/json")
+            .header("User-Agent", userAgent)
         if (!token.isNullOrBlank()) builder.header("X-Emby-Token", token)
         when (method) {
             "POST" -> builder.post((body?.toString() ?: "{}").toRequestBody(JSON))
@@ -753,7 +761,7 @@ class EmbyApi(private val session: ServerSession?) {
         runCatching {
             val s = session
             val builder = Request.Builder().url(url)
-                .header("User-Agent", "$CLIENT_NAME/$VERSION")
+                .header("User-Agent", userAgent)
             if (s != null) {
                 builder.header("X-Emby-Token", s.accessToken)
                 builder.header("X-Emby-Authorization", authHeader(s.accessToken))
@@ -809,10 +817,11 @@ class EmbyApi(private val session: ServerSession?) {
     }
 
     suspend fun negotiatePlayback(itemId: String, mediaSourceId: String?,
-                                  forceTranscode: Boolean = false):
+                                  forceTranscode: Boolean = false,
+                                  maxBitrateMbps: Int = 0):
             PlaybackNegotiation? {
         val s = session ?: return null
-        val cacheKey = "$itemId|${mediaSourceId ?: ""}"
+        val cacheKey = "$itemId|${mediaSourceId ?: ""}|$maxBitrateMbps"
         if (!forceTranscode) {
             negotiationCache[cacheKey]?.let { cached ->
                 if (System.currentTimeMillis() - cached.atMs <
@@ -821,7 +830,14 @@ class EmbyApi(private val session: ServerSession?) {
             }
         }
         val result = runCatching {
-            val maxBitrate = if (forceTranscode) 20_000_000 else 2147483647
+            // 码率上限：选了档位按档位；直连失败回退转码未选档
+            // 时沿用 20 Mbps 兜底；原画直连给极大值不限制
+            val effectiveMbps = when {
+                maxBitrateMbps > 0 -> maxBitrateMbps
+                forceTranscode -> 20
+                else -> 0
+            }
+            val maxBitrate = QualityLogic.maxStreamingBitrate(effectiveMbps)
             val body = JSONObject()
                 .put("UserId", s.userId)
                 .put("SubtitleStreamIndex", -1)
@@ -874,7 +890,7 @@ class EmbyApi(private val session: ServerSession?) {
             "X-Emby-Token" to s.accessToken,
             "X-Emby-Authorization" to authHeader(s.accessToken),
             "Authorization" to authHeader(s.accessToken),
-            "User-Agent" to "$CLIENT_NAME/$VERSION",
+            "User-Agent" to userAgent,
         )
     }
 
