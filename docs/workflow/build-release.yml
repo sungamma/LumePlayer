@@ -172,6 +172,8 @@ jobs:
       - name: 运行单元测试
         if: steps.version.outputs.should_run == 'true'
         shell: bash
+        env:
+          SYNC_BASE_URL: ${{ secrets.SYNC_BASE_URL }}
         run: gradle testDebugUnitTest --stacktrace
 
       - name: 编译 Release APK
@@ -181,6 +183,8 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          # 同步服务默认地址（可选 Secret，仓库不写明文；未配则 App 内自己填）
+          SYNC_BASE_URL: ${{ secrets.SYNC_BASE_URL }}
         run: |
           gradle assembleRelease \
             -PlumeVersionName="${{ steps.version.outputs.version }}" \
