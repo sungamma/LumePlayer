@@ -8,8 +8,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -39,6 +40,8 @@ data class DownloadEntry(
     val downloadedBytes: Long = 0,
     val status: DownloadStatus = DownloadStatus.Queued,
     val error: String? = null,
+    /** 实时下载速度（字节/秒，瞬时值不落盘）。 */
+    val speedBytesPerSec: Long = 0,
 ) {
     val progress: Float
         get() = if (totalBytes > 0)
@@ -50,7 +53,8 @@ data class DownloadEntry(
             DownloadStatus.Downloading ->
                 "下载中 ${(progress * 100).toInt()}% · " +
                     "${DownloadLogic.formatSize(downloadedBytes)} / " +
-                    DownloadLogic.formatSize(totalBytes)
+                    "${DownloadLogic.formatSize(totalBytes)} · " +
+                    DownloadLogic.formatSpeed(speedBytesPerSec)
             DownloadStatus.Paused ->
                 "已暂停 ${(progress * 100).toInt()}% · " +
                     DownloadLogic.formatSize(downloadedBytes)
@@ -100,6 +104,24 @@ object DownloadLogic {
             "%.1f MB".format(bytes / 1024.0 / 1024)
         else -> "%.2f GB".format(bytes / 1024.0 / 1024 / 1024)
     }
+
+    /** 下载速度文案：按大小自动换单位 B/s、KB/s、MB/s、GB/s。 */
+    fun formatSpeed(bytesPerSec: Long): String = when {
+        bytesPerSec <= 0 -> "0 B/s"
+        bytesPerSec < 1024 -> "$bytesPerSec B/s"
+        bytesPerSec < 1024 * 1024 ->
+            "%.1f KB/s".format(bytesPerSec / 1024.0)
+        bytesPerSec < 1024L * 1024 * 1024 ->
+            "%.2f MB/s".format(bytesPerSec / 1024.0 / 1024)
+        else -> "%.2f GB/s".format(bytesPerSec / 1024.0 / 1024 / 1024)
+    }
+
+    /** 网络中断/慢速超时自动重试上限（断点续传，不用手动点继续）。 */
+    const val MAX_AUTO_RETRIES = 20
+
+    /** 自动重试退避：第 1 次 3 秒，翻倍封顶 60 秒。 */
+    fun retryDelayMillis(attempt: Int): Long =
+        minOf(60_000L, 3_000L shl minOf(attempt - 1, 5).coerceAtLeast(0))
 
     fun encode(entries: List<DownloadEntry>): String {
         val array = JSONArray()
@@ -299,9 +321,19 @@ object SelectionLogic {
 object DownloadManager {
     val entries = mutableStateListOf<DownloadEntry>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val jobs = mutableMapOf<String, Job>()
-    // 离线下载走服务器线路代理
-    private val http get() = SharedHttp.serverClient
+    // 顺序下载队列：一个 worker 逐个下，暂停单集只取消当前
+    // 子任务、不误杀整批排队（旧版整批共用一个 Job，暂停/
+    // 失败会连带后面全部停住变成「继续下载」）。
+    private val queue = ArrayDeque<String>()
+    private val apis = mutableMapOf<String, EmbyApi>()
+    private var workerJob: Job? = null
+    private var currentKey: String? = null
+    private var currentJob: Job? = null
+    // 离线下载走服务器线路代理；专用长读超时，慢速/服务器
+    // 停顿不轻易断（普通接口 30 秒超时会把慢下载打成失败）
+    private val http get() = SharedHttp.serverClient.newBuilder()
+        .readTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
     private var appContext: Context? = null
 
     private fun legacyRootDir(): File =
@@ -441,43 +473,85 @@ object DownloadManager {
             }
         }
         persist()
-        if (keys.isNotEmpty()) {
-            scope.launch {
-                for (key in keys) {
-                    val entry = entries.firstOrNull { it.key == key }
-                        ?: continue
-                    if (entry.status == DownloadStatus.Done) continue
-                    if (jobs[key]?.isActive == true) continue
-                    jobs[key] = coroutineContext[Job]!!
-                    update(key) { it.copy(
-                        status = DownloadStatus.Downloading,
-                        error = null) }
-                    download(api, key)
-                }
-            }
-        }
+        keys.forEach { enqueueKey(api, it) }
         return BatchResult(queued, skippedDone, skippedActive)
     }
 
+    /** 入顺序队列并确保 worker 在跑（已在下/已排队不重复）。 */
+    private fun enqueueKey(api: EmbyApi, key: String) {
+        apis[key] = api
+        if (currentKey == key || key in queue) return
+        queue.addLast(key)
+        update(key) { it.copy(status = DownloadStatus.Queued,
+            error = null, speedBytesPerSec = 0) }
+        ensureWorker()
+    }
+
+    private fun ensureWorker() {
+        if (workerJob?.isActive == true) return
+        workerJob = scope.launch {
+            while (true) {
+                val key = queue.removeFirstOrNull() ?: break
+                val api = apis[key] ?: continue
+                val entry = entries.firstOrNull { it.key == key }
+                    ?: continue
+                if (entry.status == DownloadStatus.Done) continue
+                currentKey = key
+                update(key) { it.copy(
+                    status = DownloadStatus.Downloading, error = null) }
+                val child = async { downloadWithRetry(api, key) }
+                currentJob = child
+                runCatching { child.await() }
+                currentJob = null
+                currentKey = null
+            }
+        }
+    }
+
     fun start(api: EmbyApi, key: String) {
-        if (jobs[key]?.isActive == true) return
         val entry = entries.firstOrNull { it.key == key } ?: return
         if (entry.status == DownloadStatus.Done) return
-        update(key) { it.copy(status = DownloadStatus.Downloading,
-            error = null) }
-        jobs[key] = scope.launch { download(api, key) }
+        enqueueKey(api, key)
+    }
+
+    /** 批量继续：所有暂停/失败/排队的一键续传，不用逐个点。 */
+    fun resumeAll(apiFor: (String) -> EmbyApi): Int {
+        val targets = entries.filter {
+            it.status == DownloadStatus.Paused ||
+                it.status == DownloadStatus.Failed ||
+                it.status == DownloadStatus.Queued }
+        targets.forEach { start(apiFor(it.item.serverKey), it.key) }
+        return targets.size
+    }
+
+    /** 批量暂停：当前下载与全部排队一键暂停。 */
+    fun pauseAll(): Int {
+        val targets = entries.filter {
+            it.status == DownloadStatus.Downloading ||
+                it.status == DownloadStatus.Queued }
+        queue.clear()
+        if (currentKey != null) currentJob?.cancel()
+        targets.forEach { entry ->
+            update(entry.key) { it.copy(
+                status = DownloadStatus.Paused, speedBytesPerSec = 0) }
+        }
+        return targets.size
     }
 
     fun pause(key: String) {
-        jobs[key]?.cancel()
+        queue.remove(key)
+        if (currentKey == key) currentJob?.cancel()
         update(key) {
-            if (it.status == DownloadStatus.Downloading)
-                it.copy(status = DownloadStatus.Paused) else it
+            if (it.status == DownloadStatus.Downloading ||
+                it.status == DownloadStatus.Queued)
+                it.copy(status = DownloadStatus.Paused,
+                    speedBytesPerSec = 0) else it
         }
     }
 
     fun delete(key: String) {
-        jobs[key]?.cancel()
+        queue.remove(key)
+        if (currentKey == key) currentJob?.cancel()
         entries.firstOrNull { it.key == key }?.let { deleteFiles(it) }
         entries.removeAll { it.key == key }
         persist()
@@ -513,7 +587,8 @@ object DownloadManager {
         if (keys.isEmpty()) return 0
         var removed = 0
         for (entry in entries.filter { it.key in keys }) {
-            jobs[entry.key]?.cancel()
+            queue.remove(entry.key)
+            if (currentKey == entry.key) currentJob?.cancel()
             deleteFiles(entry)
             removed++
         }
@@ -522,7 +597,54 @@ object DownloadManager {
         return removed
     }
 
-    private suspend fun download(api: EmbyApi, key: String) {
+    /**
+     * 自动重试：慢速超时/网络中断不打成暂停失败，退避后断点
+     * 续传自动继续（wei 反馈慢速时全部变继续下载要逐个点）。
+     * 只有用户手动暂停（取消）才停；重试耗尽才标失败。
+     */
+    private suspend fun downloadWithRetry(api: EmbyApi, key: String) {
+        var attempt = 0
+        while (true) {
+            try {
+                downloadOnce(api, key)
+                return
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                withContext(Dispatchers.Main) {
+                    update(key) {
+                        if (it.status == DownloadStatus.Downloading)
+                            it.copy(status = DownloadStatus.Paused,
+                                speedBytesPerSec = 0,
+                                downloadedBytes = videoFile(it).length())
+                        else it
+                    }
+                }
+                return
+            } catch (e: Exception) {
+                attempt++
+                if (attempt > DownloadLogic.MAX_AUTO_RETRIES) {
+                    withContext(Dispatchers.Main) {
+                        update(key) {
+                            it.copy(status = DownloadStatus.Failed,
+                                speedBytesPerSec = 0,
+                                error = e.message ?: "网络错误",
+                                downloadedBytes = videoFile(it).length())
+                        }
+                    }
+                    return
+                }
+                withContext(Dispatchers.Main) {
+                    update(key) { it.copy(
+                        status = DownloadStatus.Downloading,
+                        speedBytesPerSec = 0,
+                        error = "网络中断，自动重试 $attempt/" +
+                            DownloadLogic.MAX_AUTO_RETRIES) }
+                }
+                delay(DownloadLogic.retryDelayMillis(attempt))
+            }
+        }
+    }
+
+    private suspend fun downloadOnce(api: EmbyApi, key: String) {
         var entry = entries.firstOrNull { it.key == key } ?: return
         try {
             entry = refinePath(api, entry)
@@ -552,6 +674,8 @@ object DownloadManager {
                     downloadedBytes = if (resume) existing else 0) }
                 var written = if (resume) existing else 0L
                 var lastReport = 0L
+                var speedMarkBytes = written
+                var speedMarkTime = System.nanoTime()
                 FileOutputStream(file, resume).use { out ->
                     val buffer = ByteArray(256 * 1024)
                     val input = body.byteStream()
@@ -560,12 +684,23 @@ object DownloadManager {
                         if (read < 0) break
                         out.write(buffer, 0, read)
                         written += read
-                        if (written - lastReport > 2 * 1024 * 1024) {
+                        val now = System.nanoTime()
+                        if (written - lastReport > 2 * 1024 * 1024 ||
+                            now - speedMarkTime >= 1_000_000_000L) {
                             lastReport = written
+                            val elapsedSec =
+                                (now - speedMarkTime) / 1e9
+                            val speed = if (elapsedSec > 0)
+                                ((written - speedMarkBytes) /
+                                    elapsedSec).toLong() else 0L
+                            speedMarkBytes = written
+                            speedMarkTime = now
                             val snapshot = written
                             withContext(Dispatchers.Main) {
                                 update(key) {
-                                    it.copy(downloadedBytes = snapshot)
+                                    it.copy(downloadedBytes = snapshot,
+                                        speedBytesPerSec = speed,
+                                        error = null)
                                 }
                             }
                         }
@@ -574,30 +709,15 @@ object DownloadManager {
                 withContext(Dispatchers.Main) {
                     update(key) {
                         it.copy(status = DownloadStatus.Done,
+                            speedBytesPerSec = 0, error = null,
                             downloadedBytes = written,
                             totalBytes = if (total > 0) total else written)
                     }
                 }
             }
         } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) {
-                withContext(Dispatchers.Main) {
-                    update(key) {
-                        if (it.status == DownloadStatus.Downloading)
-                            it.copy(status = DownloadStatus.Paused,
-                                downloadedBytes = videoFile(it).length())
-                        else it
-                    }
-                }
-            } else {
-                withContext(Dispatchers.Main) {
-                    update(key) {
-                        it.copy(status = DownloadStatus.Failed,
-                            error = e.message ?: "网络错误",
-                            downloadedBytes = videoFile(it).length())
-                    }
-                }
-            }
+            // 交给 downloadWithRetry：取消=手动暂停，其余自动重试
+            throw e
         }
     }
 

@@ -598,6 +598,18 @@ class NativeLogicTest {
         assertEquals("video.mkv", DownloadLogic.fileNameFor(null))
         assertEquals("video.mkv", DownloadLogic.fileNameFor("../evil"))
         assertEquals("1.50 GB", DownloadLogic.formatSize(1610612736))
+        // 速度单位自动调整
+        assertEquals("0 B/s", DownloadLogic.formatSpeed(0))
+        assertEquals("512 B/s", DownloadLogic.formatSpeed(512))
+        assertEquals("1.5 KB/s", DownloadLogic.formatSpeed(1536))
+        assertEquals("2.50 MB/s",
+            DownloadLogic.formatSpeed(2621440))
+        assertEquals("1.00 GB/s",
+            DownloadLogic.formatSpeed(1073741824))
+        // 自动重试退避封顶
+        assertEquals(3000L, DownloadLogic.retryDelayMillis(1))
+        assertEquals(6000L, DownloadLogic.retryDelayMillis(2))
+        assertEquals(60000L, DownloadLogic.retryDelayMillis(20))
         // 编解码往返：条目/版本/流/状态保留，下载中重启变暂停
         val item = MediaItem("id1", "片名", "Episode",
             seriesName = "剧", seriesId = "s", indexNumber = 3,
