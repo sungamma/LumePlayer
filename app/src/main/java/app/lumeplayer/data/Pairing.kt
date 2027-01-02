@@ -23,7 +23,8 @@ import javax.crypto.spec.SecretKeySpec
  * AES-256-GCM 密钥），同步后端只存密文、永不接触服务器密码
  * 明文；电视本机解密后经用户确认才登录添加（只存 token）
  * 或应用设置白名单。配对 5 分钟过期、一次性、6 位码错 5 次作废
- * （后端强制）。复用配置同步后端（lumeplayer-sync /api/pair）。
+ * （后端强制）。复用用户自设的配置同步后端（/api/pair），
+ * 地址只存本机，App 不内置任何个人域名。
  */
 
 /** 手机发来的配对内容（解密并校验后）。 */
@@ -41,8 +42,9 @@ sealed interface PairPayload {
 
 object PairingLogic {
     /** 二维码内容：手机扫码打开填写页（pairId + TV 公钥）。 */
-    fun qrContent(pairId: String, tvPublicKeyB64Url: String): String =
-        "${SyncEndpointLogic.PRIMARY_BASE}/pair?pair=$pairId&pk=$tvPublicKeyB64Url"
+    fun qrContent(baseUrl: String, pairId: String,
+                  tvPublicKeyB64Url: String): String =
+        "$baseUrl/pair?pair=$pairId&pk=$tvPublicKeyB64Url"
 
     fun isValidCode(code: String): Boolean =
         code.length == 6 && code.all { it.isDigit() }
@@ -261,40 +263,39 @@ sealed interface PairPollResult {
     data class Failed(val message: String) : PairPollResult
 }
 
-/** 配对接口客户端：主域名优先、备用域名兜底（同配置同步）。 */
-class PairingClient {
+/** 配对接口客户端：走用户自设的同步服务地址（同配置同步）。 */
+class PairingClient(private val baseUrl: String?) {
     private val keyPair = PairingCrypto.generateKeyPair()
 
     private fun request(method: String, path: String, body: JSONObject?,
                         secret: String? = null): Pair<Int, JSONObject> {
-        val bases = listOf(SyncEndpointLogic.PRIMARY_BASE,
-            SyncEndpointLogic.FALLBACK_BASE)
         var lastError: Exception? = null
-        for (base in bases) {
-            try {
-                val builder = Request.Builder().url(base + path)
-                if (secret != null) builder.header("X-Pair-Secret", secret)
-                val json = "application/json".toMediaType()
-                when (method) {
-                    "GET" -> builder.get()
-                    else -> builder.method(method,
-                        (body?.toString() ?: "{}").toRequestBody(json))
-                }
-                // 后端冷启动/存储偶尔要十几秒，超时给足 30 秒，
-                // 避免电视端误判失败反复重建配对
-                val client = SharedHttp.externalClient.newBuilder()
-                    .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                    .callTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                    .build()
-                return client.newCall(builder.build()).execute().use { resp ->
-                    val text = resp.body?.string().orEmpty()
-                    resp.code to (runCatching { JSONObject(text) }
-                        .getOrElse { JSONObject() })
-                }
-            } catch (e: Exception) {
-                lastError = e
+        val base = SyncEndpointLogic.normalizeBase(baseUrl)
+            ?: error("请先填写同步服务地址（你自己部署的同步后端地址，" +
+                "如 ${SyncEndpointLogic.PLACEHOLDER}），再扫码配置")
+        try {
+            val builder = Request.Builder().url(base + path)
+            if (secret != null) builder.header("X-Pair-Secret", secret)
+            val json = "application/json".toMediaType()
+            when (method) {
+                "GET" -> builder.get()
+                else -> builder.method(method,
+                    (body?.toString() ?: "{}").toRequestBody(json))
             }
+            // 后端冷启动/存储偶尔要十几秒，超时给足 30 秒，
+            // 避免电视端误判失败反复重建配对
+            val client = SharedHttp.externalClient.newBuilder()
+                .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            return client.newCall(builder.build()).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                resp.code to (runCatching { JSONObject(text) }
+                    .getOrElse { JSONObject() })
+            }
+        } catch (e: Exception) {
+            lastError = e
         }
         throw IllegalStateException(
             "配对服务连不上，请检查网络后重试", lastError)
@@ -313,7 +314,9 @@ class PairingClient {
             tvSecret = resp.getString("tvSecret"),
             expiresAtMs = resp.optLong("expiresAt",
                 System.currentTimeMillis() + 5 * 60 * 1000),
-            qrContent = PairingLogic.qrContent(pairId, tvPublicKey),
+            qrContent = PairingLogic.qrContent(
+                SyncEndpointLogic.normalizeBase(baseUrl)!!,
+                pairId, tvPublicKey),
         )
     }
 

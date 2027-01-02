@@ -569,6 +569,13 @@ class PlayerSettings(context: Context) {
                 NetworkIdentityLogic.sanitize(value)).apply()
         }
 
+    /** 扫码方式记忆：true=局域网内网地址，false=自设域名（均用户自填）。 */
+    var pairUseLan: Boolean
+        get() = prefs.getBoolean(KEY_PAIR_USE_LAN, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_PAIR_USE_LAN, value).apply()
+        }
+
     /** 配置同步：导出全部设置为带类型 JSON（bool/int/long/float/string/set）。 */
     fun exportJson(): String {
         val obj = JSONObject()
@@ -730,5 +737,6 @@ class PlayerSettings(context: Context) {
         private const val KEY_CLEARTEXT_WARNING = "cleartext_warning"
         private const val KEY_CUSTOM_UA = "custom_user_agent"
         private const val KEY_CUSTOM_DEVICE = "custom_device_name"
+        private const val KEY_PAIR_USE_LAN = "pair_use_lan"
     }
 }

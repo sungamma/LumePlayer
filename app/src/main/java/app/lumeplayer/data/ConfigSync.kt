@@ -18,7 +18,7 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * 配置同步端到端加密（与 lumeplayer-sync 后端 README 方案一致）：
+ * 配置同步端到端加密（与自部署同步后端方案一致）：
  * 主密钥 MK 随机生成，配置 AES-256-GCM(MK) 加密后才上传，服务器
  * 只存密文；MK 两份包裹存服务器——密码经 PBKDF2(600k) 派生 KEK
  * 包裹一份，恢复密钥经 HKDF 派生 KEK 包裹一份，任一登录都能解开。
@@ -160,6 +160,11 @@ class SyncAccountStore(context: Context) {
             prefs.edit().putString("mk", v?.let { SyncCrypto.b64(it) }).apply()
         }
 
+    /** 同步服务地址（用户自设、只存本机，不内置任何个人域名）。 */
+    var baseUrl: String?
+        get() = prefs.getString("base_url", null)
+        set(v) { prefs.edit().putString("base_url", v).apply() }
+
     val loggedIn: Boolean get() = token != null && masterKey != null
 
     fun save(email: String, token: String, mk: ByteArray) {
@@ -168,7 +173,10 @@ class SyncAccountStore(context: Context) {
         this.masterKey = mk
     }
 
-    fun clear() { prefs.edit().clear().apply() }
+    /** 退出只清登录态，保留用户自设的同步服务地址。 */
+    fun clear() {
+        prefs.edit().remove("email").remove("token").remove("mk").apply()
+    }
 }
 
 /** 同步区：服务器列表与设置分开勾选同步。 */
@@ -192,24 +200,18 @@ class ConfigSyncClient(private val context: Context) {
 
     private fun request(method: String, path: String, body: JSONObject?,
                         auth: Boolean = true): Pair<Int, JSONObject> {
-        // 主域名优先（8 秒快速失败）；网络层失败（DNS 污染/连接/
-        // 超时/SSL）自动重试备用地址。HTTP 错误码（401/409 等）是
-        // 服务器已应答，不回退。两边都失败时把两个域名的失败原因
-        // 都写进错误信息（真机只看到备用域名超时，无从判断主域名
-        // 是没试还是也失败了）。
-        val primaryError = try {
-            return requestOnce(BASE, method, path, body, auth,
-                timeoutSec = SyncEndpointLogic.PRIMARY_TIMEOUT_SEC)
-        } catch (e: Exception) {
-            if (!SyncEndpointLogic.shouldFallback(e)) throw e
-            e
-        }
+        // 同步服务地址由用户自己填写（自部署后端），App 不内置
+        // 任何个人域名；没填先提示去填，不发请求。
+        val base = SyncEndpointLogic.normalizeBase(store.baseUrl)
+            ?: error("请先填写同步服务地址（你自己部署的同步后端地址，" +
+                "如 ${SyncEndpointLogic.PLACEHOLDER}）")
         return try {
-            requestOnce(FALLBACK_BASE, method, path, body, auth,
-                timeoutSec = SyncEndpointLogic.FALLBACK_TIMEOUT_SEC)
+            requestOnce(base, method, path, body, auth,
+                timeoutSec = SyncEndpointLogic.TIMEOUT_SEC)
         } catch (e: Exception) {
+            if (!SyncEndpointLogic.isNetworkError(e)) throw e
             throw IllegalStateException(
-                SyncEndpointLogic.combinedError(primaryError, e))
+                SyncEndpointLogic.errorMessage(e), e)
         }
     }
 
@@ -432,44 +434,39 @@ class ConfigSyncClient(private val context: Context) {
         return done.joinToString("；")
     }
 
-    companion object {
-        /** 同步主域名（已绑 Vercel 项目，DNS 生效后走这里）。 */
-        const val BASE = SyncEndpointLogic.PRIMARY_BASE
-
-        /** 备用地址：主域名 DNS 未生效/网络失败时自动回退，不影响同步。 */
-        const val FALLBACK_BASE = SyncEndpointLogic.FALLBACK_BASE
-    }
 }
 
 /**
- * 同步域名回退判定纯逻辑（可单测）：主域名
- * lumeplayer.870413.xyz 为主、vercel.app 域名为备用。
- * 只有网络层失败（DNS 解析不到、连接不上、超时，含被包装在
- * cause 链里的）才回退备用地址；HTTP 错误码由调用方按状态码
- * 处理、根本不抛异常，天然不回退；其它异常（编程错误等）
- * 也不回退，避免掩盖问题。
+ * 同步服务地址纯逻辑（可单测）：地址由用户自己填写并只存本机，
+ * App 不内置任何个人域名。填域名或完整地址都可，缺协议头自动
+ * 补 https://，末尾斜杠去掉；局域网地址（如 http://192.168.1.10:端口）
+ * 也可填。没填/填错时不发请求，先提示用户去填。
  */
 object SyncEndpointLogic {
-    const val PRIMARY_BASE = "https://lumeplayer.870413.xyz"
-    const val FALLBACK_BASE = "https://lumeplayer-sync.vercel.app"
+    /** 输入框占位示例（非真实服务）。 */
+    const val PLACEHOLDER = "https://sync.example.com"
 
-    /** 请求顺序：主域名在前，备用在后。 */
-    val bases: List<String> = listOf(PRIMARY_BASE, FALLBACK_BASE)
+    /** 单次请求超时（秒）。 */
+    const val TIMEOUT_SEC = 15L
 
-    /** 主域名单次请求超时（秒）：快速失败回退备用，不干等。 */
-    const val PRIMARY_TIMEOUT_SEC = 8L
+    /** 规范化用户填的同步服务地址；空/不合法返回 null。 */
+    fun normalizeBase(input: String?): String? {
+        var s = input?.trim()?.trimEnd('/') ?: return null
+        if (s.isBlank() || s.any { it.isWhitespace() }) return null
+        if (!s.contains("://")) s = "https://$s"
+        val uri = runCatching { java.net.URI(s) }.getOrNull() ?: return null
+        if (uri.scheme != "http" && uri.scheme != "https") return null
+        val host = uri.host ?: return null
+        if (host != "localhost" && !host.contains('.')) return null
+        return s.trimEnd('/')
+    }
 
-    /** 备用域名单次请求超时（秒）。 */
-    const val FALLBACK_TIMEOUT_SEC = 15L
-
-    fun shouldFallback(error: Throwable): Boolean {
+    fun isNetworkError(error: Throwable): Boolean {
         var current: Throwable? = error
         while (current != null) {
             if (current is java.net.UnknownHostException ||
                 current is java.net.ConnectException ||
                 current is java.net.SocketTimeoutException ||
-                // DNS 被污染解析到异常 IP 时常表现为 SSL 握手/
-                // 证书失败，同样是网络层问题，要回退备用域名
                 current is javax.net.ssl.SSLException) {
                 return true
             }
@@ -497,12 +494,7 @@ object SyncEndpointLogic {
         return error.message?.takeIf { it.isNotBlank() } ?: "网络错误"
     }
 
-    /** 两个域名都失败时的完整错误信息，主备原因都写明。 */
-    fun combinedError(primaryError: Throwable,
-                      fallbackError: Throwable): String =
-        "同步服务连不上：主域名 lumeplayer.870413.xyz" +
-            "（${describe(primaryError)}）；" +
-            "备用域名 lumeplayer-sync.vercel.app" +
-            "（${describe(fallbackError)}）。" +
-            "请检查电视网络，或把电视 DNS 改为 223.5.5.5 后重试"
+    fun errorMessage(error: Throwable): String =
+        "同步服务连不上（${describe(error)}）。" +
+            "请检查同步服务地址与网络后重试"
 }
