@@ -15,5 +15,6 @@ Jellume（MIT，Copyright (c) 2026 eater-altria），未包含其代码、图标
 | Jetpack Compose / AndroidX | Google | Apache-2.0 | UI |
 | Haze `dev.chrisbanes.haze:haze` / `haze-blur` / `haze-glass` | Chris Banes https://github.com/chrisbanes/haze | Apache-2.0 | 玻璃特效实时背景模糊（真玻璃）与实验折射（液态玻璃，导航/弹窗），低性能/API<31 自动降级 |
 | OkHttp / Coil | Square / Coil contributors | Apache-2.0 | 网络 / 图片 |
+| ZXing `com.google.zxing:core` | https://github.com/zxing/zxing | Apache-2.0 | TV 扫码配置二维码生成 |
 
 Dolby、Dolby Vision 为 Dolby Laboratories 商标，本项目与其无关联。

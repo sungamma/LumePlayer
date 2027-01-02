@@ -161,6 +161,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    // 二维码生成（TV 扫码配置，Apache-2.0，见 LICENSES.md）
+    implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     // 玻璃特效（Apache-2.0，见 LICENSES.md）：haze-blur 实时
     // 背景模糊（真玻璃）+ haze-glass 实验折射（液态玻璃），
