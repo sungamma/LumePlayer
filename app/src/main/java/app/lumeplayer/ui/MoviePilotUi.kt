@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -432,6 +433,9 @@ private fun MpDetailDialog(
     var torrents by remember { mutableStateOf<List<MpTorrent>?>(null) }
     var error by remember { mutableStateOf("") }
     var torrentJob by remember { mutableStateOf<Job?>(null) }
+    // 防误点：订阅/挑资源下载都先弹确认，确认后才真正下发
+    var confirmSubscribe by remember { mutableStateOf(false) }
+    var confirmTorrent by remember { mutableStateOf<MpTorrent?>(null) }
 
     GlassAlertDialog(
         onDismissRequest = { torrentJob?.cancel(); onDismiss() },
@@ -450,16 +454,8 @@ private fun MpDetailDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(modifier = Modifier.weight(1f).tvFocusHighlight(),
                         enabled = !busy,
-                        onClick = {
-                            busy = true
-                            scope.launch {
-                                runCatching {
-                                    MoviePilotApi(config).subscribe(media)
-                                }.onSuccess { onSubscribed(it); onDismiss() }
-                                    .onFailure { error = it.message ?: "订阅失败" }
-                                busy = false
-                            }
-                        }) { Text("订阅下载", maxLines = 1, softWrap = false) }
+                        onClick = { confirmSubscribe = true }
+                        ) { Text("订阅下载", maxLines = 1, softWrap = false) }
                     Button(modifier = Modifier.weight(1f).tvFocusHighlight(),
                         enabled = !busy,
                         onClick = {
@@ -508,17 +504,7 @@ private fun MpDetailDialog(
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(Surface1)
                                         .focusableClickable {
-                                            scope.launch {
-                                                runCatching {
-                                                    MoviePilotApi(config)
-                                                        .downloadTorrent(torrent)
-                                                }.onSuccess {
-                                                    onDownloaded(it); onDismiss()
-                                                }.onFailure {
-                                                    error = it.message
-                                                        ?: "添加下载失败"
-                                                }
-                                            }
+                                            confirmTorrent = torrent
                                         }
                                         .padding(10.dp)
                                 ) {
@@ -549,4 +535,81 @@ private fun MpDetailDialog(
             }
         },
     )
+
+    if (confirmSubscribe) {
+        val cancelFocus = remember {
+            androidx.compose.ui.focus.FocusRequester() }
+        LaunchedEffect(Unit) {
+            kotlinx.coroutines.delay(80)
+            runCatching { cancelFocus.requestFocus() }
+        }
+        GlassAlertDialog(
+            onDismissRequest = { confirmSubscribe = false },
+            title = { Text("确认订阅下载？") },
+            text = { Text("将订阅《${media.title}》" +
+                if (media.year.isNotBlank()) "（${media.year}）" else "" +
+                "，MoviePilot 会自动找资源下载到 NAS 并入库。") },
+            confirmButton = {
+                TextButton(modifier = Modifier.tvFocusHighlight(),
+                    onClick = {
+                        confirmSubscribe = false
+                        busy = true
+                        scope.launch {
+                            runCatching {
+                                MoviePilotApi(config).subscribe(media)
+                            }.onSuccess { onSubscribed(it); onDismiss() }
+                                .onFailure {
+                                    error = it.message ?: "订阅失败" }
+                            busy = false
+                        }
+                    }) { Text("订阅下载", maxLines = 1, softWrap = false) }
+            },
+            dismissButton = {
+                TextButton(modifier = Modifier.tvFocusHighlight()
+                    .focusRequester(cancelFocus),
+                    onClick = { confirmSubscribe = false }) {
+                    Text("取消", maxLines = 1, softWrap = false) }
+            })
+    }
+    confirmTorrent?.let { torrent ->
+        val cancelFocus = remember {
+            androidx.compose.ui.focus.FocusRequester() }
+        LaunchedEffect(torrent) {
+            kotlinx.coroutines.delay(80)
+            runCatching { cancelFocus.requestFocus() }
+        }
+        GlassAlertDialog(
+            onDismissRequest = { confirmTorrent = null },
+            title = { Text("确认下载这个资源？") },
+            text = { Text(torrent.title + "\n" + listOfNotNull(
+                torrent.siteName.takeIf { it.isNotBlank() },
+                MoviePilotLogic.formatSize(torrent.sizeBytes)
+                    .takeIf { it.isNotBlank() },
+                "做种 ${torrent.seeders}",
+                if (torrent.free) "免费" else null,
+            ).joinToString(" · ")) },
+            confirmButton = {
+                TextButton(modifier = Modifier.tvFocusHighlight(),
+                    onClick = {
+                        confirmTorrent = null
+                        scope.launch {
+                            runCatching {
+                                MoviePilotApi(config)
+                                    .downloadTorrent(torrent)
+                            }.onSuccess {
+                                onDownloaded(it); onDismiss()
+                            }.onFailure {
+                                error = it.message ?: "添加下载失败"
+                            }
+                        }
+                    }) { Text("开始下载", maxLines = 1, softWrap = false) }
+            },
+            dismissButton = {
+                TextButton(modifier = Modifier.tvFocusHighlight()
+                    .focusRequester(cancelFocus),
+                    onClick = { confirmTorrent = null }) {
+                    Text("取消", maxLines = 1, softWrap = false) }
+            })
+    }
 }
+
