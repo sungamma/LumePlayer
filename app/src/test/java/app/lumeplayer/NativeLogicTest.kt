@@ -1,6 +1,8 @@
 package app.lumeplayer
 
 import app.lumeplayer.data.CollectionLogic
+import app.lumeplayer.data.MoviePilotConfig
+import app.lumeplayer.data.MoviePilotLogic
 import app.lumeplayer.data.DetailLogic
 import app.lumeplayer.data.DownloadLogic
 import app.lumeplayer.data.DownloadEntry
@@ -3567,5 +3569,30 @@ class NativeLogicTest {
         assertEquals("v1" to 100L, PageCacheStore.get<String>("k1"))
         assertEquals(null, PageCacheStore.get<String>("k2"))
         PageCacheStore.clear()
+    }
+
+    @Test fun moviePilotLogic() {
+        assertEquals("http://192.168.1.10:3000",
+            MoviePilotLogic.normalizeBaseUrl("192.168.1.10:3000/"))
+        assertEquals(null, MoviePilotLogic.validate(
+            MoviePilotConfig("http://nas:3000", "key")))
+        assertTrue(MoviePilotLogic.validate(
+            MoviePilotConfig("", "key")) != null)
+        // 信封与直接数组两种响应都解析
+        val media = MoviePilotLogic.parseMedia(MoviePilotLogic.unwrapArray(
+            """{"success":true,"data":[{"tmdb_id":1,"title":"片","year":"2024","type":"电影","poster_path":"/a.jpg","exist":true}]}"""))
+        assertEquals(1, media.size)
+        assertTrue(media[0].inLibrary)
+        val torrents = MoviePilotLogic.parseTorrents(
+            MoviePilotLogic.unwrapArray(
+                """[{"torrent_info":{"title":"T","site_name":"站","size":1073741824,"seeders":9,"downloadvolumefactor":0},"media_info":{"tmdb_id":1}}]"""))
+        assertEquals(1, torrents.size)
+        assertTrue(torrents[0].free)
+        assertEquals("1.0 GB", MoviePilotLogic.formatSize(1073741824))
+        val tasks = MoviePilotLogic.parseDownloads(
+            MoviePilotLogic.unwrapArray(
+                """[{"hash":"abc","title":"T","progress":42.0,"size":100}]"""))
+        assertEquals(0.42, tasks[0].progress, 0.001)
+        assertEquals("等待资源", MoviePilotLogic.subscribeStateText("R"))
     }
 }
