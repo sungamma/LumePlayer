@@ -1,5 +1,8 @@
 package app.lumeplayer.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.Image
@@ -13,7 +16,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -29,10 +34,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.lumeplayer.CrashLog
 import app.lumeplayer.R
+import androidx.core.content.FileProvider
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * 设置「关于与更新」三卡：应用卡（图标/版本/作者/仓库/检查更新）、
@@ -127,38 +139,196 @@ fun AboutAppCard(isTv: Boolean) {
                             .clip(RoundedCornerShape(14.dp)))
                 }
                 Spacer(Modifier.width(14.dp))
-                Column {
+                Column(Modifier.padding(horizontal = 2.dp)) {
                     Text("LumePlayer", color = TextMain, fontSize = 20.sp,
+                        lineHeight = 26.sp,
                         fontWeight = FontWeight.Bold)
-                    Text("版本 $version", color = TextDim, fontSize = 13.sp)
+                    Text("版本 $version", color = TextDim, fontSize = 13.sp,
+                        lineHeight = 19.sp)
                     Text(AboutText.AUTHOR_LINE, color = TextDim,
-                        fontSize = 13.sp)
+                        fontSize = 13.sp, lineHeight = 19.sp)
                 }
             }
             Spacer(Modifier.height(12.dp))
-            Text(AboutText.INTRO, color = TextDim, fontSize = 13.sp)
+            Text(AboutText.INTRO, color = TextDim, fontSize = 13.sp,
+                lineHeight = 20.sp,
+                modifier = Modifier.padding(horizontal = 2.dp))
             Spacer(Modifier.height(10.dp))
             if (isTv) {
                 // TV 只显示地址，不做不可达的跳转
                 Text(AboutText.GITHUB_LABEL, color = TextDim,
-                    fontSize = 13.sp)
+                    fontSize = 13.sp, lineHeight = 20.sp,
+                    modifier = Modifier.padding(
+                        horizontal = 8.dp, vertical = 6.dp))
             } else {
+                // 蓝字首字母 G 曾被可点击区 16dp 圆角裁掉一点：
+                // 文字四边留内边距，圆角只裁背景不裁字形
                 Text(AboutText.GITHUB_LABEL, color = Accent,
-                    fontSize = 13.sp,
+                    fontSize = 13.sp, lineHeight = 20.sp,
                     modifier = Modifier.focusableClickable {
                         runCatching {
                             context.startActivity(Intent(
                                 Intent.ACTION_VIEW,
                                 Uri.parse(AboutText.GITHUB_URL)))
                         }
-                    }.padding(vertical = 4.dp))
+                    }.padding(horizontal = 10.dp, vertical = 8.dp))
             }
             Spacer(Modifier.height(6.dp))
-            Text(AboutText.COPYRIGHT, color = TextDim, fontSize = 12.sp)
+            Text(AboutText.COPYRIGHT, color = TextDim, fontSize = 12.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(horizontal = 2.dp))
         }
     }
     Spacer(Modifier.height(14.dp))
     UpdateSettingsCard()
+}
+
+/**
+ * 崩溃日志卡：关于页常驻入口（没日志也显示，wei 反馈找不到）。
+ * 可直接打开显示最新日志全文（可选中复制），也可复制/分享导出，
+ * 方便把堆栈发回排查；不自动外发，分享由用户点按触发。
+ */
+@Composable
+fun AboutCrashLogCard() {
+    val context = LocalContext.current
+    var refresh by remember { mutableStateOf(0) }
+    val logs = remember(refresh) { CrashLog.list(context) }
+    val latest = logs.firstOrNull()
+    var showLog by remember { mutableStateOf(false) }
+    var hint by remember { mutableStateOf<String?>(null) }
+    fun logText(): String = latest?.let { CrashLog.readText(it) }
+        ?: "暂无崩溃日志"
+    StaticCard {
+        Column(Modifier.fillMaxWidth().padding(18.dp)) {
+            Text("崩溃日志", color = TextMain, fontSize = 16.sp,
+                fontWeight = FontWeight.Bold, lineHeight = 22.sp)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (latest == null)
+                    "暂无崩溃日志。以后闪退后回到这里，可直接打开" +
+                        "查看、复制或分享日志，方便排查改进。"
+                else {
+                    val time = SimpleDateFormat(
+                        "yyyy-MM-dd HH:mm:ss", Locale.US)
+                        .format(Date(latest.lastModified()))
+                    "共 ${logs.size} 份，最新一份：${latest.name}" +
+                        "（$time）。可直接打开显示，也可复制或" +
+                        "分享导出发回排查。"
+                },
+                color = TextDim, fontSize = 13.sp, lineHeight = 20.sp,
+                modifier = Modifier.padding(horizontal = 2.dp))
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(modifier = Modifier.weight(1f).tvFocusHighlight(),
+                    contentPadding = androidx.compose.foundation.layout
+                        .PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    onClick = { showLog = true }) {
+                    Text("查看日志", maxLines = 1, softWrap = false)
+                }
+                Button(modifier = Modifier.weight(1f).tvFocusHighlight(),
+                    enabled = latest != null,
+                    contentPadding = androidx.compose.foundation.layout
+                        .PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    onClick = {
+                        val clipboard = context.getSystemService(
+                            Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(
+                            ClipData.newPlainText(
+                                "LumePlayer 崩溃日志", logText()))
+                        hint = "崩溃日志已复制，可粘贴发送"
+                    }) {
+                    Text("复制日志", maxLines = 1, softWrap = false)
+                }
+                Button(modifier = Modifier.weight(1f).tvFocusHighlight(),
+                    enabled = latest != null,
+                    contentPadding = androidx.compose.foundation.layout
+                        .PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    onClick = {
+                        hint = if (shareCrashLog(context, latest!!))
+                            "已打开分享，可选择发送方式导出日志"
+                        else "分享失败，请用「查看日志」打开后复制"
+                    }) {
+                    Text("分享导出", maxLines = 1, softWrap = false)
+                }
+            }
+            if (latest != null) {
+                Spacer(Modifier.height(8.dp))
+                TextButton(modifier = Modifier.tvFocusHighlight(),
+                    onClick = {
+                        val removed = CrashLog.clear(context)
+                        hint = "已清除 $removed 份崩溃日志"
+                        refresh++
+                    }) { Text("清除全部崩溃日志") }
+            }
+            hint?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, color = Accent, fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    modifier = Modifier.padding(horizontal = 2.dp))
+            }
+        }
+    }
+    if (showLog) {
+        CrashLogDialog(
+            title = latest?.name ?: "崩溃日志",
+            body = logText(),
+            onCopy = {
+                val clipboard = context.getSystemService(
+                    Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText(
+                    "LumePlayer 崩溃日志", logText()))
+                hint = "崩溃日志已复制，可粘贴发送"
+            },
+            onDismiss = { showLog = false })
+    }
+}
+
+/** 分享/导出崩溃日志文件（系统分享面板，用户主动触发才外发）。 */
+private fun shareCrashLog(context: Context, file: File): Boolean =
+    runCatching {
+        val uri = FileProvider.getUriForFile(
+            context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "LumePlayer 崩溃日志")
+            putExtra(Intent.EXTRA_TEXT, CrashLog.readText(file))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(
+            intent, "分享崩溃日志")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    }.getOrDefault(false)
+
+/** 崩溃日志全文弹窗：直接显示堆栈，可选中、横竖滚动、复制。 */
+@Composable
+private fun CrashLogDialog(title: String, body: String,
+                           onCopy: () -> Unit,
+                           onDismiss: () -> Unit) {
+    GlassAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            SelectionContainer {
+                Text(body, color = TextDim, fontSize = 12.sp,
+                    lineHeight = 17.sp, fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.heightIn(max = 520.dp)
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                        .focusableClickable { }
+                        .padding(horizontal = 8.dp, vertical = 6.dp))
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(modifier = Modifier.tvFocusHighlight(),
+                    onClick = onCopy) { Text("复制日志") }
+                TextButton(modifier = Modifier.tvFocusHighlight(),
+                    onClick = onDismiss) { Text("关闭") }
+            }
+        },
+    )
 }
 
 /** 开源信息卡：GPL-3.0、第三方许可证列表（离线）、完整许可证全文。 */

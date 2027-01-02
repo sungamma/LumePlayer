@@ -4,4 +4,7 @@
     <cache-path name="updates" path="updates/" />
     <!-- 更新包在公共下载目录 Download/LumePlayer/更新包/ 时供安装器读取 -->
     <external-path name="public_updates" path="Download/LumePlayer/" />
+    <!-- 关于页分享/导出崩溃日志（应用外部文件目录根部） -->
+    <external-files-path name="crash_logs" path="." />
+    <files-path name="internal_files" path="." />
 </paths>
