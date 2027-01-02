@@ -9,6 +9,7 @@ import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.QuickMenuLogic
 import app.lumeplayer.data.ResumeLogic
+import app.lumeplayer.data.SelectionLogic
 import app.lumeplayer.data.WatchlistEntry
 import app.lumeplayer.data.WatchlistLogic
 import app.lumeplayer.data.DisplayLogic
@@ -630,6 +631,30 @@ class NativeLogicTest {
             DownloadLogic.batchAction(DownloadStatus.Paused))
         assertEquals(DownloadLogic.BatchAction.Resume,
             DownloadLogic.batchAction(DownloadStatus.Failed))
+    }
+
+    @Test fun selectionLogic() {
+        val keys = listOf("e1", "e2", "e3", "e4", "e5")
+        // 点选切换
+        assertEquals(setOf("e2"), SelectionLogic.toggle(emptySet(), "e2"))
+        assertEquals(emptySet<String>(),
+            SelectionLogic.toggle(setOf("e2"), "e2"))
+        // 全选/取消全选
+        assertEquals(keys.toSet(), SelectionLogic.selectAll(keys))
+        assertEquals(keys.toSet(),
+            SelectionLogic.toggleAll(setOf("e1"), keys))
+        assertEquals(emptySet<String>(),
+            SelectionLogic.toggleAll(keys.toSet(), keys))
+        // 选到此处：锚点到目标整段并入，原已选保留（正/反向）
+        assertEquals(setOf("e1", "e2", "e3", "e4"),
+            SelectionLogic.selectToHere(setOf("e1", "e2"), keys, "e2", "e4"))
+        assertEquals(setOf("e2", "e3", "e4"),
+            SelectionLogic.selectToHere(setOf("e4"), keys, "e4", "e2"))
+        // 无锚点只选目标；目标不在列表不改变
+        assertEquals(setOf("e3"),
+            SelectionLogic.selectToHere(emptySet(), keys, null, "e3"))
+        assertEquals(setOf("e1"),
+            SelectionLogic.selectToHere(setOf("e1"), keys, "e1", "nope"))
     }
 
     @Test fun playbackTuningLogic() {

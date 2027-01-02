@@ -118,6 +118,7 @@ import app.lumeplayer.data.MediaSource
 import app.lumeplayer.data.Person
 import app.lumeplayer.data.QuickMenuLogic
 import app.lumeplayer.data.ResumeLogic
+import app.lumeplayer.data.SelectionLogic
 import app.lumeplayer.data.WatchlistLogic
 import app.lumeplayer.data.DisplayLogic
 import app.lumeplayer.data.LibraryVisibilityLogic
@@ -3143,6 +3144,13 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
     var digitBuffer by remember { mutableStateOf("") }
     var locatedForSeriesId by remember { mutableStateOf<String?>(null) }
     var downloadHint by remember(series.id) { mutableStateOf<String?>(null) }
+    // 选集多选下载：长按单集菜单「多选下载」或点「多选」进入，
+    // 点选/全选/选到此处（锚点=上次点选集），已下载自动跳过
+    var episodeSelecting by remember(series.id) { mutableStateOf(false) }
+    var selectedEpisodeIds by remember(series.id) {
+        mutableStateOf<Set<String>>(emptySet()) }
+    var episodeAnchorId by remember(series.id) {
+        mutableStateOf<String?>(null) }
     val episodeListState = rememberLazyListState()
     // 多版本集：点集后先选版本再播放/投屏
     var pendingEpisode by remember { mutableStateOf<Pair<MediaItem, Boolean>?>(null) }
@@ -3461,6 +3469,9 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                             Chip(season.name.ifBlank { "第 ${season.indexNumber ?: ""} 季" },
                                 season.id == selectedSeasonId) {
                                 if (season.id != selectedSeasonId) {
+                                    episodeSelecting = false
+                                    selectedEpisodeIds = emptySet()
+                                    episodeAnchorId = null
                                     selectedSeasonId = season.id
                                     selectedRangeIndex = 0
                                     highlightedEpisodeId = null
@@ -3508,6 +3519,54 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                                 Chip("⬇ 下载未看 ${unwatched.size} 集",
                                     selected = false) {
                                     batchDownload(unwatched, "未看集下载")
+                                }
+                            }
+                            Chip(if (episodeSelecting) "退出多选"
+                                else "☑ 多选下载",
+                                selected = episodeSelecting) {
+                                episodeSelecting = !episodeSelecting
+                                if (!episodeSelecting) {
+                                    selectedEpisodeIds = emptySet()
+                                    episodeAnchorId = null
+                                }
+                            }
+                        }
+                        if (episodeSelecting) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("已选 ${selectedEpisodeIds.size} 集 · " +
+                                "点集勾选，长按集「选到此处」连选一段",
+                                color = Accent, fontSize = 13.sp)
+                            Spacer(Modifier.height(8.dp))
+                            androidx.compose.foundation.layout.FlowRow(
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(10.dp),
+                                verticalArrangement =
+                                    Arrangement.spacedBy(8.dp)) {
+                                Chip("全选", selected =
+                                    selectedEpisodeIds.size ==
+                                        seasonEpisodes.size &&
+                                        seasonEpisodes.isNotEmpty()) {
+                                    selectedEpisodeIds =
+                                        SelectionLogic.toggleAll(
+                                            selectedEpisodeIds,
+                                            seasonEpisodes.map { it.id })
+                                }
+                                Chip("⬇ 下载所选 " +
+                                    "${selectedEpisodeIds.size} 集",
+                                    selected = false) {
+                                    val targets = seasonEpisodes.filter {
+                                        it.id in selectedEpisodeIds }
+                                    if (targets.isNotEmpty()) {
+                                        batchDownload(targets, "多选下载")
+                                        episodeSelecting = false
+                                        selectedEpisodeIds = emptySet()
+                                        episodeAnchorId = null
+                                    }
+                                }
+                                Chip("取消", selected = false) {
+                                    episodeSelecting = false
+                                    selectedEpisodeIds = emptySet()
+                                    episodeAnchorId = null
                                 }
                             }
                         }
@@ -3635,6 +3694,27 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                                         EpisodeJumpLogic.targetBadge(ep)
                                         else null,
                                     onFocused = { focusedEpisodeId = ep.id },
+                                    selecting = episodeSelecting,
+                                    checked = ep.id in selectedEpisodeIds,
+                                    onToggleSelect = {
+                                        selectedEpisodeIds =
+                                            SelectionLogic.toggle(
+                                                selectedEpisodeIds, ep.id)
+                                        episodeAnchorId = ep.id
+                                    },
+                                    onSelectToHere = {
+                                        selectedEpisodeIds =
+                                            SelectionLogic.selectToHere(
+                                                selectedEpisodeIds,
+                                                seasonEpisodes.map { it.id },
+                                                episodeAnchorId, ep.id)
+                                        episodeAnchorId = ep.id
+                                    },
+                                    onEnterSelection = {
+                                        episodeSelecting = true
+                                        selectedEpisodeIds = setOf(ep.id)
+                                        episodeAnchorId = ep.id
+                                    },
                                     onClick = { playEpisode(ep, cast = false) },
                                     onRestart = {
                                         playEpisode(
@@ -3705,6 +3785,11 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
                        highlighted: Boolean = false,
                        badge: String? = null,
                        onFocused: (() -> Unit)? = null,
+                       selecting: Boolean = false,
+                       checked: Boolean = false,
+                       onToggleSelect: () -> Unit = {},
+                       onSelectToHere: () -> Unit = {},
+                       onEnterSelection: () -> Unit = {},
                        onClick: () -> Unit, onRestart: () -> Unit) {
     val epContext = androidx.compose.ui.platform.LocalContext.current
     val hideSpoiler = remember(ep.id) {
@@ -3732,12 +3817,23 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
         // A6 定位集/跳集目标集：强调色描边高亮（与 TV 焦点描边
         // 叠加时焦点放大+阴影仍可分辨）；防剧透/长按菜单不变。
         FocusableCard(modifier = Modifier.focusRequester(cardFocus)
-            .then(if (highlighted) Modifier.border(2.dp, Accent,
+            .then(if (highlighted || (selecting && checked))
+                Modifier.border(2.dp, Accent,
                 RoundedCornerShape(16.dp)) else Modifier),
-            onClick = onClick, onLongClick = { showMenu = true },
+            // 多选模式：点按勾选、长按「选到此处」连选；
+            // 非多选：点按播放（TV 确认直达）、长按快捷菜单
+            onClick = if (selecting) onToggleSelect else onClick,
+            onLongClick = if (selecting) onSelectToHere
+                else ({ showMenu = true }),
             onFocused = onFocused) {
             Row(Modifier.fillMaxWidth().padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
+                if (selecting) {
+                    Text(if (checked) "☑" else "☐",
+                        color = if (checked) Accent else TextDim,
+                        fontSize = 22.sp)
+                    Spacer(Modifier.width(10.dp))
+                }
                 Box(Modifier.width(if (isTv) 190.dp else 140.dp)
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(8.dp)).background(Surface2)) {
@@ -3866,6 +3962,11 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
                                     menuHint = "已看操作失败，请检查服务器连接后重试"
                                 }
                         }
+                    }
+                    DialogChoiceRow("☑ 多选下载（勾选多集）",
+                        selected = false) {
+                        closeMenu()
+                        onEnterSelection()
                     }
                     DialogChoiceRow(
                         when (epDownload?.status) {
@@ -5778,13 +5879,63 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
     val downloadsListState = rememberSaveable(
         saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
         androidx.compose.foundation.lazy.LazyListState() }
+    // 批量管理多选：长按条目或点「批量管理」进入，点选/全选/
+    // 选到此处（锚点=上次点选条目），批量删除带确认
+    var selecting by remember { mutableStateOf(false) }
+    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var anchorKey by remember { mutableStateOf<String?>(null) }
+    var confirmDeleteSelected by remember { mutableStateOf(false) }
+    var deleteHint by remember { mutableStateOf<String?>(null) }
+    fun exitSelecting() {
+        selecting = false
+        selectedKeys = emptySet()
+        anchorKey = null
+    }
     Column(Modifier.fillMaxSize().padding(20.dp)) {
         Text("离线下载", color = TextMain, fontSize = 26.sp,
             fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
         Text("在详情页点「下载」把片子存到本机，外挂字幕一并下载；" +
-            "下载支持断点续传，离线播放不联网。",
+            "下载支持断点续传，离线播放不联网。" +
+            "长按条目可多选批量删除。",
             color = TextDim, fontSize = 13.sp)
+        if (DownloadManager.entries.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip(if (selecting) "退出多选" else "☑ 批量管理",
+                    selected = selecting) {
+                    if (selecting) exitSelecting() else selecting = true
+                }
+                if (selecting) {
+                    Chip("全选", selected =
+                        selectedKeys.size ==
+                            DownloadManager.entries.size) {
+                        selectedKeys = SelectionLogic.toggleAll(
+                            selectedKeys,
+                            DownloadManager.entries.map { it.key })
+                    }
+                    Chip("删除所选 ${selectedKeys.size} 项",
+                        selected = false) {
+                        if (selectedKeys.isNotEmpty()) {
+                            confirmDeleteSelected = true
+                        }
+                    }
+                    Chip("取消", selected = false) { exitSelecting() }
+                }
+            }
+            if (selecting) {
+                Spacer(Modifier.height(6.dp))
+                Text("已选 ${selectedKeys.size} 项 · 点条目勾选，" +
+                    "长按条目「选到此处」连选一段",
+                    color = Accent, fontSize = 13.sp)
+            }
+            deleteHint?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, color = Accent, fontSize = 13.sp)
+            }
+        }
         Spacer(Modifier.height(16.dp))
         if (DownloadManager.entries.isEmpty()) {
             Text("还没有下载。去任意电影详情页点「下载」试试。",
@@ -5795,10 +5946,45 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                 bottom = LocalGlassBottomInset.current),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(DownloadManager.entries, key = { it.key }) { entry ->
-                StaticCard {
+                val checked = entry.key in selectedKeys
+                FocusableCard(
+                    modifier = if (selecting && checked)
+                        Modifier.border(2.dp, Accent,
+                            RoundedCornerShape(16.dp)) else Modifier,
+                    onClick = {
+                        if (selecting) {
+                            selectedKeys = SelectionLogic.toggle(
+                                selectedKeys, entry.key)
+                            anchorKey = entry.key
+                        }
+                    },
+                    onLongClick = {
+                        if (selecting) {
+                            selectedKeys = SelectionLogic.selectToHere(
+                                selectedKeys,
+                                DownloadManager.entries.map { it.key },
+                                anchorKey, entry.key)
+                            anchorKey = entry.key
+                        } else {
+                            selecting = true
+                            selectedKeys = setOf(entry.key)
+                            anchorKey = entry.key
+                        }
+                    }) {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                        Text(entry.item.displayTitle, color = TextMain,
-                            fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment =
+                            Alignment.CenterVertically) {
+                            if (selecting) {
+                                Text(if (checked) "☑" else "☐",
+                                    color = if (checked) Accent
+                                        else TextDim,
+                                    fontSize = 22.sp)
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Text(entry.item.displayTitle, color = TextMain,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
                         hub.sourceLabel(entry.item.serverKey)?.let { label ->
                             Text(label, color = TextDim, fontSize = 12.sp)
                         }
@@ -5812,6 +5998,7 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                                 progress = { entry.progress },
                                 modifier = Modifier.fillMaxWidth())
                         }
+                        if (!selecting) {
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement =
                             Arrangement.spacedBy(10.dp)) {
@@ -5861,9 +6048,38 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                                         .Color(0xFFFF7A7A))
                             }
                         }
+                        }
                     }
                 }
             }
         }
+    }
+    if (confirmDeleteSelected) {
+        GlassAlertDialog(
+            onDismissRequest = { confirmDeleteSelected = false },
+            title = { Text("删除所选下载？") },
+            text = {
+                Text("将删除已选 ${selectedKeys.size} 项下载文件，" +
+                    "离线文件一并清除，不能恢复。")
+            },
+            confirmButton = {
+                TextButton(modifier = Modifier.tvFocusHighlight(),
+                    onClick = {
+                        val removed = DownloadManager
+                            .deleteMany(selectedKeys)
+                        deleteHint = "已删除 $removed 项下载"
+                        confirmDeleteSelected = false
+                        exitSelecting()
+                    }) {
+                    Text("删除", color = Color(0xFFFF7A7A))
+                }
+            },
+            dismissButton = {
+                TextButton(modifier = Modifier.tvFocusHighlight(),
+                    onClick = { confirmDeleteSelected = false }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }

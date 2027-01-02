@@ -232,6 +232,38 @@ object DownloadLogic {
 }
 
 /**
+ * 批量多选纯逻辑（下载页/选集区共用，可单测）：
+ * 点选切换、全选、选到此处（从锚点到目标的整段并入已选，
+ * 锚点是上次点选的那一项，方便连选一段集数）。
+ */
+object SelectionLogic {
+    fun toggle(selected: Set<String>, key: String): Set<String> =
+        if (key in selected) selected - key else selected + key
+
+    fun selectAll(keys: List<String>): Set<String> = keys.toSet()
+
+    /** 全选/取消全选切换：已全选则清空，否则全选。 */
+    fun toggleAll(selected: Set<String>, keys: List<String>): Set<String> =
+        if (keys.isNotEmpty() && selected.containsAll(keys)) emptySet()
+        else keys.toSet()
+
+    /**
+     * 选到此处：把锚点与目标之间（含两端）的整段并入已选，
+     * 原已选保留；锚点缺失/不在列表时只选目标一项。
+     */
+    fun selectToHere(selected: Set<String>, orderedKeys: List<String>,
+                     anchorKey: String?, targetKey: String): Set<String> {
+        val target = orderedKeys.indexOf(targetKey)
+        if (target < 0) return selected
+        val anchor = anchorKey?.let { orderedKeys.indexOf(it) } ?: -1
+        if (anchor < 0) return selected + targetKey
+        val range = orderedKeys.subList(
+            minOf(anchor, target), maxOf(anchor, target) + 1)
+        return selected + range
+    }
+}
+
+/**
  * 离线下载管理器（单例）：断点续传（Range）、暂停/继续/删除，
  * 外挂字幕一并下载。状态用 Compose snapshot list，界面直接观察。
  * 下载在应用进程内进行（未做前台服务，退到后台可能被系统杀，
@@ -374,6 +406,20 @@ object DownloadManager {
         }
         entries.removeAll { it.key == key }
         persist()
+    }
+
+    /** 批量删除（下载页多选）：取消进行中任务并删文件，返回删除数。 */
+    fun deleteMany(keys: Set<String>): Int {
+        if (keys.isEmpty()) return 0
+        var removed = 0
+        for (entry in entries.filter { it.key in keys }) {
+            jobs[entry.key]?.cancel()
+            entryDir(entry).deleteRecursively()
+            removed++
+        }
+        entries.removeAll { it.key in keys }
+        persist()
+        return removed
     }
 
     private suspend fun download(api: EmbyApi, key: String) {
