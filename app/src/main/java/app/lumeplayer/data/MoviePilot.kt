@@ -158,7 +158,7 @@ object MoviePilotLogic {
                 title = title,
                 year = o.str("year"),
                 type = when {
-                    typeRaw.contains("电") || typeRaw == "tv" -> "电视剧"
+                    typeRaw.contains("电视剧") || typeRaw == "tv" -> "电视剧"
                     else -> "电影"
                 },
                 poster = o.str("poster_path", "poster", "image"),
@@ -220,6 +220,17 @@ object MoviePilotLogic {
             )
         }
 
+    /**
+     * v3 精确搜资源：路径只放原生 ID，来源走 media_source
+     * （必填，缺了 FastAPI 直接 422），类型用 movie/tv。
+     * 旧版 tmdb: 前缀 + title/year 参数在 v3 已不认。
+     */
+    fun searchTorrentsPath(media: MpMedia): String {
+        val mtype = if (media.type == "电视剧") "tv" else "movie"
+        return "/api/v1/search/media/${media.tmdbId}" +
+            "?media_source=themoviedb&mtype=$mtype"
+    }
+
     fun subscribeStateText(state: String): String = when (state) {
         "R" -> "等待资源"
         "S" -> "搜索中"
@@ -257,7 +268,14 @@ class MoviePilotApi(private val config: MoviePilotConfig) {
                 throw IllegalStateException("API Key 不对或没权限（HTTP ${resp.code}）")
             }
             if (!resp.isSuccessful) {
-                throw IllegalStateException("MoviePilot 请求失败 HTTP ${resp.code}")
+                // 带上服务端 detail，422 等参数错误能直接看出缺什么
+                val detail = runCatching {
+                    JSONObject(body).optString("detail")
+                        .ifBlank { JSONObject(body).optString("message") }
+                }.getOrDefault("").take(200)
+                throw IllegalStateException(
+                    "MoviePilot 请求失败 HTTP ${resp.code}" +
+                        if (detail.isNotBlank()) "：$detail" else "")
             }
             body
         }
@@ -299,10 +317,7 @@ class MoviePilotApi(private val config: MoviePilotConfig) {
 
     /** 搜站点资源，跨站可能几十秒，调用方给加载状态可取消。 */
     suspend fun searchTorrents(media: MpMedia): List<MpTorrent> {
-        val mtype = enc(media.type)
-        val body = request("GET",
-            "/api/v1/search/media/tmdb:${media.tmdbId}?mtype=$mtype" +
-                "&title=${enc(media.title)}&year=${enc(media.year)}")
+        val body = request("GET", MoviePilotLogic.searchTorrentsPath(media))
         val (ok, msg) = MoviePilotLogic.successMessage(body)
         val list = MoviePilotLogic.parseTorrents(
             MoviePilotLogic.unwrapArray(body))

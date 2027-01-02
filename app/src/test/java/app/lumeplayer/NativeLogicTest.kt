@@ -3618,6 +3618,17 @@ class NativeLogicTest {
                 """[{"hash":"abc","title":"T","progress":42.0,"size":100}]"""))
         assertEquals(0.42, tasks[0].progress, 0.001)
         assertEquals("等待资源", MoviePilotLogic.subscribeStateText("R"))
+        // v3 搜资源：原生 ID + media_source 必填，类型 movie/tv（缺参 422）
+        val tv = MoviePilotLogic.parseMedia(MoviePilotLogic.unwrapArray(
+            """[{"tmdb_id":85995,"title":"爆笑虫子","year":"2018","type":"电视剧"}]"""))[0]
+        assertEquals("电视剧", tv.type)
+        assertEquals(
+            "/api/v1/search/media/85995?media_source=themoviedb&mtype=tv",
+            MoviePilotLogic.searchTorrentsPath(tv))
+        assertEquals("电影", media[0].type)
+        assertEquals(
+            "/api/v1/search/media/1?media_source=themoviedb&mtype=movie",
+            MoviePilotLogic.searchTorrentsPath(media[0]))
     }
 
     @Test fun subtitleAlignOffsetAndDrift() {
