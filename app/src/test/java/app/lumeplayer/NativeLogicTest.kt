@@ -3629,6 +3629,16 @@ class NativeLogicTest {
         assertEquals(
             "/api/v1/search/media/1?media_source=themoviedb&mtype=movie",
             MoviePilotLogic.searchTorrentsPath(media[0]))
+        // 盗梦空间是电影、年份完整日期只显四位年
+        val inception = MoviePilotLogic.parseMedia(
+            MoviePilotLogic.unwrapArray(
+                """[{"tmdb_id":27205,"title":"盗梦空间","year":"2010-07-16","type":"电影"}]"""))[0]
+        assertEquals("电影", inception.type)
+        assertEquals("2010", inception.year)
+        val payload = MoviePilotLogic.subscribePayload(inception)
+        assertEquals("themoviedb", payload.getString("media_source"))
+        assertEquals("27205", payload.getString("media_id"))
+        assertEquals("电影", payload.getString("type"))
     }
 
     @Test fun subtitleAlignOffsetAndDrift() {

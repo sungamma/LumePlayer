@@ -290,7 +290,7 @@ fun MoviePilotScreen(isTv: Boolean) {
                                     if (media.rating > 0)
                                         " · ★${"%.1f".format(media.rating)}" else "",
                                     color = TextDim, fontSize = 11.sp,
-                                    maxLines = 1)
+                                    maxLines = 1, softWrap = false)
                             }
                         }
                     }

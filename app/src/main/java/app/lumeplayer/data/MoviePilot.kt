@@ -59,6 +59,8 @@ data class MpMedia(
     val overview: String,
     val rating: Double,
     val inLibrary: Boolean,
+    val mediaSource: String = "themoviedb",
+    val mediaId: String = "",
 )
 
 data class MpTorrent(
@@ -153,12 +155,17 @@ object MoviePilotLogic {
             val title = o.str("title", "name")
             if (title.isBlank()) return@mapNotNull null
             val typeRaw = o.str("type", "type_name", "media_type")
+                .trim().lowercase()
+            // 年份只取四位年，完整日期会把卡片一行挤截断
+            val yearRaw = o.str("year", "release_date", "first_air_date")
             MpMedia(
                 tmdbId = o.int("tmdb_id", "tmdbid", "id"),
                 title = title,
-                year = o.str("year"),
+                year = Regex("""\d{4}""").find(yearRaw)?.value ?: yearRaw,
                 type = when {
-                    typeRaw.contains("电视剧") || typeRaw == "tv" -> "电视剧"
+                    // 「电影」也含「电」，不能只判单字（盗梦空间曾误显电视剧）
+                    typeRaw.contains("电视剧") || typeRaw == "tv" ||
+                        typeRaw == "电视剧" -> "电视剧"
                     else -> "电影"
                 },
                 poster = o.str("poster_path", "poster", "image"),
@@ -167,6 +174,11 @@ object MoviePilotLogic {
                 inLibrary = o.optBoolean("exist", false) ||
                     o.optBoolean("in_library", false) ||
                     o.str("library").isNotBlank(),
+                mediaSource = o.str("media_source")
+                    .ifBlank { "themoviedb" },
+                mediaId = o.str("media_id").ifBlank {
+                    o.int("tmdb_id", "tmdbid", "id").toString()
+                },
             )
         }
 
@@ -227,9 +239,19 @@ object MoviePilotLogic {
      */
     fun searchTorrentsPath(media: MpMedia): String {
         val mtype = if (media.type == "电视剧") "tv" else "movie"
-        return "/api/v1/search/media/${media.tmdbId}" +
-            "?media_source=themoviedb&mtype=$mtype"
+        val id = media.mediaId.ifBlank { media.tmdbId.toString() }
+        return "/api/v1/search/media/$id" +
+            "?media_source=${media.mediaSource}&mtype=$mtype"
     }
+
+    /** v3 订阅身份走 media_source+media_id，tmdbid 字段已不认。 */
+    fun subscribePayload(media: MpMedia): JSONObject = JSONObject()
+        .put("name", media.title)
+        .put("year", media.year)
+        .put("type", media.type)
+        .put("media_source", media.mediaSource)
+        .put("media_id", media.mediaId.ifBlank { media.tmdbId.toString() })
+        .put("best_version", 0)
 
     fun subscribeStateText(state: String): String = when (state) {
         "R" -> "等待资源"
@@ -303,13 +325,8 @@ class MoviePilotApi(private val config: MoviePilotConfig) {
     }
 
     suspend fun subscribe(media: MpMedia): String {
-        val payload = JSONObject()
-            .put("name", media.title)
-            .put("year", media.year)
-            .put("type", media.type)
-            .put("tmdbid", media.tmdbId)
-            .put("best_version", 0)
-        val body = request("POST", "/api/v1/subscribe/", payload.toString())
+        val body = request("POST", "/api/v1/subscribe/",
+            MoviePilotLogic.subscribePayload(media).toString())
         val (ok, msg) = MoviePilotLogic.successMessage(body)
         if (!ok) throw IllegalStateException(msg.ifBlank { "订阅失败" })
         return msg.ifBlank { "已订阅，MoviePilot 会自动找资源下载" }
