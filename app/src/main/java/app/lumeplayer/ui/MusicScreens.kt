@@ -81,6 +81,17 @@ private fun ServerHub.apiMap(): Map<String, EmbyApi> =
     visibleAccounts.associate { it.key to apiFor(it.key) }
 
 /**
+ * 音乐页签记忆：进艺术家/专辑详情后音乐页组合被销毁，普通
+ * remember 返回时重置为专辑（wei 反馈从艺术家返回跑到专辑）。
+ * 进程内记住上次页签，返回落回原页签列表。
+ */
+private object MusicTabMemory { var tab: MusicTab = MusicTab.Albums }
+
+private fun musicCacheKey(hub: ServerHub, tab: MusicTab): String =
+    "music|" + hub.visibleAccounts.joinToString(",") { it.key } +
+        "|" + hub.aggregate + "|" + tab.name
+
+/**
  * 音乐页：聚合模式汇总勾选服务器的全部音乐库（专辑/艺术家/歌曲/歌单
  * 四页签），单服务器模式只看当前一台；条目带来源标识，TV 遥控器可聚焦。
  */
@@ -91,7 +102,7 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                 onCollection: (MediaItem) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableStateOf(MusicTab.Albums) }
+    var tab by rememberSaveable { mutableStateOf(MusicTabMemory.tab) }
     var items by remember { mutableStateOf<List<MediaItem>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
@@ -161,16 +172,31 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
 
     LaunchedEffect(tab, reload, hub) {
         error = null
-        items = null
         page = 0
-        hasMore = false
+        // 音乐缓存：先显上次列表瞬间返回/切页签，新鲜期 30 秒内
+        // 不发请求，过期后台刷新原地替换，失败保留缓存不清屏
+        val cacheKey = musicCacheKey(hub, tab)
+        val cached = app.lumeplayer.data.PageCacheStore
+            .get<Pair<List<MediaItem>, Boolean>>(cacheKey)
+        if (cached != null && reload == 0) {
+            items = cached.first.first; hasMore = cached.first.second
+            if (System.currentTimeMillis() - cached.second <
+                app.lumeplayer.data.PageCacheLogic
+                    .LIBRARY_ITEMS_FRESH_MS) return@LaunchedEffect
+        } else {
+            items = null; hasMore = false
+        }
         try {
             val (loaded, more) = loadPage(tab, 0)
             items = loaded; hasMore = more
+            app.lumeplayer.data.PageCacheStore.put(
+                cacheKey, loaded to more, System.currentTimeMillis())
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = friendlyError(e); items = emptyList()
+            if (items == null) {
+                error = friendlyError(e); items = emptyList()
+            }
         }
     }
 
@@ -185,10 +211,14 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
             try {
                 val (loaded, more) = loadPage(snapshotTab, nextPage)
                 if (tab == snapshotTab && items != null) {
-                    items = MusicLogic.dedupeItems(
+                    val mergedItems = MusicLogic.dedupeItems(
                         AggregateLogic.mergeItems(listOf(snapshot, loaded)))
+                    items = mergedItems
                     page = nextPage
                     hasMore = more
+                    app.lumeplayer.data.PageCacheStore.put(
+                        musicCacheKey(hub, snapshotTab),
+                        mergedItems to more, System.currentTimeMillis())
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -215,7 +245,15 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                 Chip(entry.label, selected = tab == entry,
                     requester = if (tab == entry) selectedTabFocus
                         else null) {
-                    if (tab != entry) { items = null; tab = entry }
+                    if (tab != entry) {
+                        // 切页签先上该页签缓存（无缓存才骨架），不串旧页签数据
+                        val c = app.lumeplayer.data.PageCacheStore
+                            .get<Pair<List<MediaItem>, Boolean>>(
+                                musicCacheKey(hub, entry))
+                        items = c?.first?.first
+                        hasMore = c?.first?.second ?: false
+                        tab = entry; MusicTabMemory.tab = entry
+                    }
                 }
             }
         }
@@ -454,8 +492,20 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
     }
     LaunchedEffect(item.id, item.serverKey, reload) {
         error = null
-        tracks = null
-        albums = emptyList()
+        // 详情缓存：再次进同一艺术家/专辑先显缓存瞬间出曲目，
+        // 30 秒内不重拉，过期后台刷新
+        val cacheKey = "musicCollection|" + item.serverKey +
+            "|" + item.id
+        val cached = app.lumeplayer.data.PageCacheStore
+            .get<Pair<List<MediaItem>, List<MediaItem>>>(cacheKey)
+        if (cached != null && reload == 0) {
+            tracks = cached.first.first; albums = cached.first.second
+            if (System.currentTimeMillis() - cached.second <
+                app.lumeplayer.data.PageCacheLogic
+                    .LIBRARY_ITEMS_FRESH_MS) return@LaunchedEffect
+        } else {
+            tracks = null; albums = emptyList()
+        }
         try {
             val api = hub.apiFor(item)
             tracks = when (item.type) {
@@ -471,10 +521,15 @@ fun MusicCollectionScreen(hub: ServerHub, item: MediaItem, isTv: Boolean,
                 }
                 else -> emptyList()
             }
+            app.lumeplayer.data.PageCacheStore.put(cacheKey,
+                (tracks ?: emptyList()) to albums,
+                System.currentTimeMillis())
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = friendlyError(e); tracks = emptyList()
+            if (tracks == null) {
+                error = friendlyError(e); tracks = emptyList()
+            }
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
