@@ -86,14 +86,18 @@ fun MoviePilotSettingsCard(isTv: Boolean) {
             "API Key 权限大，只存本机加密存储，不随配置同步。",
             color = TextDim, fontSize = 13.sp)
         Spacer(Modifier.height(12.dp))
+        // 与其他输入框完全统一：同圆角/配色，不加 tvFocusHighlight
+        // （那会变 28dp 药丸+4dp 粗边框+放大，和别处不一致）
         OutlinedTextField(baseUrl, { baseUrl = it }, singleLine = true,
-            label = { Text("地址，如 http://192.168.1.10:3000") }, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
-            modifier = Modifier.fillMaxWidth().tvFocusHighlight())
+            label = { Text("MoviePilot 地址") },
+            placeholder = { Text("http://192.168.1.10:3000") },
+            colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
+            modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(apiKey, { apiKey = it }, singleLine = true,
             label = { Text("API Key") }, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
             visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth().tvFocusHighlight())
+            modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(modifier = Modifier.weight(1f).tvFocusHighlight(),
