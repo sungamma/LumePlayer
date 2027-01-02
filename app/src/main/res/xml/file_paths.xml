@@ -2,4 +2,6 @@
 <paths>
     <!-- 自动更新下载的 APK 放在 cacheDir/updates/ -->
     <cache-path name="updates" path="updates/" />
+    <!-- 更新包在公共下载目录 Download/LumePlayer/更新包/ 时供安装器读取 -->
+    <external-path name="public_updates" path="Download/LumePlayer/" />
 </paths>

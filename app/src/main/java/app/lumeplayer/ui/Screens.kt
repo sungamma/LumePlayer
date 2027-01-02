@@ -5999,10 +5999,54 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
         Text("离线下载", color = TextMain, fontSize = 26.sp,
             fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
-        Text("在详情页点「下载」把片子存到本机，外挂字幕一并下载；" +
-            "下载支持断点续传，离线播放不联网。" +
-            "长按条目可多选批量删除。",
+        Text("下载到公共下载目录 Download/LumePlayer/，按 Emby 的" +
+            "媒体库/剧名/季结构存放，外挂字幕同文件夹；" +
+            "支持断点续传，离线播放不联网。长按条目可多选批量删除。",
             color = TextDim, fontSize = 13.sp)
+        if (!DownloadManager.canWritePublic()) {
+            Spacer(Modifier.height(10.dp))
+            StaticCard {
+                Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                    Text("还没授权写入公共下载目录",
+                        color = TextMain, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text("未授权时新下载先放应用下载目录/LumePlayer/；" +
+                        "授予「所有文件访问」后，新下载自动改放 " +
+                        "Download/LumePlayer/（已下载的不挪位置）。",
+                        color = TextDim, fontSize = 13.sp)
+                    Spacer(Modifier.height(10.dp))
+                    Button(modifier = Modifier.tvFocusHighlight(),
+                        onClick = {
+                            val opened = runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.provider.Settings
+                                            .ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        android.net.Uri.parse(
+                                            "package:" +
+                                                context.packageName))
+                                        .addFlags(android.content.Intent
+                                            .FLAG_ACTIVITY_NEW_TASK))
+                            }.isSuccess || runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.provider.Settings
+                                            .ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                        .addFlags(android.content.Intent
+                                            .FLAG_ACTIVITY_NEW_TASK))
+                            }.isSuccess
+                            if (!opened) {
+                                deleteHint = "这台设备没有所有文件访问" +
+                                    "设置页，下载继续放应用下载目录"
+                            }
+                        }) {
+                        Text("去授权所有文件访问", maxLines = 1,
+                            softWrap = false)
+                    }
+                }
+            }
+        }
         if (DownloadManager.entries.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             androidx.compose.foundation.layout.FlowRow(
@@ -6095,6 +6139,8 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
                         Spacer(Modifier.height(6.dp))
                         Text(entry.progressLabel, color = TextDim,
                             fontSize = 13.sp)
+                        Text(DownloadManager.locationLabel(entry),
+                            color = TextDim, fontSize = 12.sp)
                         if (entry.status == DownloadStatus.Downloading ||
                             entry.status == DownloadStatus.Paused) {
                             Spacer(Modifier.height(8.dp))

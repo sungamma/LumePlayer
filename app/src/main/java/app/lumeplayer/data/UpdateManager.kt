@@ -265,7 +265,64 @@ object UpdateManager {
     }
 
     /**
-     * 下载 APK 到 cacheDir/updates/，支持断点续传：先写 <apk>.part，
+     * 更新包目录：公共下载目录 Download/LumePlayer/更新包/
+     * （与离线下载同一 LumePlayer 文件夹，位置明示给用户）；
+     * 没授权写公共目录时回退应用缓存 updates/。
+     */
+    fun updatePackageDir(context: Context): File =
+        if (DownloadStorage.canWritePublic()) {
+            File(DownloadStorage.publicRoot(), "更新包")
+                .apply { mkdirs() }
+        } else {
+            File(context.cacheDir, "updates").apply { mkdirs() }
+        }
+
+    private fun legacyUpdateDir(context: Context): File =
+        File(context.cacheDir, "updates")
+
+    /** 更新包位置文案（弹窗/设置页告知用户）。 */
+    fun updatePackageLocationLabel(context: Context,
+                                   apkName: String): String =
+        if (DownloadStorage.canWritePublic()) {
+            "Download/LumePlayer/更新包/$apkName"
+        } else {
+            "应用缓存/updates/$apkName（授权所有文件访问后改放 " +
+                "Download/LumePlayer/更新包/）"
+        }
+
+    /** 从更新包文件名解析版本号：LumePlayer-v0.8.2-arm64-v8a.apk(.part)。 */
+    fun packageVersionOf(fileName: String): String? =
+        Regex("""LumePlayer-v([0-9]+(?:\.[0-9]+)*)-""")
+            .find(fileName)?.groupValues?.get(1)
+
+    /** 包版本不高于当前版本=已更新完（或更旧），应删除。 */
+    fun shouldDeletePackage(fileName: String,
+                            currentVersion: String): Boolean {
+        val version = packageVersionOf(fileName) ?: return false
+        return compareVersions(version, currentVersion) <= 0
+    }
+
+    /**
+     * 更新完成后删除更新包：安装器拉起时还不能删（正在用），
+     * 下次启动发现当前版本已不低于包版本就删掉包与残片；
+     * 用户取消安装时包版本高于当前，保留供重试不重下。
+     * 返回删除文件数。
+     */
+    fun cleanupInstalledPackages(context: Context): Int {
+        val current = currentVersionName(context)
+        var removed = 0
+        for (dir in listOf(updatePackageDir(context),
+            legacyUpdateDir(context))) {
+            dir.listFiles()?.forEach { file ->
+                if (shouldDeletePackage(file.name, current) &&
+                    file.delete()) removed++
+            }
+        }
+        return removed
+    }
+
+    /**
+     * 下载 APK 到更新包目录（见 updatePackageDir），支持断点续传：先写 <apk>.part，
      * 中断（网络断/切后台/App 重启）后凭已有字节发 Range 继续；
      * 服务器不支持 Range（200）则从头写；416 表示已下完。
      * 失败自动重试最多 3 次（退避 2s/5s），每次都从断点继续。
@@ -277,7 +334,7 @@ object UpdateManager {
         info: UpdateInfo,
         onProgress: (Int) -> Unit,
     ): File = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val dir = updatePackageDir(context)
         // 清理旧版本安装包与残片，避免缓存越积越大（保留本版 .part 续传）
         dir.listFiles()?.forEach {
             if (it.name != info.apkName && it.name != info.apkName + ".part") it.delete()

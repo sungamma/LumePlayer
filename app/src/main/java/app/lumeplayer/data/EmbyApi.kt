@@ -125,6 +125,31 @@ class EmbyApi(private val session: ServerSession?) {
         )
     }
 
+    /**
+     * 条目祖先链（媒体库→剧→季等文件夹层级，下载保持 Emby
+     * 组织结构用）：Emby 走 /Users/{id}/Items/{item}/Ancestors，
+     * Jellyfin 走 /Items/{item}/Ancestors，依次尝试，失败返回空
+     * （调用方按类型拼兜底结构，不阻断下载）。
+     */
+    suspend fun ancestors(itemId: String): List<MediaItem> {
+        val s = session ?: return emptyList()
+        for (path in listOf(
+            "/Users/${s.userId}/Items/$itemId/Ancestors",
+            "/Items/$itemId/Ancestors?UserId=${s.userId}",
+        )) {
+            val result = runCatching {
+                val raw = requestRaw("GET", path)
+                when (raw) {
+                    is JSONArray -> (0 until raw.length()).mapNotNull {
+                        raw.optJSONObject(it)?.let(::parseItem) }
+                    else -> Parser.parseItems(raw)
+                }
+            }.getOrNull()
+            if (!result.isNullOrEmpty()) return result
+        }
+        return emptyList()
+    }
+
     suspend fun libraries(): List<LibraryView> {
         val s = requireSession()
         val raw = requestRaw("GET", "/Users/${s.userId}/Views?IncludeHidden=false")
@@ -300,7 +325,7 @@ class EmbyApi(private val session: ServerSession?) {
         val trickplayField = if (s.kind == ServerKind.JELLYFIN) ",Trickplay" else ""
         val json = request("GET",
             "/Users/${s.userId}/Items/$itemId" +
-            "?Fields=Overview,MediaSources,People,Genres,Chapters,ChildCount$trickplayField" +
+            "?Fields=Overview,MediaSources,People,Genres,Chapters,ChildCount,Path$trickplayField" +
             "&EnableUserData=true")
         return tagItems(listOf(parseItem(json))).first()
     }
@@ -335,7 +360,7 @@ class EmbyApi(private val session: ServerSession?) {
         val season = if (seasonId != null) "&SeasonId=$seasonId" else ""
         val raw = requestRaw("GET",
             "/Shows/$seriesId/Episodes?UserId=${s.userId}$season" +
-            "&Fields=Overview,MediaSources,Chapters" +
+            "&Fields=Overview,MediaSources,Chapters,Path" +
             (if (s.kind == ServerKind.JELLYFIN) ",Trickplay" else "") +
             "&EnableUserData=true&ImageTypeLimit=1")
         return SeriesLogic.sortedEpisodes(tagItems(Parser.parseItems(raw)))
@@ -1234,6 +1259,7 @@ class EmbyApi(private val session: ServerSession?) {
             childCount = j.optInt("ChildCount").takeIf { j.has("ChildCount") },
             lastPlayedDate = userData?.optString("LastPlayedDate")
                 ?.ifBlank { null },
+            serverPath = j.optString("Path").ifBlank { null },
         )
     }
 
@@ -1300,6 +1326,7 @@ class EmbyApi(private val session: ServerSession?) {
         runTimeTicks = j.optLong("RunTimeTicks").takeIf { it > 0 },
         isInfiniteStream = j.optBoolean("IsInfiniteStream"),
         liveStreamId = j.optString("LiveStreamId").ifBlank { null },
+        path = j.optString("Path").ifBlank { null },
         streams = j.optJSONArray("MediaStreams").toList().map(::parseStream),
     )
 

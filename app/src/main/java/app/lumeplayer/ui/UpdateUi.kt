@@ -76,6 +76,12 @@ fun AutoUpdateHost() {
                 ) {
                     Text("当前版本 v${UpdateManager.currentVersionName(context)}，" +
                         "更新包约 ${formatSize(s.info.sizeBytes)}。")
+                    Spacer(Modifier.height(6.dp))
+                    Text("更新包下载到：" +
+                        UpdateManager.updatePackageLocationLabel(
+                            context, s.info.apkName) +
+                        "，更新完成后自动删除。",
+                        fontSize = 13.sp)
                     Spacer(Modifier.height(10.dp))
                     Text("更新日志", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Spacer(Modifier.height(4.dp))
@@ -118,7 +124,9 @@ fun AutoUpdateHost() {
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(8.dp))
-                        Text("已下载 ${s.percent}%")
+                        Text("已下载 ${s.percent}% · 下载到 " +
+                            UpdateManager.updatePackageLocationLabel(
+                                context, s.info.apkName))
                     } else {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Spacer(Modifier.height(8.dp))
@@ -256,6 +264,12 @@ fun UpdateSettingsCard() {
                 is UpdateUiState.Available -> {
                     Text("发现新版本 v${s.info.versionName}（约 ${formatSize(s.info.sizeBytes)}）",
                         color = Accent, fontSize = 14.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text("更新包下载到：" +
+                        UpdateManager.updatePackageLocationLabel(
+                            context, s.info.apkName) +
+                        "，更新完成后自动删除。",
+                        color = TextDim, fontSize = 13.sp)
                     if (s.info.notes.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
                         Text(s.info.notes, color = TextDim, fontSize = 13.sp,

@@ -12,6 +12,7 @@ import app.lumeplayer.data.ResumeLogic
 import app.lumeplayer.data.SelectionLogic
 import app.lumeplayer.data.ProxyConfig
 import app.lumeplayer.data.ProxyLogic
+import app.lumeplayer.data.DownloadPathLogic
 import app.lumeplayer.data.WatchlistEntry
 import app.lumeplayer.data.WatchlistLogic
 import app.lumeplayer.data.DisplayLogic
@@ -694,6 +695,82 @@ class NativeLogicTest {
         assertEquals(null, ProxyLogic.mpvProxyUrl(ProxyConfig()))
         assertEquals("HTTP 代理 127.0.0.1:7890", ProxyLogic.describe(
             ProxyConfig(true, "HTTP", "127.0.0.1", 7890)))
+    }
+
+    @Test fun downloadPathLogic() {
+        val ep = MediaItem(id = "e1", name = "冰淇淋", type = "Episode",
+            seriesName = "爆笑虫子", seasonName = "第 1 季",
+            indexNumber = 2, parentIndexNumber = 1, serverKey = "A")
+        val src = MediaSource("s1", container = "mkv")
+        // 兜底结构：电视剧/剧名/季/剧名 S01E02 集名
+        assertEquals("电视剧/爆笑虫子/第 1 季/爆笑虫子 S01E02 冰淇淋.mkv",
+            DownloadPathLogic.relativePath(ep, src))
+        // 祖先链结构：真实媒体库名/剧名/季名，顺序不限
+        val ancestors = listOf(
+            MediaItem(id = "season", name = "Season 1", type = "Season"),
+            MediaItem(id = "series", name = "爆笑虫子", type = "Series"),
+            MediaItem(id = "lib", name = "动画片", type = "CollectionFolder"),
+            MediaItem(id = "root", name = "root", type = "UserRootFolder"),
+        )
+        assertEquals("动画片/爆笑虫子/Season 1/爆笑虫子 S01E02 冰淇淋.mkv",
+            DownloadPathLogic.relativePath(ep, src, ancestors))
+        // 服务器原文件名优先（源路径/条目路径）
+        val srcPath = MediaSource("s2", container = "mkv",
+            path = "/media/动画/爆笑虫子/Season 1/Larva.S01E02.mkv")
+        assertEquals("动画片/爆笑虫子/Season 1/Larva.S01E02.mkv",
+            DownloadPathLogic.relativePath(ep, srcPath, ancestors))
+        // 电影兜底：电影/片名 (年)/片名
+        val movie = MediaItem(id = "m1", name = "流浪地球",
+            type = "Movie", productionYear = 2019, serverKey = "A")
+        assertEquals("电影/流浪地球 (2019)/流浪地球.mkv",
+            DownloadPathLogic.relativePath(movie, src))
+        // 非法字符清洗与同名冲突后缀
+        assertEquals("a b c", DownloadPathLogic.sanitizeSegment("a/b:c"))
+        assertEquals("未命名", DownloadPathLogic.sanitizeSegment("///"))
+        val existing = setOf("电视剧/剧/Season 1/e.mkv",
+            "电视剧/剧/Season 1/e (2).mkv")
+        assertEquals("电视剧/剧/Season 1/e (3).mkv",
+            DownloadPathLogic.dedupeRelativePath(
+                "电视剧/剧/Season 1/e.mkv") { it in existing })
+        // 字幕与视频同名加语言后缀
+        assertEquals("Larva.S01E02.chi.srt",
+            DownloadPathLogic.subtitleFileName(
+                "动画片/爆笑虫子/Season 1/Larva.S01E02.mkv",
+                "chi", 2, "srt"))
+        // 旧下载记录兼容：无 relativePath 解码为 null（内部目录）
+        val legacy = DownloadLogic.decode(
+            "[{\"key\":\"k\",\"fileName\":\"video.mkv\"," +
+                "\"item\":{\"id\":\"i1\",\"name\":\"片\"," +
+                "\"type\":\"Movie\",\"serverKey\":\"A\"}}]")
+        assertEquals(1, legacy.size)
+        assertEquals(null, legacy[0].relativePath)
+        // 新记录相对路径/存储根往返
+        val entry = DownloadEntry("k2", ep, src, "e.mkv",
+            relativePath = "动画片/爆笑虫子/Season 1/e.mkv",
+            storageRoot = "public")
+        val decoded = DownloadLogic.decode(
+            DownloadLogic.encode(listOf(entry)))
+        assertEquals("动画片/爆笑虫子/Season 1/e.mkv",
+            decoded[0].relativePath)
+        assertEquals("public", decoded[0].storageRoot)
+        assertEquals("第 1 季", decoded[0].item.seasonName)
+    }
+
+    @Test fun updatePackageCleanupLogic() {
+        assertEquals("0.8.2", UpdateManager.packageVersionOf(
+            "LumePlayer-v0.8.2-arm64-v8a.apk"))
+        assertEquals("0.8.2", UpdateManager.packageVersionOf(
+            "LumePlayer-v0.8.2-universal.apk.part"))
+        assertEquals(null, UpdateManager.packageVersionOf("other.apk"))
+        // 更新完（当前>=包版本）删除；取消安装（包更新）保留重试
+        assertTrue(UpdateManager.shouldDeletePackage(
+            "LumePlayer-v0.8.2-arm64-v8a.apk", "0.8.2"))
+        assertTrue(UpdateManager.shouldDeletePackage(
+            "LumePlayer-v0.8.1-arm64-v8a.apk", "0.8.2"))
+        assertTrue(!UpdateManager.shouldDeletePackage(
+            "LumePlayer-v0.8.3-arm64-v8a.apk", "0.8.2"))
+        assertTrue(!UpdateManager.shouldDeletePackage(
+            "random.apk", "0.8.2"))
     }
 
     @Test fun playbackTuningLogic() {

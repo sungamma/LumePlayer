@@ -29,6 +29,11 @@ data class DownloadEntry(
     val item: MediaItem,
     val source: MediaSource?,
     val fileName: String,
+    /** LumePlayer 下载根内的结构相对路径（媒体库/剧名/季/文件名）；
+     *  null=旧版下载（应用内部目录 downloads/<key>/），兼容不迁移。 */
+    val relativePath: String? = null,
+    /** 存储根：public=Download/LumePlayer，app=应用下载目录。 */
+    val storageRoot: String? = null,
     val subtitleFiles: List<String> = emptyList(),
     val totalBytes: Long = 0,
     val downloadedBytes: Long = 0,
@@ -103,6 +108,8 @@ object DownloadLogic {
             val obj = JSONObject()
                 .put("key", e.key)
                 .put("fileName", e.fileName)
+                .put("relativePath", e.relativePath ?: JSONObject.NULL)
+                .put("storageRoot", e.storageRoot ?: JSONObject.NULL)
                 .put("totalBytes", e.totalBytes)
                 .put("downloadedBytes", e.downloadedBytes)
                 // 下载中被杀进程后重启按暂停处理，可断点续传
@@ -116,6 +123,13 @@ object DownloadLogic {
                     .put("seriesName", item.seriesName ?: JSONObject.NULL)
                     .put("seriesId", item.seriesId ?: JSONObject.NULL)
                     .put("indexNumber", item.indexNumber ?: JSONObject.NULL)
+                    .put("seasonName", item.seasonName ?: JSONObject.NULL)
+                    .put("productionYear",
+                        item.productionYear ?: JSONObject.NULL)
+                    .put("album", item.album ?: JSONObject.NULL)
+                    .put("albumArtist", item.albumArtist ?: JSONObject.NULL)
+                    .put("artists", JSONArray(item.artists))
+                    .put("serverPath", item.serverPath ?: JSONObject.NULL)
                     .put("parentIndexNumber",
                         item.parentIndexNumber ?: JSONObject.NULL)
                     .put("runTimeTicks", item.runTimeTicks ?: JSONObject.NULL)
@@ -123,6 +137,7 @@ object DownloadLogic {
             e.source?.let { src ->
                 obj.put("source", JSONObject()
                     .put("id", src.id)
+                    .put("path", src.path ?: JSONObject.NULL)
                     .put("name", src.name ?: JSONObject.NULL)
                     .put("container", src.container ?: JSONObject.NULL)
                     .put("sizeBytes", src.sizeBytes ?: JSONObject.NULL)
@@ -176,6 +191,15 @@ object DownloadLogic {
                 parentIndexNumber = itemObj.intOrNull("parentIndexNumber"),
                 runTimeTicks = itemObj.longOrNull("runTimeTicks"),
                 serverKey = itemObj.optString("serverKey"),
+                seasonName = itemObj.str("seasonName"),
+                productionYear = itemObj.intOrNull("productionYear"),
+                album = itemObj.str("album"),
+                albumArtist = itemObj.str("albumArtist"),
+                artists = itemObj.optJSONArray("artists")?.let { arr ->
+                    (0 until arr.length()).map { arr.optString(it) }
+                        .filter { it.isNotBlank() }
+                } ?: emptyList(),
+                serverPath = itemObj.str("serverPath"),
             )
             val source = obj.optJSONObject("source")?.let { src ->
                 val streams = mutableListOf<MediaStream>()
@@ -204,6 +228,7 @@ object DownloadLogic {
                 }
                 MediaSource(
                     id = src.optString("id"),
+                    path = src.str("path"),
                     name = src.str("name"),
                     container = src.str("container"),
                     sizeBytes = src.longOrNull("sizeBytes"),
@@ -219,6 +244,8 @@ object DownloadLogic {
                 item = item,
                 source = source,
                 fileName = obj.optString("fileName", "video.mkv"),
+                relativePath = obj.str("relativePath"),
+                storageRoot = obj.str("storageRoot"),
                 subtitleFiles = subs.filter { it.isNotBlank() },
                 totalBytes = obj.optLong("totalBytes"),
                 downloadedBytes = obj.optLong("downloadedBytes"),
@@ -277,12 +304,58 @@ object DownloadManager {
     private val http get() = SharedHttp.serverClient
     private var appContext: Context? = null
 
-    private fun rootDir(): File =
+    private fun legacyRootDir(): File =
         File(appContext!!.filesDir, "downloads").apply { mkdirs() }
-    fun entryDir(entry: DownloadEntry): File =
-        File(rootDir(), entry.key).apply { mkdirs() }
-    fun videoFile(entry: DownloadEntry): File =
-        File(entryDir(entry), entry.fileName)
+
+    /** 条目所在文件夹：新下载按结构路径的父目录，旧下载内部目录。 */
+    fun entryDir(entry: DownloadEntry): File {
+        val relative = entry.relativePath
+        return if (relative.isNullOrBlank()) {
+            File(legacyRootDir(), entry.key).apply { mkdirs() }
+        } else {
+            val root = DownloadStorage.rootFor(appContext!!,
+                entry.storageRoot)
+            File(root, relative).parentFile?.apply { mkdirs() } ?: root
+        }
+    }
+
+    fun videoFile(entry: DownloadEntry): File {
+        val relative = entry.relativePath
+        return if (relative.isNullOrBlank()) {
+            File(entryDir(entry), entry.fileName)
+        } else {
+            val root = DownloadStorage.rootFor(appContext!!,
+                entry.storageRoot)
+            File(root, relative).apply { parentFile?.mkdirs() }
+        }
+    }
+
+    /** 给用户看的下载位置（下载页展示）。 */
+    fun locationLabel(entry: DownloadEntry): String =
+        DownloadStorage.locationLabel(entry.storageRoot,
+            entry.relativePath)
+
+    /** 公共下载目录现在能不能写（下载页权限提示用）。 */
+    fun canWritePublic(): Boolean = DownloadStorage.canWritePublic()
+
+    /**
+     * 新条目落盘位置：结构相对路径（先按条目信息拼，下载开始
+     * 前再用祖先链精修媒体库名）+ 存储根（公共优先）；
+     * 同名文件已存在且不是本条目时加 (2) 后缀不覆盖。
+     */
+    private fun newEntryLocation(item: MediaItem,
+                                 source: MediaSource?):
+        Pair<String, String> {
+        val kind = DownloadStorage.preferredRootKind()
+        val root = DownloadStorage.rootFor(appContext!!, kind)
+        val relative = DownloadPathLogic.relativePath(item, source)
+        val deduped = DownloadPathLogic.dedupeRelativePath(relative) {
+            File(root, it).exists() &&
+                entries.none { e -> e.relativePath == it &&
+                    e.storageRoot == kind }
+        }
+        return deduped to kind
+    }
 
     fun init(context: Context) {
         if (appContext != null) return
@@ -319,9 +392,11 @@ object DownloadManager {
     fun enqueue(api: EmbyApi, item: MediaItem, source: MediaSource?) {
         val key = DownloadLogic.keyFor(item.serverKey, item.id, source?.id)
         if (entries.none { it.key == key }) {
+            val (relative, kind) = newEntryLocation(item, source)
             entries += DownloadEntry(
                 key = key, item = item, source = source,
-                fileName = DownloadLogic.fileNameFor(source?.container),
+                fileName = relative.substringAfterLast('/'),
+                relativePath = relative, storageRoot = kind,
                 totalBytes = source?.sizeBytes ?: 0)
             persist()
         }
@@ -349,10 +424,11 @@ object DownloadManager {
                 DownloadLogic.BatchAction.SkipDone -> skippedDone++
                 DownloadLogic.BatchAction.SkipActive -> skippedActive++
                 DownloadLogic.BatchAction.Enqueue -> {
+                    val (relative, kind) = newEntryLocation(item, source)
                     entries += DownloadEntry(
                         key = key, item = item, source = source,
-                        fileName = DownloadLogic
-                            .fileNameFor(source?.container),
+                        fileName = relative.substringAfterLast('/'),
+                        relativePath = relative, storageRoot = kind,
                         totalBytes = source?.sizeBytes ?: 0,
                         status = DownloadStatus.Queued)
                     keys += key; queued++
@@ -402,11 +478,34 @@ object DownloadManager {
 
     fun delete(key: String) {
         jobs[key]?.cancel()
-        entries.firstOrNull { it.key == key }?.let {
-            entryDir(it).deleteRecursively()
-        }
+        entries.firstOrNull { it.key == key }?.let { deleteFiles(it) }
         entries.removeAll { it.key == key }
         persist()
+    }
+
+    /**
+     * 删条目文件：旧下载删内部目录；新下载只删本集视频+字幕，
+     * 再向上清理空文件夹（到 LumePlayer 根为止），
+     * 不误删同季其他集。
+     */
+    private fun deleteFiles(entry: DownloadEntry) {
+        if (entry.relativePath.isNullOrBlank()) {
+            entryDir(entry).deleteRecursively()
+            return
+        }
+        val video = videoFile(entry)
+        video.delete()
+        for (name in entry.subtitleFiles) {
+            File(video.parentFile, name).delete()
+        }
+        val root = DownloadStorage.rootFor(appContext!!,
+            entry.storageRoot)
+        var dir = video.parentFile
+        while (dir != null && dir != root &&
+            dir.absolutePath.startsWith(root.absolutePath)) {
+            if (!dir.delete()) break
+            dir = dir.parentFile
+        }
     }
 
     /** 批量删除（下载页多选）：取消进行中任务并删文件，返回删除数。 */
@@ -415,7 +514,7 @@ object DownloadManager {
         var removed = 0
         for (entry in entries.filter { it.key in keys }) {
             jobs[entry.key]?.cancel()
-            entryDir(entry).deleteRecursively()
+            deleteFiles(entry)
             removed++
         }
         entries.removeAll { it.key in keys }
@@ -424,8 +523,9 @@ object DownloadManager {
     }
 
     private suspend fun download(api: EmbyApi, key: String) {
-        val entry = entries.firstOrNull { it.key == key } ?: return
+        var entry = entries.firstOrNull { it.key == key } ?: return
         try {
+            entry = refinePath(api, entry)
             // 外挂字幕先下（小文件），失败不阻断视频
             downloadSubtitles(api, entry)
             val file = videoFile(entry)
@@ -501,6 +601,39 @@ object DownloadManager {
         }
     }
 
+    /**
+     * 下载开始前用服务器祖先链精修结构路径（真实媒体库名/剧名/
+     * 季名）；已有文件字节（续传）或旧下载不挪位置，
+     * 祖先链拉不到保持兜底结构，不阻断下载。
+     */
+    private suspend fun refinePath(api: EmbyApi,
+                                   entry: DownloadEntry): DownloadEntry {
+        val relative = entry.relativePath ?: return entry
+        if (videoFile(entry).exists() &&
+            videoFile(entry).length() > 0) return entry
+        val ancestors = runCatching { api.ancestors(entry.item.id) }
+            .getOrDefault(emptyList())
+        if (ancestors.isEmpty()) return entry
+        val refined = DownloadPathLogic.relativePath(
+            entry.item, entry.source, ancestors)
+        if (refined == relative) return entry
+        val root = DownloadStorage.rootFor(appContext!!,
+            entry.storageRoot)
+        val deduped = DownloadPathLogic.dedupeRelativePath(refined) {
+            File(root, it).exists() &&
+                entries.none { e -> e.key != entry.key &&
+                    e.relativePath == it &&
+                    e.storageRoot == entry.storageRoot }
+        }
+        val updated = entry.copy(
+            relativePath = deduped,
+            fileName = deduped.substringAfterLast('/'))
+        withContext(Dispatchers.Main) {
+            update(entry.key) { updated }
+        }
+        return updated
+    }
+
     private suspend fun downloadSubtitles(api: EmbyApi,
                                           entry: DownloadEntry) {
         val source = entry.source ?: return
@@ -513,7 +646,11 @@ object DownloadManager {
                 stream) ?: continue
             val format = ExternalSubtitleLogic.streamFormat(stream.codec)
                 ?: continue
-            val name = "sub-${stream.index}.$format"
+            // 新下载字幕与视频同文件夹同名加语言后缀；旧下载保持旧名
+            val name = entry.relativePath?.let {
+                DownloadPathLogic.subtitleFileName(
+                    it, stream.language, stream.index, format)
+            } ?: "sub-${stream.index}.$format"
             val file = File(dir, name)
             if (!file.exists() || file.length() == 0L) {
                 runCatching {

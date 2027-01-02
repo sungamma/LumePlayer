@@ -14,6 +14,13 @@ class LumeApplication : Application(), ImageLoaderFactory {
         CrashLog.install(this)
         // 两条线路代理配置载入（更新/服务器分开，动态选择器即时生效）
         SharedHttp.init(this)
+        // 更新完成后删除更新包（当前版本已不低于包版本时）
+        Thread {
+            runCatching {
+                app.lumeplayer.data.UpdateManager
+                    .cleanupInstalledPackages(this)
+            }
+        }.start()
     }
 
     /**

@@ -48,6 +48,8 @@ data class MediaItem(
     val childCount: Int? = null,
     /** 最近播放时间 ISO 字符串（UserData.LastPlayedDate，观看记录用）。 */
     val lastPlayedDate: String? = null,
+    /** 服务器上的文件路径（Fields=Path 时返回，下载保持原文件名/结构用）。 */
+    val serverPath: String? = null,
 ) {
     val isAudio: Boolean get() = type == "Audio"
     val isMusicAlbum: Boolean get() = type == "MusicAlbum"
@@ -134,6 +136,8 @@ data class MediaSource(
     val runTimeTicks: Long? = null,
     val isInfiniteStream: Boolean = false,
     val liveStreamId: String? = null,
+    /** 服务器上的文件路径（下载保持原文件名用）。 */
+    val path: String? = null,
     val streams: List<MediaStream> = emptyList(),
 ) {
     val videoStream: MediaStream? get() = streams.firstOrNull { it.type == "Video" && !it.isExternal }
