@@ -56,7 +56,8 @@ class EmbyApi(private val session: ServerSession?) {
     }
 
     // 与 DV 内核共用连接池（SharedHttp），起播复用已建连接
-    private val http = SharedHttp.client
+    // 服务器线路（走服务器代理，与更新代理分开）
+    private val http get() = SharedHttp.serverClient
 
     // 搜索本地候选池缓存（包含/模糊/拼音匹配兜底用，5 分钟内复用，
     // 避免每次防抖搜索都全库拉一遍）；拉取失败时为空，只用服务器结果

@@ -202,6 +202,17 @@ class MpvEngine(private val context: Context) : PlayerEngine {
             .onFailure { PlaybackLog.log("mpv audio-spdif set failed: ${it.message}") }
         PlaybackLog.log("mpv audio passthrough=${request.audioPassthrough} " +
             "spdif=${spdif.ifBlank { "(decode)" }}")
+        // 服务器线路代理：mpv http-proxy 只支持 HTTP 代理，
+        // SOCKS 时置空直连（DV/音乐/API 仍走 SOCKS）；每次
+        // 起播前设置，改代理下次起播生效
+        runCatching {
+            m.setPropertyString("http-proxy",
+                app.lumeplayer.data.ProxyLogic
+                    .mpvProxyUrl(app.lumeplayer.data.SharedHttp
+                        .serverProxy) ?: "")
+        }.onFailure {
+            PlaybackLog.log("mpv http-proxy set failed: ${it.message}")
+        }
         m.setPropertyString("force-media-title", request.title)
         if (request.startPositionMs > 0) {
             m.setPropertyString("start", "+${request.startPositionMs / 1000.0}")

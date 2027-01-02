@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
@@ -119,6 +120,9 @@ import app.lumeplayer.data.Person
 import app.lumeplayer.data.QuickMenuLogic
 import app.lumeplayer.data.ResumeLogic
 import app.lumeplayer.data.SelectionLogic
+import app.lumeplayer.data.ProxyConfig
+import app.lumeplayer.data.ProxyLogic
+import app.lumeplayer.data.SharedHttp
 import app.lumeplayer.data.WatchlistLogic
 import app.lumeplayer.data.DisplayLogic
 import app.lumeplayer.data.LibraryVisibilityLogic
@@ -4618,6 +4622,74 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
     }
 }
 
+/**
+ * 一条线路的代理设置卡：开关 + HTTP/SOCKS + 主机 + 端口，
+ * 保存后立即生效（动态代理选择器）。TV 输入走按钮行弹窗，
+ * 焦点经过不弹输入法。校验不过不保存并明示原因。
+ */
+@Composable
+private fun ProxyLineCard(title: String, desc: String, isTv: Boolean,
+                          initial: ProxyConfig,
+                          onSave: (ProxyConfig) -> Unit) {
+    var enabled by remember(initial) { mutableStateOf(initial.enabled) }
+    var type by remember(initial) { mutableStateOf(initial.type) }
+    var host by remember(initial) { mutableStateOf(initial.host) }
+    var portText by remember(initial) {
+        mutableStateOf(if (initial.port > 0) initial.port.toString()
+            else "") }
+    var hint by remember { mutableStateOf<String?>(null) }
+    StaticCard {
+        Column(Modifier.fillMaxWidth().padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = TextMain, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold)
+                    Text(desc, color = TextDim, fontSize = 13.sp)
+                }
+                LumeSwitch(checked = enabled,
+                    onCheckedChange = { enabled = it })
+            }
+            if (enabled) {
+                Spacer(Modifier.height(12.dp))
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("HTTP 代理", selected = type == "HTTP") {
+                        type = "HTTP" }
+                    Chip("SOCKS 代理", selected = type == "SOCKS") {
+                        type = "SOCKS" }
+                }
+                Spacer(Modifier.height(12.dp))
+                SettingsEditField("代理主机（IP 或域名，如 127.0.0.1）",
+                    host, isTv) { host = it }
+                Spacer(Modifier.height(10.dp))
+                SettingsEditField("代理端口（如 7890）",
+                    portText, isTv) {
+                    portText = it.filter { c -> c.isDigit() }.take(5) }
+            }
+            Spacer(Modifier.height(12.dp))
+            Button(modifier = Modifier.tvFocusHighlight(),
+                onClick = {
+                    val config = ProxyLogic.normalize(ProxyConfig(
+                        enabled = enabled, type = type, host = host,
+                        port = portText.toIntOrNull() ?: 0))
+                    val error = ProxyLogic.validate(config)
+                    if (error != null) {
+                        hint = error
+                    } else {
+                        onSave(config)
+                        host = config.host
+                        hint = "已保存并立即生效：${ProxyLogic.describe(config)}"
+                    }
+                }) { Text("保存并生效", maxLines = 1, softWrap = false) }
+            hint?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, color = Accent, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
 @Composable
 fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                    onSwitchServer: (String) -> Unit,
@@ -4660,7 +4732,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
     var category by remember { mutableStateOf<String?>(null) }
     var pendingCategoryFocus by remember { mutableStateOf<String?>(null) }
     val categoryFocus = remember {
-        List(5) { FocusRequester() }
+        List(6) { FocusRequester() }
     }
     androidx.activity.compose.BackHandler(enabled = category != null) {
         val backTo = category
@@ -4693,6 +4765,8 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                     "连播、手势、帧率匹配、音频直通"),
                 Triple(Icons.Filled.Subtitles, "字幕",
                     "字号、颜色、位置、延迟"),
+                Triple(Icons.Filled.Language, "网络与代理",
+                    "更新与服务器分开走代理"),
                 Triple(Icons.Filled.Info, "关于与更新",
                     "版本、检查更新、退出登录"),
             )
@@ -4927,6 +5001,36 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                 },
             )
         }
+        }
+        if (category == "网络与代理") {
+        SettingsSection(Icons.Filled.Language, "网络与代理")
+        Text("更新和服务器连接可以分开走代理：比如检查/下载更新走代理、" +
+            "Emby 直连；也可以反过来。保存后立即生效，不用重启。" +
+            "系统 VPN 是整机级的，App 内没法按线路分开，这里分开的是代理。" +
+            "代理是本机网络设置，不随配置同步到别的设备。",
+            color = TextDim, fontSize = 13.sp)
+        Spacer(Modifier.height(14.dp))
+        ProxyLineCard(
+            title = "更新代理",
+            desc = "检查/下载更新、配置同步、在线字幕走这条；关=直连",
+            isTv = isTv,
+            initial = playerSettings.updateProxy,
+            onSave = { config ->
+                playerSettings.updateProxy = config
+                SharedHttp.refresh(context)
+            })
+        Spacer(Modifier.height(14.dp))
+        ProxyLineCard(
+            title = "服务器连接代理",
+            desc = "Emby/Jellyfin 接口、播放、离线下载、海报走这条；" +
+                "关=直连。mpv 内核只支持 HTTP 代理，选 SOCKS 时 " +
+                "mpv 直连（DV/音乐/接口仍走 SOCKS）",
+            isTv = isTv,
+            initial = playerSettings.serverProxy,
+            onSave = { config ->
+                playerSettings.serverProxy = config
+                SharedHttp.refresh(context)
+            })
         }
         if (category == "外观与动画") {
         SettingsSection(Icons.Filled.Palette, "外观与动画")

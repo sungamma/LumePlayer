@@ -227,7 +227,8 @@ class ConfigSyncClient(private val context: Context) {
                 (body?.toString() ?: "{}").toRequestBody(json))
         }
         // 单次请求总超时封顶：主域名 8 秒快速回退，不干等 15 秒
-        val client = SharedHttp.client.newBuilder()
+        // 配置同步走更新线路代理（与 Emby 服务器线路分开）
+        val client = SharedHttp.externalClient.newBuilder()
             .connectTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
             .callTimeout(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)

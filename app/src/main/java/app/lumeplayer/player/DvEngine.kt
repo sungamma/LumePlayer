@@ -59,7 +59,7 @@ class DvEngine(private val context: Context) : PlayerEngine {
             request.externalSubtitle != null
         onSubtitleCues?.invoke(emptyList())
         // 与 API 层共用 OkHttp 连接池：复用已与服务器建好的连接起播
-        val dataSourceFactory = OkHttpDataSource.Factory(SharedHttp.client)
+        val dataSourceFactory = OkHttpDataSource.Factory(SharedHttp.serverClient)
             .setUserAgent(request.headers["User-Agent"] ?: "LumePlayer")
             .setDefaultRequestProperties(request.headers)
         val extractorsFactory = if (DoviDeviceSupport.get().isConversionUseful()) {

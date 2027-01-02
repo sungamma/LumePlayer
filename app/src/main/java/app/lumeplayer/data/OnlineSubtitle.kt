@@ -128,10 +128,8 @@ object OnlineSubtitleLogic {
 }
 
 class OnlineSubtitleClient {
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    // 在线字幕是外部服务，走更新线路代理
+    private val http get() = SharedHttp.externalClient
 
     sealed interface SearchOutcome {
         data class Ok(val results: List<OnlineSubtitleResult>) : SearchOutcome

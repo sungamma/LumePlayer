@@ -10,6 +10,8 @@ import app.lumeplayer.data.Person
 import app.lumeplayer.data.QuickMenuLogic
 import app.lumeplayer.data.ResumeLogic
 import app.lumeplayer.data.SelectionLogic
+import app.lumeplayer.data.ProxyConfig
+import app.lumeplayer.data.ProxyLogic
 import app.lumeplayer.data.WatchlistEntry
 import app.lumeplayer.data.WatchlistLogic
 import app.lumeplayer.data.DisplayLogic
@@ -655,6 +657,43 @@ class NativeLogicTest {
             SelectionLogic.selectToHere(emptySet(), keys, null, "e3"))
         assertEquals(setOf("e1"),
             SelectionLogic.selectToHere(setOf("e1"), keys, "e1", "nope"))
+    }
+
+    @Test fun proxyLogic() {
+        // 关代理=直连，永远合法
+        assertEquals(null, ProxyLogic.validate(ProxyConfig()))
+        assertEquals(java.net.Proxy.NO_PROXY,
+            ProxyLogic.toJavaProxy(ProxyConfig()))
+        assertEquals("直连（不走代理）",
+            ProxyLogic.describe(ProxyConfig()))
+        // 开代理校验主机/端口
+        assertTrue(ProxyLogic.validate(
+            ProxyConfig(true, "HTTP", "", 7890)) != null)
+        assertTrue(ProxyLogic.validate(
+            ProxyConfig(true, "HTTP", "127.0.0.1", 0)) != null)
+        assertTrue(ProxyLogic.validate(
+            ProxyConfig(true, "HTTP", "127.0.0.1", 70000)) != null)
+        assertEquals(null, ProxyLogic.validate(
+            ProxyConfig(true, "SOCKS", "127.0.0.1", 1080)))
+        // 主机归一：协议头/路径/host:port 误粘
+        assertEquals("127.0.0.1",
+            ProxyLogic.normalizeHost(" http://127.0.0.1:7890/ "))
+        assertEquals("proxy.example.com",
+            ProxyLogic.normalizeHost("socks5://proxy.example.com"))
+        assertEquals("::1", ProxyLogic.normalizeHost("[::1]"))
+        // 类型归一与 java 代理类型
+        assertEquals(java.net.Proxy.Type.SOCKS, ProxyLogic.toJavaProxy(
+            ProxyConfig(true, "socks", "127.0.0.1", 1080)).type())
+        assertEquals(java.net.Proxy.Type.HTTP, ProxyLogic.toJavaProxy(
+            ProxyConfig(true, "http", "127.0.0.1", 7890)).type())
+        // mpv 只支持 HTTP 代理
+        assertEquals("http://127.0.0.1:7890", ProxyLogic.mpvProxyUrl(
+            ProxyConfig(true, "HTTP", "127.0.0.1", 7890)))
+        assertEquals(null, ProxyLogic.mpvProxyUrl(
+            ProxyConfig(true, "SOCKS", "127.0.0.1", 1080)))
+        assertEquals(null, ProxyLogic.mpvProxyUrl(ProxyConfig()))
+        assertEquals("HTTP 代理 127.0.0.1:7890", ProxyLogic.describe(
+            ProxyConfig(true, "HTTP", "127.0.0.1", 7890)))
     }
 
     @Test fun playbackTuningLogic() {

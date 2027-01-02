@@ -44,10 +44,12 @@ object UpdateManager {
     private const val KEY_LAST_CHECK = "last_check_ms"
     private const val AUTO_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build()
+    // 检查/下载更新走更新线路代理（与 Emby 服务器线路分开）；
+    // 下载 APK 读超时放宽，连接池与代理选择器与 externalClient 共用
+    private val http: OkHttpClient
+        get() = SharedHttp.externalClient.newBuilder()
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
 
     fun currentVersionName(context: Context): String = try {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.0.0"

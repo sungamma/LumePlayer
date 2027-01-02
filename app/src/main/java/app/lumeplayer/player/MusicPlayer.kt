@@ -89,7 +89,7 @@ object MusicPlayer {
 
     private fun ensurePlayer(context: Context): ExoPlayer {
         player?.let { return it }
-        val dataSourceFactory = OkHttpDataSource.Factory(SharedHttp.client)
+        val dataSourceFactory = OkHttpDataSource.Factory(SharedHttp.serverClient)
             .setUserAgent("LumePlayer")
         val exo = ExoPlayer.Builder(
             context.applicationContext,

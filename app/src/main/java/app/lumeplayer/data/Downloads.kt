@@ -273,7 +273,8 @@ object DownloadManager {
     val entries = mutableStateListOf<DownloadEntry>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = mutableMapOf<String, Job>()
-    private val http = OkHttpClient()
+    // 离线下载走服务器线路代理
+    private val http get() = SharedHttp.serverClient
     private var appContext: Context? = null
 
     private fun rootDir(): File =

@@ -401,12 +401,46 @@ class PlayerSettings(context: Context) {
             prefs.edit().putString(KEY_LAST_POSITION, value).apply()
         }
 
+    /**
+     * 更新代理（检查/下载更新、配置同步、在线字幕走这条）与
+     * 服务器代理（Emby/Jellyfin API、播放流、下载、海报）分开
+     * 设置：典型用法更新走代理、Emby 直连。代理是本机网络环境，
+     * 不随配置同步导出/导入（换设备网络不同，同步过去会连不上）。
+     */
+    var updateProxy: ProxyConfig
+        get() = proxyFromPrefs("update_proxy")
+        set(value) { proxyToPrefs("update_proxy", value) }
+
+    var serverProxy: ProxyConfig
+        get() = proxyFromPrefs("server_proxy")
+        set(value) { proxyToPrefs("server_proxy", value) }
+
+    private fun proxyFromPrefs(prefix: String): ProxyConfig = ProxyConfig(
+        enabled = prefs.getBoolean("${prefix}_enabled", false),
+        type = prefs.getString("${prefix}_type", "HTTP") ?: "HTTP",
+        host = prefs.getString("${prefix}_host", "") ?: "",
+        port = prefs.getInt("${prefix}_port", 0),
+    )
+
+    private fun proxyToPrefs(prefix: String, value: ProxyConfig) {
+        val c = ProxyLogic.normalize(value)
+        prefs.edit()
+            .putBoolean("${prefix}_enabled", c.enabled)
+            .putString("${prefix}_type", c.type)
+            .putString("${prefix}_host", c.host)
+            .putInt("${prefix}_port", c.port)
+            .apply()
+    }
+
     /** 配置同步：导出全部设置为带类型 JSON（bool/int/long/float/string/set）。 */
     fun exportJson(): String {
         val obj = JSONObject()
         for ((key, value) in prefs.all) {
-            // 上次位置是本机状态，同步到别的设备会让它跳页，不导出
+            // 上次位置是本机状态，同步到别的设备会让它跳页，不导出；
+            // 代理是本机网络环境，同步到别的设备可能连不上，不导出
             if (key == KEY_LAST_POSITION) continue
+            if (key.startsWith("update_proxy_") ||
+                key.startsWith("server_proxy_")) continue
             val entry = JSONObject()
             when (value) {
                 is Boolean -> entry.put("t", "b").put("v", value)
@@ -435,6 +469,9 @@ class PlayerSettings(context: Context) {
         val keepWatchlist = if (watchlistValue(obj) == null) {
             prefs.getString(KEY_WATCHLIST, null)
         } else null
+        // 本机代理不被同步下载冲掉（导出时本就不带代理键）
+        val keepUpdateProxy = updateProxy
+        val keepServerProxy = serverProxy
         val editor = prefs.edit().clear()
         applyEntries(editor, obj)
         // 本机上次位置不被同步下载冲掉
@@ -445,6 +482,8 @@ class PlayerSettings(context: Context) {
             editor.putString(KEY_WATCHLIST, keepWatchlist)
         }
         editor.apply()
+        updateProxy = keepUpdateProxy
+        serverProxy = keepServerProxy
     }
 
     companion object {
