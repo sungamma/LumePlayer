@@ -44,6 +44,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.focus.focusRequester
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Color
@@ -337,6 +340,7 @@ fun LumePlayerApp() {
             inPlayer -> 0.dp
             isTv -> if (showMiniBar) 64.dp else 0.dp
             else -> 68.dp + navBarBottomDp +
+                (if (glassLiquidEnabled) 12.dp else 0.dp) +
                 if (showMiniBar) 64.dp else 0.dp
         }
         CompositionLocalProvider(
@@ -590,10 +594,20 @@ fun LumePlayerApp() {
                 // 底部玻璃叠层：迷你播放条+手机底部导航同一块玻璃，
                 // 海报墙从半透明染色下透出来
                 if (showMiniBar || (!isTv && !inPlayer)) {
+                    // 液态玻璃：导航栏悬浮成浮岛（四边留白+大圆角+阴影）
+                    val floating = glassLiquidEnabled && !isTv
                     Column(Modifier.align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(start = if (isTv && !inPlayer)
-                            176.dp else 0.dp)
+                            176.dp else if (floating) 16.dp else 0.dp,
+                            end = if (floating) 16.dp else 0.dp,
+                            bottom = if (floating) 12.dp else 0.dp)
+                        .then(if (floating) Modifier
+                            .shadow(18.dp,
+                                RoundedCornerShape(28.dp))
+                            .clip(
+                                RoundedCornerShape(28.dp))
+                            else Modifier)
                         .glassBlurBar()) {
                         if (showMiniBar) {
                             MusicMiniBar(hub,
@@ -672,8 +686,16 @@ private val navEntries = listOf(
 
 @Composable
 private fun TvSideNav(current: Screen, onSelect: (Screen) -> Unit) {
+    val floating = LocalGlassLiquidEnabled.current
     Column(
-        Modifier.width(176.dp).fillMaxHeight().glassBlurSideBar().padding(16.dp)
+        Modifier.width(176.dp).fillMaxHeight()
+            .then(if (floating) Modifier.padding(16.dp)
+                .shadow(18.dp,
+                    RoundedCornerShape(28.dp))
+                .clip(
+                    RoundedCornerShape(28.dp))
+                else Modifier)
+            .glassBlurSideBar().padding(16.dp)
     ) {
         Text("LumePlayer", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Text("Native", color = Accent, fontSize = 13.sp)
@@ -685,7 +707,7 @@ private fun TvSideNav(current: Screen, onSelect: (Screen) -> Unit) {
                     .background(
                         if (selected) Accent.copy(alpha = 0.16f)
                         else Color.Transparent,
-                        androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        RoundedCornerShape(12.dp))
                     .focusableClickable { onSelect(entry.screen) }
                     .padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -729,7 +751,7 @@ private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
                     .background(
                         if (selected) Accent.copy(alpha = 0.16f)
                         else Color.Transparent,
-                        androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                        RoundedCornerShape(16.dp))
                     .focusableClickable { onSelect(entry.screen) }
                     .padding(vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -745,7 +767,7 @@ private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
                 .background(
                     if (moreSelected) Accent.copy(alpha = 0.16f)
                     else Color.Transparent,
-                    androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                    RoundedCornerShape(16.dp))
                 .then(Modifier.focusRequester(moreFocus))
                 .focusableClickable { showMore = true }
                 .padding(vertical = 4.dp),
