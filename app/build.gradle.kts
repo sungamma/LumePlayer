@@ -63,9 +63,9 @@ configurations.configureEach {
     }
 }
 
-// 版本号可由 CI 注入（同步）：gradle -PlumeVersionName=0.8.4 -PlumeVersionCode=804
-val lumeVersionName = (project.findProperty("lumeVersionName") as String?) ?: "0.8.4"
-val lumeVersionCode = (project.findProperty("lumeVersionCode") as String?)?.toIntOrNull() ?: 804
+// 版本号可由 CI 注入（同步）：gradle -PlumeVersionName=0.8.5 -PlumeVersionCode=805
+val lumeVersionName = (project.findProperty("lumeVersionName") as String?) ?: "0.8.5"
+val lumeVersionCode = (project.findProperty("lumeVersionCode") as String?)?.toIntOrNull() ?: 805
 // 正式签名可由 CI 环境变量注入（GitHub Secrets），未配置时 release 包用 debug 签名
 val keystorePath = System.getenv("KEYSTORE_PATH")
 

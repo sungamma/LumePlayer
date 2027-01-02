@@ -270,6 +270,22 @@ class NativeLogicTest {
         assertEquals(null, SeriesLogic.pickContinueEpisode(emptyList()))
     }
 
+    @Test fun topEpisodeFollowsSelectedEpisode() {
+        val eps = listOf(
+            episode(1, 1, played = true),
+            episode(1, 2, positionTicks = 5_000_000_000L),
+            episode(1, 3), episode(2, 1),
+        )
+        // 没选过：顶部播继续观看集
+        assertEquals("s1e2", SeriesLogic.pickTopEpisode(eps, null)?.id)
+        // 选了哪集顶部就播哪集，不再回本季第一集/继续观看集
+        assertEquals("s1e3", SeriesLogic.pickTopEpisode(eps, "s1e3")?.id)
+        assertEquals("s2e1", SeriesLogic.pickTopEpisode(eps, "s2e1")?.id)
+        // 选的集不在列表：回落继续观看
+        assertEquals("s1e2", SeriesLogic.pickTopEpisode(eps, "gone")?.id)
+        assertEquals(null, SeriesLogic.pickTopEpisode(emptyList(), "s1e1"))
+    }
+
     @Test fun nextEpisodeSameSeason() {
         val eps = listOf(episode(1, 1), episode(1, 2), episode(1, 3))
         assertEquals("s1e2", SeriesLogic.nextEpisode(eps, eps[0])?.id)

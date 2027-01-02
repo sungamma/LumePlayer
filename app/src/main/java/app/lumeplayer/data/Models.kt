@@ -269,6 +269,13 @@ object SeriesLogic {
             { it.indexNumber ?: Int.MAX_VALUE },
         ))
 
+    /** 详情页顶部播放按钮对应的集：用户选了哪集就播哪集，
+     *  没选过（或选的集已不在列表）才回落继续观看/下一未看。 */
+    fun pickTopEpisode(episodes: List<MediaItem>,
+                       selectedEpisodeId: String?): MediaItem? =
+        episodes.firstOrNull { it.id == selectedEpisodeId }
+            ?: pickContinueEpisode(episodes)
+
     fun pickContinueEpisode(episodes: List<MediaItem>): MediaItem? {
         val sorted = sortedEpisodes(episodes)
         return sorted.firstOrNull { it.playbackPositionTicks > 0 && !it.played }

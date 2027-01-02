@@ -3184,6 +3184,11 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
     var selectedRangeIndex by remember { mutableStateOf(0) }
     var highlightedEpisodeId by remember { mutableStateOf<String?>(null) }
     var focusedEpisodeId by remember { mutableStateOf<String?>(null) }
+    // 顶部播放按钮跟随用户选中的集（焦点/跳集/点集/切季都更新）；
+    // 没选过时为 null，顶部播继续观看集（wei 反馈选了集顶部
+    // 还是播本季第一集）
+    var selectedPlayEpisodeId by remember(series.id) {
+        mutableStateOf<String?>(null) }
     var pendingJump by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var digitBuffer by remember { mutableStateOf("") }
     var locatedForSeriesId by remember { mutableStateOf<String?>(null) }
@@ -3277,9 +3282,12 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
         eps == null || seas == null -> LoadingBox(SkeletonKind.Detail)
         else -> {
             val continueEp = SeriesLogic.pickContinueEpisode(eps)
-            // 预取继续观看集的播放协商，点播放直接命中
-            LaunchedEffect(continueEp?.id) {
-                continueEp?.let {
+            // 顶部播放/从头/投屏都对应用户选中的集
+            val topEp = SeriesLogic.pickTopEpisode(
+                eps, selectedPlayEpisodeId)
+            // 预取顶部播放集的播放协商，点播放直接命中
+            LaunchedEffect(topEp?.id) {
+                topEp?.let {
                     api.prefetchPlayback(it.id,
                         it.mediaSources.firstOrNull()?.id)
                 }
@@ -3300,6 +3308,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
             fun jumpToIndex(index: Int, focus: Boolean) {
                 val ep = seasonEpisodes.getOrNull(index) ?: return
                 highlightedEpisodeId = ep.id
+                selectedPlayEpisodeId = ep.id
                 selectedRangeIndex = EpisodeJumpLogic
                     .rangeIndexFor(index, seasonEpisodes.size)
                 seriesScope.launch {
@@ -3315,6 +3324,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
             // pendingJump 效应滚动/落焦点。
             fun jumpToEpisode(ep: MediaItem, focus: Boolean) {
                 highlightedEpisodeId = ep.id
+                selectedPlayEpisodeId = ep.id
                 val epSeasonId = ep.seasonId
                     ?: "s${ep.parentIndexNumber}"
                 if (epSeasonId != selectedSeasonId &&
@@ -3454,9 +3464,9 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                     }
                     GenreChips(seriesState.genres) {
                         onGenre(it, seriesState.serverKey) }
-                    if (continueEp != null) {
+                    if (topEp != null) {
                         Spacer(Modifier.height(18.dp))
-                        // 继续观看集有进度时双入口：继续观看 + 从头播放该集
+                        // 顶部集有进度时双入口：继续观看 + 从头播放该集
                         val playFocus = remember { FocusRequester() }
                         LaunchedEffect(isTv) {
                             if (isTv) {
@@ -3466,14 +3476,14 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                         }
                         // 继续观看独占一行：集名+时间不再被从头播放
                         // 按钮挤压换行；从头播放移入下方图标行。
-                        Button(onClick = { playEpisode(continueEp, cast = false) },
+                        Button(onClick = { playEpisode(topEp, cast = false) },
                             modifier = Modifier.fillMaxWidth().height(52.dp)
                                 .focusRequester(playFocus)
                                 .tvFocusHighlight()) {
-                            val label = episodeLabel(continueEp)
+                            val label = episodeLabel(topEp)
                             Text(
-                                if (DetailLogic.hasResume(continueEp))
-                                    "▶ 继续观看 $label ${Ticks.formatDuration(continueEp.playbackPositionTicks)}"
+                                if (DetailLogic.hasResume(topEp))
+                                    "▶ 继续观看 $label ${Ticks.formatDuration(topEp.playbackPositionTicks)}"
                                 else "▶ 播放 $label",
                                 fontSize = 16.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
@@ -3484,19 +3494,19 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                         onItemChanged = { seriesState = it },
                         // 整剧标已看/取消后重拉集列表，集的已看标记同步刷新
                         onPlayedChanged = { reload++ }) {
-                        if (continueEp != null &&
-                            DetailLogic.hasResume(continueEp)) {
+                        if (topEp != null &&
+                            DetailLogic.hasResume(topEp)) {
                             DetailIconButton(Icons.Filled.Replay, "从头播放",
                                 selected = false) {
                                 playEpisode(
-                                    DetailLogic.restartItem(continueEp),
+                                    DetailLogic.restartItem(topEp),
                                     cast = false)
                             }
                         }
-                        if (continueEp != null) {
+                        if (topEp != null) {
                             DetailIconButton(Icons.Filled.Cast, "投屏",
                                 selected = false) {
-                                playEpisode(continueEp, cast = true)
+                                playEpisode(topEp, cast = true)
                             }
                         }
                     }
@@ -3547,6 +3557,14 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                                     selectedSeasonId = season.id
                                     selectedRangeIndex = 0
                                     highlightedEpisodeId = null
+                                    // 切季后顶部播放对应本季第一集，
+                                    // 之后选哪集顶部就跟哪集
+                                    selectedPlayEpisodeId = eps.firstOrNull {
+                                        it.seasonId == season.id ||
+                                            (it.seasonId == null &&
+                                                "s${it.parentIndexNumber}" ==
+                                                season.id)
+                                    }?.id
                                     // 切季后列表回到季首（定位集在本季
                                     // 时由「定位」按钮/自动定位再跳）
                                     seriesScope.launch {
@@ -3793,11 +3811,17 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                                     requester = episodeFocusRequesters
                                         .getOrPut(ep.id) { FocusRequester() },
                                     highlighted = ep.id == continueEp?.id ||
-                                        ep.id == highlightedEpisodeId,
+                                        ep.id == highlightedEpisodeId ||
+                                        ep.id == selectedPlayEpisodeId,
                                     badge = if (ep.id == continueEp?.id)
                                         EpisodeJumpLogic.targetBadge(ep)
                                         else null,
-                                    onFocused = { focusedEpisodeId = ep.id },
+                                    onFocused = {
+                                        focusedEpisodeId = ep.id
+                                        if (!episodeSelecting) {
+                                            selectedPlayEpisodeId = ep.id
+                                        }
+                                    },
                                     selecting = episodeSelecting,
                                     checked = ep.id in selectedEpisodeIds,
                                     onToggleSelect = {
@@ -3819,7 +3843,10 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                                         selectedEpisodeIds = setOf(ep.id)
                                         episodeAnchorId = ep.id
                                     },
-                                    onClick = { playEpisode(ep, cast = false) },
+                                    onClick = {
+                                        selectedPlayEpisodeId = ep.id
+                                        playEpisode(ep, cast = false)
+                                    },
                                     onRestart = {
                                         playEpisode(
                                             DetailLogic.restartItem(ep),

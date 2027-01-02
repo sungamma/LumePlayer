@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.Button
@@ -175,7 +176,8 @@ private const val PIP_FORWARD = 3
  */
 @Composable
 fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolean,
-                 onBack: () -> Unit) {
+                 onBack: () -> Unit,
+                 onCast: (MediaItem, MediaSource?) -> Unit = { _, _ -> }) {
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
@@ -1868,6 +1870,19 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(if (engineKind == EngineKind.DV) "DV 内核"
                             else "mpv 内核", color = Accent, fontSize = 11.sp)
+                    }
+                    if (currentItem.localPath == null) {
+                        // 播放中投屏：带当前进度去投屏页选设备
+                        // （此前只有详情页有投屏，播放时找不到）
+                        PlayerIconButton(Icons.Filled.Cast, "投屏") {
+                            onCast(
+                                currentItem.copy(
+                                    playbackPositionTicks =
+                                        positionMs * 10_000),
+                                currentSource)
+                            controlsInteraction++
+                        }
+                        Spacer(Modifier.width(8.dp))
                     }
                     if (!isTv) {
                         PlayerIconButton(Icons.Filled.ScreenRotation,

@@ -532,7 +532,9 @@ fun LumePlayerApp() {
                             onBack = ::goBack)
                         is Screen.Player -> PlayerScreen(hub.apiFor(screen.item),
                             screen.item, screen.source, isTv,
-                            onBack = ::goBack)
+                            onBack = ::goBack,
+                            onCast = { item, source ->
+                                navigate(Screen.Cast(item, source)) })
                         is Screen.Cast -> CastScreen(hub.apiFor(screen.item),
                             screen.item, screen.source, isTv,
                             onBack = ::goBack)
