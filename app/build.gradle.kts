@@ -68,6 +68,10 @@ val lumeVersionName = (project.findProperty("lumeVersionName") as String?) ?: "0
 val lumeVersionCode = (project.findProperty("lumeVersionCode") as String?)?.toIntOrNull() ?: 901
 // 正式签名可由 CI 环境变量注入（GitHub Secrets），未配置时 release 包用 debug 签名
 val keystorePath = System.getenv("KEYSTORE_PATH")
+// 同步服务默认地址可由 CI Secret 注入（SYNC_BASE_URL），仓库不写明文；
+// 未注入时为空，用户仍可在设置里自己填写。
+val syncBaseUrl = (System.getenv("SYNC_BASE_URL") ?: "")
+    .replace("\\", "\\\\").replace("\"", "\\\"")
 
 android {
     namespace = "app.lumeplayer"
@@ -80,6 +84,7 @@ android {
         targetSdk = 35
         versionCode = lumeVersionCode
         versionName = lumeVersionName
+        buildConfigField("String", "DEFAULT_SYNC_BASE_URL", "\"$syncBaseUrl\"")
     }
 
     signingConfigs {
@@ -104,7 +109,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         jniLibs.useLegacyPackaging = true

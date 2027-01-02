@@ -1,6 +1,7 @@
 package app.lumeplayer.data
 
 import android.content.Context
+import app.lumeplayer.BuildConfig
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import okhttp3.MediaType.Companion.toMediaType
@@ -160,9 +161,10 @@ class SyncAccountStore(context: Context) {
             prefs.edit().putString("mk", v?.let { SyncCrypto.b64(it) }).apply()
         }
 
-    /** 同步服务地址（用户自设、只存本机）。 */
+    /** 同步服务地址：本机填写优先；没填时用构建时注入的默认值。 */
     var baseUrl: String?
-        get() = prefs.getString("base_url", null)
+        get() = SyncEndpointLogic.effectiveBase(
+            prefs.getString("base_url", null), BuildConfig.DEFAULT_SYNC_BASE_URL)
         set(v) { prefs.edit().putString("base_url", v).apply() }
 
     val loggedIn: Boolean get() = token != null && masterKey != null
@@ -448,6 +450,10 @@ object SyncEndpointLogic {
 
     /** 单次请求超时（秒）。 */
     const val TIMEOUT_SEC = 15L
+
+    /** 本机填写优先，没填用构建注入默认值；都空返回 null。 */
+    fun effectiveBase(stored: String?, builtIn: String?): String? =
+        stored?.takeIf { it.isNotBlank() } ?: builtIn?.takeIf { it.isNotBlank() }
 
     /** 规范化用户填的同步服务地址；空/不合法返回 null。 */
     fun normalizeBase(input: String?): String? {

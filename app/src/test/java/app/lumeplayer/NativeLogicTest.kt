@@ -2187,6 +2187,12 @@ class NativeLogicTest {
         assertEquals(null, SyncEndpointLogic.normalizeBase(""))
         assertEquals(null, SyncEndpointLogic.normalizeBase("没点"))
         assertEquals(null, SyncEndpointLogic.normalizeBase("ftp://x.example.com"))
+        // 本机填写优先，没填用构建注入默认值
+        assertEquals("https://a.example.com",
+            SyncEndpointLogic.effectiveBase("https://a.example.com", "https://b.example.com"))
+        assertEquals("https://b.example.com",
+            SyncEndpointLogic.effectiveBase("", "https://b.example.com"))
+        assertEquals(null, SyncEndpointLogic.effectiveBase(null, ""))
         // 网络层失败判定（错误文案不带具体域名）
         assertTrue(SyncEndpointLogic.isNetworkError(
             java.net.UnknownHostException("sync.example.com")))
