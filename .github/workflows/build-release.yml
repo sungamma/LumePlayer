@@ -1,4 +1,5 @@
 name: 编译并发布 LumePlayer
+# 自更新测试标记 2027-01-02 第四次
 
 # 两种触发方式：
 # 1. 版本升级：把 app/build.gradle.kts 里的默认版本号改大并推送到 master，
@@ -54,6 +55,7 @@ jobs:
       # 无权写 workflow 文件）。同步产生的推送不命中上面的 paths，
       # 不会循环触发；本次运行仍按旧版逻辑跑完，下次运行用新版。
       - name: 同步 workflow 自更新
+        continue-on-error: true
         if: github.ref == 'refs/heads/master'
         shell: bash
         env:
