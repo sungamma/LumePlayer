@@ -48,7 +48,7 @@ import kotlinx.coroutines.launch
 fun OnlineSubtitleDialog(item: MediaItem, onDismiss: () -> Unit,
                          onDownloaded: (File, OnlineSubtitleResult) -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     val client = remember { OnlineSubtitleClient() }
     var keyword by remember(item.id) {
         mutableStateOf(OnlineSubtitleLogic.defaultKeyword(item))

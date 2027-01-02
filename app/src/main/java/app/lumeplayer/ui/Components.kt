@@ -562,14 +562,16 @@ fun PosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean, fillWidth: Boo
             }
         }
         Text(item.displayTitle, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp))
         // 合集卡副标题显示「合集 · 共 N 部」，普通条目显示年份/评分
         val sub = CollectionLogic.cardSubtitle(item) ?: listOfNotNull(
             item.productionYear?.toString(),
             item.communityRating?.let { "★ %.1f".format(it) },
             item.unplayedItemCount?.takeIf { it > 0 }?.let { "未看 $it 集" },
         ).joinToString("  ")
-        if (sub.isNotBlank()) Text(sub, color = TextDim, fontSize = 11.sp)
+        if (sub.isNotBlank()) Text(sub, color = TextDim, fontSize = 11.sp,
+            modifier = Modifier.padding(horizontal = 4.dp))
     }
 }
 
@@ -660,7 +662,7 @@ fun Chip(text: String, selected: Boolean,
 @Composable
 fun RefreshChip(onRefresh: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     Chip(if (busy) "刷新中…" else "刷新", selected = busy) {
         if (!busy) {
             busy = true
@@ -719,12 +721,14 @@ fun WidePosterCard(item: MediaItem, imageUrl: String?, isTv: Boolean,
         }
         Text(item.displayTitle, color = TextMain, fontSize = 13.sp,
             fontWeight = FontWeight.Medium, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp))
         val sub = listOfNotNull(item.productionYear?.toString(),
             item.communityRating?.let { "★ %.1f".format(it) },
             item.unplayedItemCount?.takeIf { it > 0 }?.let { "未看 $it 集" },
         ).joinToString("  ")
-        if (sub.isNotBlank()) Text(sub, color = TextDim, fontSize = 11.sp)
+        if (sub.isNotBlank()) Text(sub, color = TextDim, fontSize = 11.sp,
+            modifier = Modifier.padding(horizontal = 4.dp))
     }
 }
 
@@ -888,7 +892,7 @@ fun SettingsEditField(label: String, value: String, isTv: Boolean,
 fun PosterBadge(text: String, modifier: Modifier = Modifier) {
     Box(modifier.clip(RoundedCornerShape(8.dp))
         .background(Color.Black.copy(alpha = 0.65f))
-        .padding(horizontal = 6.dp, vertical = 2.dp)) {
+        .padding(horizontal = 7.dp, vertical = 3.dp)) {
         Text(text, color = Color.White, fontSize = 11.sp,
             fontWeight = FontWeight.Bold)
     }

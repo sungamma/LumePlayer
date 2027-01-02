@@ -733,7 +733,7 @@ private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit,
     var showMore by remember { mutableStateOf(false) }
     val moreFocus = remember {
         androidx.compose.ui.focus.FocusRequester() }
-    val moreScope = androidx.compose.runtime.rememberCoroutineScope()
+    val moreScope = androidx.compose.runtime.rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     fun closeMore() {
         showMore = false
         moreScope.launch {

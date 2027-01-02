@@ -54,7 +54,7 @@ import kotlinx.coroutines.withContext
 fun ConfigSyncCard(onSynced: () -> Unit) {
     val context = LocalContext.current
     val client = remember { ConfigSyncClient(context) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     var loggedIn by remember { mutableStateOf(client.accountStore.loggedIn) }
     var email by remember {
         mutableStateOf(client.accountStore.email ?: "")
@@ -266,7 +266,7 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
 fun SyncAccountLoginForm(onImported: () -> Unit) {
     val context = LocalContext.current
     val client = remember { ConfigSyncClient(context) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     var email by remember {
         mutableStateOf(client.accountStore.email ?: "")
     }

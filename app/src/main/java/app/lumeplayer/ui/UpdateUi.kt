@@ -47,7 +47,7 @@ private sealed interface UpdateUiState {
 @Composable
 fun AutoUpdateHost() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     var state by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
 
     LaunchedEffect(Unit) {
@@ -152,7 +152,7 @@ fun AutoUpdateHost() {
 @Composable
 fun UpdateSettingsCard() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     var state by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
     val currentVersion = remember { UpdateManager.currentVersionName(context) }
     var changelog by remember { mutableStateOf<String?>(null) }

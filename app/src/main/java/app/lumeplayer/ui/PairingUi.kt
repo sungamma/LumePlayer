@@ -122,7 +122,7 @@ fun PairingDialog(
     onSettingsApplied: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     var baseUrl by remember {
         mutableStateOf(SyncAccountStore(context).baseUrl ?: "")
     }

@@ -185,7 +185,7 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                  onCast: (MediaItem, MediaSource?) -> Unit = { _, _ -> }) {
     val context = LocalContext.current
     val activity = context as? Activity
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     // 当前播放的集/版本可变（连播/选集切集），初始值来自进入参数
     var currentItem by remember { mutableStateOf(item) }
     var currentSource by remember { mutableStateOf(source) }
@@ -3019,7 +3019,7 @@ private fun PlayerControlButton(text: String, requester: FocusRequester? = null,
 @Composable
 fun CastScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Boolean,
                onBack: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     var devices by remember { mutableStateOf<List<DlnaDevice>?>(null) }
     var selected by remember { mutableStateOf<DlnaDevice?>(null) }
     var status by remember { mutableStateOf("") }

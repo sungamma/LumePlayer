@@ -237,7 +237,7 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     val context = androidx.compose.ui.platform.LocalContext.current
     val isTv = rememberIsTv()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1784,7 +1784,7 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
     var reload by remember { mutableStateOf(0) }
     // 查询代次：切换排序/筛选后，旧请求的结果直接丢弃，不串页
     val generation = remember { mutableStateOf(0) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     val gridState = rememberSaveable(library.id,
         saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver) {
         androidx.compose.foundation.lazy.grid.LazyGridState() }
@@ -2106,7 +2106,7 @@ fun ItemGridScreen(hub: ServerHub, title: String, items: List<MediaItem>,
     val restoreFocus = remember { FocusRequester() }
     val memoryFocus = remember { FocusRequester() }
     val backFocus = remember { FocusRequester() }
-    val gridScope = rememberCoroutineScope()
+    val gridScope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     var focusedKey by remember { mutableStateOf<String?>(null) }
     var restoreId by remember { mutableStateOf<String?>(null) }
     var restoredFor by remember { mutableStateOf<String?>(null) }
@@ -2282,7 +2282,7 @@ fun ItemQuickMenu(api: EmbyApi, item: MediaItem,
     var feedback by remember(item.id) { mutableStateOf<String?>(null) }
     var error by remember(item.id) { mutableStateOf<String?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     val firstFocus = remember(item.id) { FocusRequester() }
 
     fun toggleFavorite() {
@@ -2474,7 +2474,7 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
     var onlineSubtitleDialog by remember(itemId) { mutableStateOf(false) }
     // 在线字幕弹窗关闭后焦点回字幕图标按钮（A1）
     val subtitleButtonFocus = remember { FocusRequester() }
-    val detailScope = rememberCoroutineScope()
+    val detailScope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     fun closeSubtitleDialog() {
         onlineSubtitleDialog = false
         detailScope.launch {
@@ -2499,7 +2499,11 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                     forced = reload > 0)) {
                 detailScope.launch {
                     runCatching {
-                        val epsDeferred = async { api.episodes(itemId) }
+                        // async 子协程异常会取消父作用域冒泡闪退，
+                        // 必须在 async 内部捕获（电影无剧集接口 404）
+                        val epsDeferred = async {
+                            runCatching { api.episodes(itemId) }
+                                .getOrDefault(emptyList()) }
                         val seasDeferred = async {
                             runCatching { api.seasons(itemId) }
                                 .getOrDefault(emptyList()) }
@@ -2807,7 +2811,7 @@ private fun DetailToggleRow(api: EmbyApi, item: MediaItem,
         mutableStateOf(PlayerSettings(detailContext)
             .isInWatchlist(item, api.accountKey))
     }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
 
     fun toggleWatchlist() {
         actionError = null
@@ -3340,7 +3344,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
     // 版本弹窗关闭后焦点回被点的那一集（A1）
     val episodeFocusRequesters = remember {
         mutableMapOf<String, FocusRequester>() }
-    val seriesScope = rememberCoroutineScope()
+    val seriesScope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     val seriesContext = androidx.compose.ui.platform.LocalContext.current
     fun closeVersionDialog(ep: MediaItem) {
         pendingEpisode = null
@@ -3371,11 +3375,12 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
         error = null
         runCatching {
             // 季与集并行拉，不再串行等
-            val epsDeferred = async { api.episodes(series.id) }
+            val epsDeferred = async {
+                runCatching { api.episodes(series.id) } }
             val seasDeferred = async {
                 runCatching { api.seasons(series.id) }
                     .getOrDefault(emptyList()) }
-            val eps = epsDeferred.await()
+            val eps = epsDeferred.await().getOrThrow()
             val seas = seasDeferred.await()
             episodes = eps
             seasons = seas.ifEmpty {
@@ -4079,7 +4084,7 @@ private fun EpisodeRow(api: EmbyApi, ep: MediaItem, isTv: Boolean,
     var menuHint by remember(ep.id) { mutableStateOf<String?>(null) }
     // 本行状态副本：长按菜单标已看/取消后即时刷新本行，不重拉整季
     var epState by remember(ep.id) { mutableStateOf(ep) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     // 长按菜单关闭后焦点回本集行（A1）；外部 requester 供版本弹窗回位
     val ownFocus = remember(ep.id) { FocusRequester() }
     val cardFocus = requester ?: ownFocus
@@ -4321,7 +4326,7 @@ fun SearchScreen(hub: ServerHub, isTv: Boolean,
     var pendingTerm by remember { mutableStateOf<String?>(null) }
     // 查询代次：新搜索开始后，旧请求的结果直接丢弃，不串结果
     val generation = remember { mutableStateOf(0) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     val results = SearchLogic.group(items, people)
     val hasMore = pageStates.values.any { (total, next, lastSize) ->
         LibraryPaging.hasMore(next, total, lastSize)
@@ -4742,7 +4747,7 @@ fun PersonWorksScreen(api: EmbyApi, person: Person, isTv: Boolean,
     var reload by remember { mutableStateOf(0) }
     var menuItem by remember { mutableStateOf<MediaItem?>(null) }
     val generation = remember { mutableStateOf(0) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     val gridState = rememberLazyGridState()
     val hasMore = total != null &&
         LibraryPaging.hasMore(nextStart, total!!, lastPageSize)
@@ -5122,7 +5127,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         // 改名/删除弹窗关闭后焦点回原按钮（A1）
         val serverButtonFocus = remember {
             mutableMapOf<String, FocusRequester>() }
-        val settingsScope = rememberCoroutineScope()
+        val settingsScope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
         fun returnServerFocus(key: String) {
             settingsScope.launch {
                 delay(60)
@@ -5540,7 +5545,7 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
             }
             var showCustomColor by remember { mutableStateOf(false) }
             val customColorFocus = remember { FocusRequester() }
-            val appearanceScope = rememberCoroutineScope()
+            val appearanceScope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
             fun closeCustomColor() {
                 showCustomColor = false
                 appearanceScope.launch {
@@ -6606,7 +6611,7 @@ fun DownloadsScreen(hub: ServerHub, isTv: Boolean,
     LaunchedEffect(Unit) { DownloadManager.init(context) }
     // 删除当前聚焦条目后焦点落邻居条目，不丢到导航（A1）
     val entryFocus = remember { mutableMapOf<String, FocusRequester>() }
-    val downloadsScope = rememberCoroutineScope()
+    val downloadsScope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     val downloadsListState = rememberSaveable(
         saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
         androidx.compose.foundation.lazy.LazyListState() }
