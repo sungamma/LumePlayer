@@ -49,6 +49,17 @@ import app.lumeplayer.data.AggregateLogic
 import app.lumeplayer.data.SyncCrypto
 import app.lumeplayer.data.SyncEndpointLogic
 import app.lumeplayer.data.PlayerSettings
+import app.lumeplayer.data.SubtitleAlignLogic
+import app.lumeplayer.data.SubtitleCue
+import app.lumeplayer.data.SubtitleParser
+import app.lumeplayer.data.PairPayload
+import app.lumeplayer.data.PairingCrypto
+import app.lumeplayer.data.PairingLogic
+import app.lumeplayer.data.QualityLogic
+import app.lumeplayer.data.NetworkIdentityLogic
+import app.lumeplayer.data.ReportQueueEntry
+import app.lumeplayer.data.ReportQueueLogic
+import app.lumeplayer.ui.ImageExportLogic
 import app.lumeplayer.player.CastLogic
 import app.lumeplayer.player.FrameRateLogic
 import app.lumeplayer.player.AudioPassthroughLogic
@@ -3610,5 +3621,169 @@ class NativeLogicTest {
                 """[{"hash":"abc","title":"T","progress":42.0,"size":100}]"""))
         assertEquals(0.42, tasks[0].progress, 0.001)
         assertEquals("等待资源", MoviePilotLogic.subscribeStateText("R"))
+    }
+
+    @Test fun subtitleAlignOffsetAndDrift() {
+        // 参考轨：每 4 秒一句，共 200 句
+        val reference = (0 until 200).map { i ->
+            SubtitleCue(i * 4000L + 1000, i * 4000L + 3000, "ref $i")
+        }
+        // 目标轨整体晚 2.5 秒（需提前校正 offset=-2500）
+        val shifted = reference.map {
+            it.copy(startMs = it.startMs + 2500, endMs = it.endMs + 2500)
+        }
+        val offsetResult = SubtitleAlignLogic.align(reference, shifted)
+        assertTrue(offsetResult.applied)
+        assertTrue(offsetResult.matchPercent >= 95)
+        assertTrue(kotlin.math.abs(offsetResult.offsetMs + 2500) < 200)
+        // 漂移：25fps 字幕配 23.976 片源，目标时刻 = 参考 / 0.95904
+        val drifted = reference.map {
+            it.copy(
+                startMs = (it.startMs / 0.95904).toLong(),
+                endMs = (it.endMs / 0.95904).toLong())
+        }
+        val driftResult = SubtitleAlignLogic.align(reference, drifted)
+        assertTrue(driftResult.applied)
+        assertTrue(kotlin.math.abs(driftResult.slope - 0.95904) < 0.002)
+        val corrected = SubtitleAlignLogic.applyTo(drifted, driftResult)
+        assertTrue(kotlin.math.abs(
+            corrected.last().startMs - reference.last().startMs) < 600)
+    }
+
+    @Test fun subtitleAlignRejectsMismatch() {
+        val reference = (0 until 200).map { i ->
+            SubtitleCue(i * 4000L + 1000, i * 4000L + 3000, "ref $i")
+        }
+        // 完全不同节奏的字幕（错集）：匹配度不够不套用
+        val wrong = (0 until 200).map { i ->
+            SubtitleCue(i * 6100L + 1700, i * 6100L + 3900, "wrong $i")
+        }
+        val result = SubtitleAlignLogic.align(reference, wrong)
+        assertFalse(result.applied)
+        // cue 太少不套用
+        assertFalse(SubtitleAlignLogic.align(
+            reference.take(5), reference.take(5)).applied)
+        // SRT 写出可再解析往返
+        val srt = SubtitleAlignLogic.toSrt(reference.take(3))
+        val parsed = SubtitleParser.parse(srt, "srt")
+        assertEquals(3, parsed.size)
+        assertEquals(reference[1].startMs, parsed[1].startMs)
+    }
+
+    @Test fun pairingCryptoRoundTripAndPayload() {
+        val tvKeys = PairingCrypto.generateKeyPair()
+        val phoneKeys = PairingCrypto.generateKeyPair()
+        val tvPk = PairingCrypto.exportPublicKey(tvKeys)
+        val plain = """{"type":"server","serverUrl":"192.168.1.10:8096","userName":"wei","password":"secret","displayName":"家里"}"""
+        val (phonePk, iv, ciphertext) = PairingCrypto.encrypt(
+            phoneKeys, "pair123", "123456", tvPk, plain)
+        val decrypted = PairingCrypto.decrypt(
+            tvKeys, "pair123", "123456", phonePk, iv, ciphertext)
+        assertEquals(plain, decrypted)
+        // 6 位码不对解不开
+        assertTrue(runCatching {
+            PairingCrypto.decrypt(tvKeys, "pair123", "654321",
+                phonePk, iv, ciphertext)
+        }.isFailure)
+        val payload = PairingLogic.parsePayload(decrypted)
+        assertTrue(payload is PairPayload.Server)
+        assertEquals("http://192.168.1.10:8096",
+            (payload as PairPayload.Server).serverUrl)
+        assertEquals("家里", payload.displayName)
+        // 设置白名单：未知键/非法值剔除
+        val settings = PairingLogic.parsePayload(
+            """{"type":"settings","settings":{"interfaceStyle":"TrueGlass","autoPlayNext":true,"evil":"x","themeMode":"Bad","qualityWifiMbps":999}}""")
+        assertTrue(settings is PairPayload.Settings)
+        val values = (settings as PairPayload.Settings).values
+        assertEquals("TrueGlass", values["interfaceStyle"])
+        assertEquals(true, values["autoPlayNext"])
+        assertFalse(values.containsKey("evil"))
+        assertFalse(values.containsKey("themeMode"))
+        assertFalse(values.containsKey("qualityWifiMbps"))
+        assertTrue(PairingLogic.isValidCode("012345"))
+        assertFalse(PairingLogic.isValidCode("12345"))
+        assertTrue(PairingLogic.qrContent("abc", "pk")
+            .contains("/pair?pair=abc&pk=pk"))
+    }
+
+    @Test fun qualityLogic() {
+        assertEquals("原画", QualityLogic.label(0))
+        assertEquals("10 Mbps", QualityLogic.label(10))
+        assertEquals(0, QualityLogic.normalizeMbps(7))
+        assertEquals(0, QualityLogic.defaultMbps(
+            QualityLogic.NetworkKind.Wifi, 0, 10))
+        assertEquals(10, QualityLogic.defaultMbps(
+            QualityLogic.NetworkKind.Mobile, 0, 10))
+        assertEquals(10, QualityLogic.defaultMbps(
+            QualityLogic.NetworkKind.Unknown, 0, 10))
+        assertFalse(QualityLogic.needsTranscode(0, 100_000_000))
+        assertFalse(QualityLogic.needsTranscode(20, 15_000_000))
+        assertTrue(QualityLogic.needsTranscode(20, 40_000_000))
+        assertTrue(QualityLogic.needsTranscode(20, null))
+        assertEquals(20_000_000, QualityLogic.maxStreamingBitrate(20))
+        assertEquals(80, QualityLogic.nextMbps(0))
+        assertEquals(0, QualityLogic.nextMbps(2))
+        assertTrue(NetworkIdentityLogic.isCleartext("192.168.1.10:8096"))
+        assertFalse(NetworkIdentityLogic.isCleartext("https://nas.example.com"))
+        assertEquals("MyTV", NetworkIdentityLogic.sanitize(" My\"TV\n "))
+    }
+
+    @Test fun reportQueueLogic() {
+        fun entry(kind: String, pos: Long, at: Long = 1000) =
+            ReportQueueEntry("acc|1", "item1", "src1", pos,
+                "sess1", "DirectPlay", kind, at)
+        var queue = ReportQueueLogic.enqueue(
+            emptyList(), entry("progress", 100), 1000)
+        // 同条目同类只留最新
+        queue = ReportQueueLogic.enqueue(queue, entry("progress", 200), 1000)
+        assertEquals(1, queue.size)
+        assertEquals(200L, queue[0].positionTicks)
+        // stopped 覆盖未补的 progress
+        queue = ReportQueueLogic.enqueue(queue, entry("stopped", 300), 1000)
+        assertEquals(1, queue.size)
+        assertEquals("stopped", queue[0].kind)
+        // markPlayed 独立保留
+        queue = ReportQueueLogic.enqueue(
+            queue, entry("markPlayed", 300), 1000)
+        assertEquals(2, queue.size)
+        // 编解码往返 + 坏数据容错
+        val decoded = ReportQueueLogic.decode(
+            ReportQueueLogic.encode(queue))
+        assertEquals(queue, decoded)
+        assertTrue(ReportQueueLogic.decode("not json").isEmpty())
+        // 超龄丢弃
+        val old = entry("progress", 1, at = 0)
+        assertTrue(ReportQueueLogic.prune(
+            listOf(old), ReportQueueLogic.MAX_AGE_MS + 1).isEmpty())
+        // 退避递增封顶
+        assertEquals(60_000L, ReportQueueLogic.backoffMs(0))
+        assertTrue(ReportQueueLogic.backoffMs(3) >
+            ReportQueueLogic.backoffMs(1))
+        assertEquals(3600_000L, ReportQueueLogic.backoffMs(20))
+    }
+
+    @Test fun imageExportLogic() {
+        assertEquals("LumePlayer_流浪地球_20270102_120000.png",
+            ImageExportLogic.fileName("流浪地球",
+                java.text.SimpleDateFormat("yyyyMMdd_HHmmss",
+                    java.util.Locale.US).parse("20270102_120000")!!.time))
+        assertEquals("a_b", ImageExportLogic.sanitizeTitle("a/b"))
+        assertEquals("LumePlayer", ImageExportLogic.sanitizeTitle("///"))
+        assertTrue(ImageExportLogic.truncateOverview(
+            "x".repeat(1000)).length <= 601)
+        assertEquals("短简介", ImageExportLogic.truncateOverview("短简介"))
+    }
+
+    @Test fun bufferTierScaling() {
+        val base = PlaybackTuningLogic.mpvCache(8L * 1024 * 1024 * 1024)
+        assertEquals(base, PlaybackTuningLogic.scaleMpvCache(base, 1))
+        assertTrue(PlaybackTuningLogic.scaleMpvCache(base, 0)
+            .demuxerMaxBytes < base.demuxerMaxBytes)
+        assertTrue(PlaybackTuningLogic.scaleMpvCache(base, 2)
+            .demuxerMaxBytes > base.demuxerMaxBytes)
+        val dv = PlaybackTuningLogic.dvBuffer(true)
+        assertEquals(dv, PlaybackTuningLogic.scaleDvBuffer(dv, 1))
+        assertTrue(PlaybackTuningLogic.scaleDvBuffer(dv, 2)
+            .maxBufferMs > dv.maxBufferMs)
     }
 }
