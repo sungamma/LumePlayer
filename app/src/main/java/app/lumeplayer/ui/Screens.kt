@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -127,6 +128,8 @@ import app.lumeplayer.data.WatchlistLogic
 import app.lumeplayer.data.DisplayLogic
 import app.lumeplayer.data.LibraryVisibilityLogic
 import app.lumeplayer.data.PlayerSettings
+import app.lumeplayer.data.QualityLogic
+import app.lumeplayer.data.NetworkIdentityLogic
 import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.SubtitleStyleLogic
 import app.lumeplayer.data.SubtitleChoice
@@ -218,8 +221,12 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
                 onCancel: (() -> Unit)? = null,
                 // 非空时显示「账号登录（同步配置）」入口：登录同步
                 // 账号自动下载服务器列表导入后回调（直接进首页）
-                onSyncImported: (() -> Unit)? = null) {
+                onSyncImported: (() -> Unit)? = null,
+                // 扫码配置登录成功回调（带备注名）；为空走 onLoggedIn
+                onPairLoggedIn: ((ServerSession, String?) -> Unit)? = null) {
     var accountMode by remember { mutableStateOf(false) }
+    var showPairing by remember { mutableStateOf(false) }
+    var pairHint by remember { mutableStateOf<String?>(null) }
     var server by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -306,6 +313,14 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
                 modifier = Modifier.fillMaxWidth()
                     .focusRequester(serverFocus)
                     .focusProperties { down = userFocus })
+            if (server.isNotBlank() &&
+                PlayerSettings(context).cleartextWarning &&
+                NetworkIdentityLogic.isCleartext(server)) {
+                Spacer(Modifier.height(8.dp))
+                Text("⚠ 这是 http 明文连接：局域网可用；公网建议用 " +
+                    "https 或 VPN，避免账号密码被窃听。",
+                    color = Color(0xFFFFC46B), fontSize = 13.sp)
+            }
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(user, { user = it }, label = { Text("用户名") },
                 singleLine = true, colors = lumeTextFieldColors(),
@@ -349,6 +364,31 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
                             else submitFocus
                     },
             ) { Text(if (busy) "连接中…" else submitLabel, fontSize = 16.sp) }
+            Spacer(Modifier.height(10.dp))
+            // TV 扫码配置：电视显示二维码，手机扫码填服务器/改设置，
+            // 内容加密传输，电视上确认后才生效（免遥控器打字）
+            Button(onClick = { showPairing = true },
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+                    .tvFocusHighlight()) {
+                Text("📱 扫码配置（手机填写服务器 / 设置）", fontSize = 15.sp)
+            }
+            pairHint?.let {
+                Spacer(Modifier.height(10.dp))
+                Text(it, color = Accent, fontSize = 14.sp)
+            }
+            if (showPairing) {
+                PairingDialog(
+                    onDismiss = { showPairing = false },
+                    onServerLoggedIn = { session, displayName ->
+                        if (onPairLoggedIn != null) {
+                            onPairLoggedIn(session, displayName)
+                        } else onLoggedIn(session)
+                    },
+                    onSettingsApplied = {
+                        pairHint = "扫码发来的设置已应用"
+                    },
+                )
+            }
             if (onCancel != null) {
                 Spacer(Modifier.height(10.dp))
                 TextButton(onClick = onCancel,
@@ -2555,6 +2595,22 @@ DetailIconButton(Icons.Filled.Subtitles, "在线字幕", selected = false,
                             requester = subtitleButtonFocus) {
                             onlineSubtitleDialog = true
                         }
+                        DetailIconButton(Icons.Filled.Share, "海报长图",
+                            selected = false) {
+                            detailScope.launch {
+                                val file = generatePosterLongImage(
+                                    detailContext, api, current)
+                                val uri = file?.let {
+                                    saveImageToAlbum(detailContext, it,
+                                        it.name)
+                                }
+                                subtitleSavedHint = if (uri != null) {
+                                    shareImage(detailContext, uri,
+                                        current.displayTitle)
+                                    "海报长图已保存到相册 Pictures/LumePlayer"
+                                } else "海报长图生成失败，请重试"
+                            }
+                        }
                     }
                     subtitleSavedHint?.let { hint ->
                         Spacer(Modifier.height(8.dp))
@@ -3208,6 +3264,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
     val episodeFocusRequesters = remember {
         mutableMapOf<String, FocusRequester>() }
     val seriesScope = rememberCoroutineScope()
+    val seriesContext = androidx.compose.ui.platform.LocalContext.current
     fun closeVersionDialog(ep: MediaItem) {
         pendingEpisode = null
         seriesScope.launch {
@@ -3507,6 +3564,20 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                             DetailIconButton(Icons.Filled.Cast, "投屏",
                                 selected = false) {
                                 playEpisode(topEp, cast = true)
+                            }
+                        }
+                        DetailIconButton(Icons.Filled.Share, "海报长图",
+                            selected = false) {
+                            seriesScope.launch {
+                                val file = generatePosterLongImage(
+                                    seriesContext, api, seriesState)
+                                val uri = file?.let {
+                                    saveImageToAlbum(seriesContext, it, it.name)
+                                }
+                                if (uri != null) {
+                                    shareImage(seriesContext, uri,
+                                        seriesState.displayTitle)
+                                }
                             }
                         }
                     }
@@ -4832,7 +4903,9 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                    onPreviewScreensaver: () -> Unit = {},
                    onDisplayChange: () -> Unit = {},
                    onThemeChange: () -> Unit = {},
-                   onConfigSynced: () -> Unit = {}) {
+                   onConfigSynced: () -> Unit = {},
+                   onPairServerAdded: (ServerSession, String?) -> Unit =
+                       { _, _ -> }) {
     val session = hub.current?.session
     val context = androidx.compose.ui.platform.LocalContext.current
     val playerSettings = remember { PlayerSettings(context) }
@@ -4883,19 +4956,45 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         if (category == null) {
             Text("选择分类", color = TextDim, fontSize = 13.sp,
                 modifier = Modifier.padding(top = 4.dp, bottom = 16.dp))
+            // 分类行状态摘要：不进子页也能看到当前值
+            val summarySettings = PlayerSettings(context)
+            val interfaceLabel = InterfaceStyle.fromStorage(
+                summarySettings.interfaceStyle).label
+            val endBehaviorLabel = when (summarySettings.endBehavior) {
+                "Direct" -> "直接连播"
+                "Stop" -> "播完停止"
+                else -> "倒计时连播"
+            }
+            val appVersion = remember {
+                runCatching {
+                    context.packageManager
+                        .getPackageInfo(context.packageName, 0).versionName
+                }.getOrNull() ?: ""
+            }
             val categories = listOf(
                 Triple(Icons.Filled.Storage, "服务器与账号",
-                    "多服务器、聚合、配置同步"),
+                    "${hub.accounts.size} 台服务器 · " +
+                        if (hub.aggregate) "聚合模式" else "单服务器模式"),
                 Triple(Icons.Filled.Palette, "外观与动画",
-                    "主题、动态取色、动画增强、待机屏保"),
+                    "$interfaceLabel · " +
+                        ThemeMode.fromStorage(summarySettings.themeMode).label +
+                        if (summarySettings.highContrast) " · 高对比" else ""),
                 Triple(Icons.Filled.PlayCircle, "播放",
-                    "连播、手势、帧率匹配、音频直通"),
+                    "Wi-Fi ${QualityLogic.label(summarySettings.qualityWifiMbps)}" +
+                        " · 移动 ${QualityLogic.label(summarySettings.qualityMobileMbps)}" +
+                        " · $endBehaviorLabel"),
                 Triple(Icons.Filled.Subtitles, "字幕",
-                    "字号、颜色、位置、延迟"),
+                    "字号${SubtitleStyleLogic.sizeLabels[summarySettings.subtitleStyle.sizeIndex]}" +
+                        " · 延迟${SubtitleStyleLogic.formatDelay(summarySettings.subtitleDelayMs)}" +
+                        " · 自动对齐" +
+                        if (summarySettings.subtitleAutoAlign) "开" else "关"),
                 Triple(Icons.Filled.Language, "网络与代理",
-                    "分开走代理、MoviePilot 找片"),
+                    "更新代理" +
+                        (if (summarySettings.updateProxy.enabled) "开" else "关") +
+                        " · 服务器代理" +
+                        (if (summarySettings.serverProxy.enabled) "开" else "关")),
                 Triple(Icons.Filled.Info, "关于与更新",
-                    "版本、检查更新、退出登录"),
+                    "当前版本 v$appVersion"),
             )
             LaunchedEffect(Unit) {
                 if (isTv) {
@@ -5063,6 +5162,46 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
             }
         }
         Spacer(Modifier.height(14.dp))
+        // TV 扫码配置：手机扫码填服务器/改设置，免遥控器打字；
+        // 内容加密传输，电视上确认后才添加/应用
+        StaticCard {
+            var showPairing by remember { mutableStateOf(false) }
+            var pairHint by remember { mutableStateOf<String?>(null) }
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Text("扫码配置", color = TextMain, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("电视显示二维码和 6 位码，手机扫码填写服务器或" +
+                    "修改设置。内容在手机上加密发送，服务器看不到" +
+                    "密码；发送后还要在电视上确认一次。",
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = { showPairing = true },
+                    modifier = Modifier.tvFocusHighlight()
+                        .fillMaxWidth().height(48.dp)) {
+                    Text("📱 显示二维码（手机扫码配置）", fontSize = 15.sp)
+                }
+                pairHint?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, color = Accent, fontSize = 14.sp)
+                }
+            }
+            if (showPairing) {
+                PairingDialog(
+                    onDismiss = { showPairing = false },
+                    onServerLoggedIn = { session, displayName ->
+                        onPairServerAdded(session, displayName)
+                        pairHint = "已添加服务器：${session.serverUrl}"
+                    },
+                    onSettingsApplied = {
+                        pairHint = "扫码发来的设置已应用"
+                        onConfigSynced()
+                        onThemeChange()
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
         ConfigSyncCard(onSynced = onConfigSynced)
         renameTarget?.let { target ->
             GlassAlertDialog(
@@ -5160,9 +5299,93 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
             })
         Spacer(Modifier.height(14.dp))
         MoviePilotSettingsCard(isTv)
+        Spacer(Modifier.height(14.dp))
+        StaticCard {
+            var cleartextWarning by remember {
+                mutableStateOf(playerSettings.cleartextWarning) }
+            var customUa by remember {
+                mutableStateOf(playerSettings.customUserAgent) }
+            var customDevice by remember {
+                mutableStateOf(playerSettings.customDeviceName) }
+            var identityHint by remember { mutableStateOf<String?>(null) }
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Text("连接与身份", color = TextMain, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("明文连接警告", color = TextMain, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("添加 http（未加密）服务器时提醒：局域网可用，" +
+                            "公网建议用 https 或 VPN，避免账号密码被窃听。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    LumeSwitch(checked = cleartextWarning,
+                        onCheckedChange = {
+                            cleartextWarning = it
+                            playerSettings.cleartextWarning = it
+                        })
+                }
+                Spacer(Modifier.height(14.dp))
+                OutlinedTextField(customDevice, { customDevice = it },
+                    label = { Text("自定义设备名（留空默认 Android）") },
+                    placeholder = { Text("如 客厅电视") },
+                    singleLine = true, colors = lumeTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(customUa, { customUa = it },
+                    label = { Text("自定义 User-Agent（留空默认）") },
+                    placeholder = { Text("LumePlayer") },
+                    singleLine = true, colors = lumeTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Text("设备名会显示在服务器的会话/设备列表里；" +
+                    "User-Agent 随接口与播放请求发送。保存后立即生效。",
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                Button(onClick = {
+                    playerSettings.customDeviceName = customDevice
+                    playerSettings.customUserAgent = customUa
+                    customDevice = playerSettings.customDeviceName
+                    customUa = playerSettings.customUserAgent
+                    EmbyApi.customDeviceName = customDevice
+                    EmbyApi.customUserAgent = customUa
+                    identityHint = "已保存，立即生效"
+                }, modifier = Modifier.tvFocusHighlight()
+                    .fillMaxWidth().height(46.dp)) {
+                    Text("保存设备名 / User-Agent")
+                }
+                identityHint?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, color = Accent, fontSize = 14.sp)
+                }
+            }
+        }
         }
         if (category == "外观与动画") {
         SettingsSection(Icons.Filled.Palette, "外观与动画")
+        StaticCard {
+            var highContrast by remember {
+                mutableStateOf(playerSettings.highContrast) }
+            Row(Modifier.fillMaxWidth().padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("高对比模式", color = TextMain, fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold)
+                    Text("纯黑底、白字、黄强调色，焦点边框更醒目，" +
+                        "远距离看电视或弱视时更清楚。开启后覆盖主题配色。",
+                        color = TextDim, fontSize = 13.sp)
+                }
+                Spacer(Modifier.width(16.dp))
+                LumeSwitch(checked = highContrast, onCheckedChange = {
+                    highContrast = it
+                    playerSettings.highContrast = it
+                    onThemeChange()
+                })
+            }
+        }
+        Spacer(Modifier.height(14.dp))
         // 界面风格三档（最上方显眼入口）：原始/轻量玻璃/真玻璃
         StaticCard {
             var interfaceStyle by remember {
@@ -5642,6 +5865,52 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         if (category == "播放") {
         SettingsSection(Icons.Filled.PlayCircle, "播放")
         StaticCard {
+            var qualityWifi by remember {
+                mutableStateOf(playerSettings.qualityWifiMbps) }
+            var qualityMobile by remember {
+                mutableStateOf(playerSettings.qualityMobileMbps) }
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Text("默认画质（码率上限）", color = TextMain,
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("源码率超过上限时让服务器转码到该码率，低于上限" +
+                    "仍直连原画。Wi-Fi 与移动数据分别默认，播放中点" +
+                    "「画质」按钮可临时切换（从当前进度续播）。" +
+                    "转码时杜比视界片子走 mpv 内核、无杜比效果。",
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+                Text("Wi-Fi / 有线默认", color = TextMain, fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QualityLogic.TIERS_MBPS.forEach { mbps ->
+                        Chip(QualityLogic.label(mbps),
+                            selected = qualityWifi == mbps) {
+                            qualityWifi = mbps
+                            playerSettings.qualityWifiMbps = mbps
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("移动数据默认（省流量）", color = TextMain,
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QualityLogic.TIERS_MBPS.forEach { mbps ->
+                        Chip(QualityLogic.label(mbps),
+                            selected = qualityMobile == mbps) {
+                            qualityMobile = mbps
+                            playerSettings.qualityMobileMbps = mbps
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        StaticCard {
             Column(Modifier.fillMaxWidth().padding(18.dp)) {
                 Text("播放内核", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text("普通片子用 mpv 内核；杜比视界片子自动切换 DV 内核（P7 转 P8.1），App 内播放不跳转。",
@@ -5696,19 +5965,129 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         }
         Spacer(Modifier.height(16.dp))
         StaticCard {
-            Row(Modifier.fillMaxWidth().padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("自动连播", color = TextMain, fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold)
-                    Text("一集播完弹出「下一集」卡片，倒计时后自动播放下一集（可跨季）；关闭后播完直接返回。",
-                        color = TextDim, fontSize = 13.sp)
+            var endBehavior by remember {
+                mutableStateOf(playerSettings.endBehavior) }
+            var countdownSeconds by remember {
+                mutableStateOf(playerSettings.countdownSeconds) }
+            var progressRetry by remember {
+                mutableStateOf(playerSettings.progressRetryCount) }
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Text("播完行为", color = TextMain, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Text("倒计时连播：播完弹「下一集」卡倒计时切集（可跨季）；" +
+                    "直接连播：播完立刻切下一集；播完停止：返回上一页。",
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Countdown" to "倒计时连播",
+                        "Direct" to "直接连播",
+                        "Stop" to "播完停止").forEach { (value, label) ->
+                        Chip(label, selected = endBehavior == value) {
+                            endBehavior = value
+                            playerSettings.endBehavior = value
+                            autoPlayNext = value != "Stop"
+                        }
+                    }
                 }
-                Spacer(Modifier.width(16.dp))
-                LumeSwitch(checked = autoPlayNext, onCheckedChange = {
-                    autoPlayNext = it
-                    playerSettings.autoPlayNext = it
-                })
+                if (endBehavior == "Countdown") {
+                    Spacer(Modifier.height(12.dp))
+                    Text("下一集卡倒计时", color = TextMain, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(5, 10, 15).forEach { seconds ->
+                            Chip("$seconds 秒",
+                                selected = countdownSeconds == seconds) {
+                                countdownSeconds = seconds
+                                playerSettings.countdownSeconds = seconds
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("进度上报重试", color = TextMain, fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold)
+                Text("上报失败先重试这么多次，仍失败进离线队列，" +
+                    "下次启动/起播自动补报，不丢进度。",
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0, 1, 2, 3).forEach { count ->
+                        Chip(if (count == 0) "不重试" else "$count 次",
+                            selected = progressRetry == count) {
+                            progressRetry = count
+                            playerSettings.progressRetryCount = count
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        StaticCard {
+            var preferHw by remember {
+                mutableStateOf(playerSettings.preferHardwareDecode) }
+            var bufferTier by remember {
+                mutableStateOf(playerSettings.bufferTier) }
+            var externalFallback by remember {
+                mutableStateOf(playerSettings.externalPlayerFallback) }
+            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                Text("视频", color = TextMain, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("优先硬解", color = TextMain, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("开：硬件解码优先（省电流畅）；关：软件解码，" +
+                            "个别片子硬解花屏/卡顿时试。下次起播生效。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    LumeSwitch(checked = preferHw, onCheckedChange = {
+                        preferHw = it
+                        playerSettings.preferHardwareDecode = it
+                    })
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("缓冲 / 预读大小", color = TextMain, fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold)
+                Text("大：预读更多、弱网少卡但占内存；小：省内存、起播快。" +
+                    "下次起播生效。",
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "小", 1 to "标准", 2 to "大")
+                        .forEach { (tier, label) ->
+                            Chip(label, selected = bufferTier == tier) {
+                                bufferTier = tier
+                                playerSettings.bufferTier = tier
+                            }
+                        }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("外部播放器兜底", color = TextMain,
+                            fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("播放失败时显示「外部播放器」按钮，把直连地址" +
+                            "交给其它播放器播（进度不回传服务器）。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    LumeSwitch(checked = externalFallback,
+                        onCheckedChange = {
+                            externalFallback = it
+                            playerSettings.externalPlayerFallback = it
+                        })
+                }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -5906,6 +6285,46 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
                             subtitleDelayMs + SubtitleStyleLogic.DELAY_STEP_MS)
                         playerSettings.subtitleDelayMs = subtitleDelayMs
                     }) { Text("+0.5", maxLines = 1, softWrap = false) }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("播放中调整的手动延迟会按季保存，同季各集自动套用；" +
+                    "这里改的是全局默认延迟。",
+                    color = TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(16.dp))
+                var autoAlign by remember {
+                    mutableStateOf(playerSettings.subtitleAutoAlign) }
+                var alignThreshold by remember {
+                    mutableStateOf(playerSettings.subtitleAlignThreshold) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("字幕自动对齐", color = TextMain, fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold)
+                        Text("下载/加载外挂、在线、本地字幕后，用另一条" +
+                            "服务器外挂轨作参考，自动校正整体偏移与" +
+                            "越播越偏的漂移；匹配度达到阈值才套用，" +
+                            "不够就保持原字幕。播放页字幕菜单也可手动对齐。",
+                            color = TextDim, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    LumeSwitch(checked = autoAlign, onCheckedChange = {
+                        autoAlign = it
+                        playerSettings.subtitleAutoAlign = it
+                    })
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("对齐匹配度阈值（越高越保守）", color = TextMain,
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(70, 80, 85, 90).forEach { threshold ->
+                        Chip("$threshold%",
+                            selected = alignThreshold == threshold) {
+                            alignThreshold = threshold
+                            playerSettings.subtitleAlignThreshold = threshold
+                        }
+                    }
                 }
             }
         }

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,7 +108,17 @@ fun LumePlayerApp() {
         mutableStateOf(InterfaceStyle.fromStorage(
             PlayerSettings(themeContext).interfaceStyle))
     }
-    LumePlayerTheme(themeMode, dynamicColor, seedColor) {
+    var highContrast by remember {
+        mutableStateOf(PlayerSettings(themeContext).highContrast)
+    }
+    // 自定义 UA/设备名注入 API 层（设置→网络与代理可改）
+    remember {
+        val ps = PlayerSettings(themeContext)
+        app.lumeplayer.data.EmbyApi.customUserAgent = ps.customUserAgent
+        app.lumeplayer.data.EmbyApi.customDeviceName = ps.customDeviceName
+        true
+    }
+    LumePlayerTheme(themeMode, dynamicColor, seedColor, highContrast) {
       CompositionLocalProvider(
           LocalInterfaceStyle provides interfaceStyle) {
         val context = LocalContext.current
@@ -255,6 +266,14 @@ fun LumePlayerApp() {
 
         // 启动自动检查更新（24 小时节流），发现新版弹窗提示并可在线更新
         AutoUpdateHost()
+        // 启动补报进度离线队列（上次断网欠的进度/已看标记）
+        LaunchedEffect(Unit) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    app.lumeplayer.data.ReportQueueFlusher.flush(context)
+                }
+            }
+        }
 
         if (accounts.isEmpty() || addingServer) {
             androidx.compose.foundation.layout.BoxWithConstraints(
@@ -290,6 +309,13 @@ fun LumePlayerApp() {
                             libraryRestoreIds = emptyMap()
                             switchTab(Screen.Home)
                         }
+                    },
+                    onPairLoggedIn = { session, displayName ->
+                        applyAccounts(store.addOrUpdate(session, displayName))
+                        addingServer = false
+                        homeRestoreKey = null
+                        libraryRestoreIds = emptyMap()
+                        switchTab(Screen.Home)
                     },
                 )
               }
@@ -465,6 +491,7 @@ fun LumePlayerApp() {
                                 themeMode = ThemeMode.fromStorage(ps.themeMode)
                                 dynamicColor = ps.dynamicColor
                                 seedColor = ps.seedColor
+                                highContrast = ps.highContrast
                             },
                             onConfigSynced = {
                                 // 同步下载/合并后刷新账号与聚合模式
@@ -475,6 +502,12 @@ fun LumePlayerApp() {
                                 screensaverChoice =
                                     playerSettings.screensaverMinutesChoice
                                 refreshDisplaySettings()
+                                homeRestoreKey = null
+                                libraryRestoreIds = emptyMap()
+                            },
+                            onPairServerAdded = { session, displayName ->
+                                applyAccounts(store.addOrUpdate(
+                                    session, displayName))
                                 homeRestoreKey = null
                                 libraryRestoreIds = emptyMap()
                             })
