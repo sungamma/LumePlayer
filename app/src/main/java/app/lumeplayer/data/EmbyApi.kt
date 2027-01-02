@@ -1258,28 +1258,50 @@ class EmbyApi(private val session: ServerSession?) {
 
     private fun parseItem(j: JSONObject): MediaItem = parseItemInternal(j)
 
+    /**
+     * 服务器显式返回 JSON null 时，org.json 的 optString 会给出
+     * 字符串 "null"；详情页拿它当图片 tag/简介/类型标签会异常。
+     * 所有可空字符串统一清洗，空串与 "null" 都按缺失处理。
+     */
+    private fun JSONObject.cleanString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        return optString(key).trim().takeIf {
+            it.isNotEmpty() && !it.equals("null", ignoreCase = true)
+        }
+    }
+
+    private fun JSONArray?.cleanStringAt(index: Int): String? {
+        if (this == null || index !in 0 until length() ||
+            isNull(index)) return null
+        return optString(index).trim().takeIf {
+            it.isNotEmpty() && !it.equals("null", ignoreCase = true)
+        }
+    }
+
     private fun parseItemInternal(j: JSONObject): MediaItem {
         val userData = j.optJSONObject("UserData")
         val imageTags = j.optJSONObject("ImageTags")
         val backdropTags = j.optJSONArray("BackdropImageTags")
         return MediaItem(
-            id = j.optString("Id"),
-            name = j.optString("Name"),
-            type = j.optString("Type"),
-            overview = j.optString("Overview").ifBlank { null },
-            productionYear = j.optInt("ProductionYear").takeIf { it > 0 },
-            communityRating = j.optDouble("CommunityRating").takeIf { !it.isNaN() && it > 0 },
+            id = j.cleanString("Id") ?: "",
+            name = j.cleanString("Name") ?: "",
+            type = j.cleanString("Type") ?: "",
+            overview = j.cleanString("Overview"),
+            productionYear = j.optInt("ProductionYear")
+                .takeIf { it in 1..9999 },
+            communityRating = j.optDouble("CommunityRating")
+                .takeIf { it.isFinite() && it > 0 && it <= 100 },
             runTimeTicks = j.optLong("RunTimeTicks").takeIf { it > 0 },
-            primaryImageTag = imageTags?.optString("Primary")?.ifBlank { null },
-            backdropImageTag = backdropTags?.optString(0)?.ifBlank { null },
+            primaryImageTag = imageTags?.cleanString("Primary"),
+            backdropImageTag = backdropTags.cleanStringAt(0),
             primaryBlurHash = Parser.blurHashFor(j, "Primary",
-                imageTags?.optString("Primary")?.ifBlank { null }),
+                imageTags?.cleanString("Primary")),
             backdropBlurHash = Parser.blurHashFor(j, "Backdrop",
-                backdropTags?.optString(0)?.ifBlank { null }),
-            seriesName = j.optString("SeriesName").ifBlank { null },
-            seriesId = j.optString("SeriesId").ifBlank { null },
-            seasonName = j.optString("SeasonName").ifBlank { null },
-            seasonId = j.optString("SeasonId").ifBlank { null },
+                backdropTags.cleanStringAt(0)),
+            seriesName = j.cleanString("SeriesName"),
+            seriesId = j.cleanString("SeriesId"),
+            seasonName = j.cleanString("SeasonName"),
+            seasonId = j.cleanString("SeasonId"),
             indexNumber = j.optInt("IndexNumber").takeIf { j.has("IndexNumber") },
             parentIndexNumber = j.optInt("ParentIndexNumber").takeIf { j.has("ParentIndexNumber") },
             playbackPositionTicks = userData?.optLong("PlaybackPositionTicks") ?: 0,
@@ -1288,34 +1310,39 @@ class EmbyApi(private val session: ServerSession?) {
             unplayedItemCount = userData?.optInt("UnplayedItemCount")
                 ?.takeIf { userData.has("UnplayedItemCount") },
             playedPercentage = userData?.optDouble("PlayedPercentage")
-                ?.takeIf { !it.isNaN() && it > 0 },
-            mediaSources = j.optJSONArray("MediaSources").toList().map(::parseSource),
+                ?.takeIf { it.isFinite() && it > 0 }
+                ?.coerceAtMost(100.0),
+            mediaSources = j.optJSONArray("MediaSources").toList()
+                .mapNotNull { runCatching { parseSource(it) }.getOrNull() },
             genres = parseGenres(j.optJSONArray("Genres")),
-            people = j.optJSONArray("People").toList().map(::parsePerson)
+            people = j.optJSONArray("People").toList()
+                .mapNotNull { runCatching { parsePerson(it) }.getOrNull() }
                 .filter { it.name.isNotBlank() },
-            officialRating = j.optString("OfficialRating").ifBlank { null },
+            officialRating = j.cleanString("OfficialRating"),
             chapters = parseChapters(j.optJSONArray("Chapters")),
             trickplay = parseTrickplay(j.optJSONObject("Trickplay")),
-            album = j.optString("Album").ifBlank { null },
-            albumId = j.optString("AlbumId").ifBlank { null },
+            album = j.cleanString("Album"),
+            albumId = j.cleanString("AlbumId"),
             artists = parseGenres(j.optJSONArray("Artists")),
-            albumArtist = j.optString("AlbumArtist").ifBlank { null },
+            albumArtist = j.cleanString("AlbumArtist"),
             childCount = j.optInt("ChildCount").takeIf { j.has("ChildCount") },
-            lastPlayedDate = userData?.optString("LastPlayedDate")
-                ?.ifBlank { null },
-            serverPath = j.optString("Path").ifBlank { null },
+            lastPlayedDate = userData?.cleanString("LastPlayedDate"),
+            serverPath = j.cleanString("Path"),
         )
     }
 
     private fun parseChapters(array: JSONArray?): List<Chapter> =
-        array.toList().map { obj ->
-            Chapter(
-                name = obj.optString("Name").ifBlank { null },
-                startTicks = obj.optLong("StartPositionTicks"),
-                markerType = obj.optString("MarkerType").ifBlank { null },
-                imageTag = obj.optString("ImageTag").ifBlank { null },
-            )
-        }.sortedBy { it.startTicks }
+        array.toList().mapNotNull { obj ->
+            runCatching {
+                Chapter(
+                    name = obj.cleanString("Name"),
+                    startTicks = obj.optLong("StartPositionTicks"),
+                    markerType = obj.cleanString("MarkerType"),
+                    imageTag = obj.cleanString("ImageTag"),
+                )
+            }.getOrNull()
+        }.filter { it.startTicks >= 0 }
+            .distinctBy { it.startTicks }.sortedBy { it.startTicks }
 
     /**
      * Jellyfin Trickplay 字段：{媒体源id: {宽度: {Width,Height,
@@ -1347,57 +1374,60 @@ class EmbyApi(private val session: ServerSession?) {
     private fun parseGenres(array: JSONArray?): List<String> =
         if (array == null) emptyList()
         else (0 until array.length()).mapNotNull {
-            array.optString(it).ifBlank { null }
+            array.cleanStringAt(it)
         }.distinct()
 
     private fun parsePerson(j: JSONObject): Person = Person(
-        id = j.optString("Id"),
-        name = j.optString("Name"),
-        role = j.optString("Role").ifBlank { null },
+        id = j.cleanString("Id") ?: "",
+        name = j.cleanString("Name") ?: "",
+        role = j.cleanString("Role"),
         // 人物搜索的 Type="Person" 不是职务，归一为 null 不显示
-        type = j.optString("Type").ifBlank { null }?.takeIf { it != "Person" },
+        type = j.cleanString("Type")?.takeIf { it != "Person" },
         // 详情 People 给 PrimaryImageTag，人物搜索给 ImageTags.Primary，两个都认
-        primaryImageTag = j.optString("PrimaryImageTag").ifBlank { null }
-            ?: j.optJSONObject("ImageTags")?.optString("Primary")?.ifBlank { null },
+        primaryImageTag = j.cleanString("PrimaryImageTag")
+            ?: j.optJSONObject("ImageTags")?.cleanString("Primary"),
     )
 
     private fun parseSource(j: JSONObject): MediaSource = MediaSource(
-        id = j.optString("Id"),
-        name = j.optString("Name").ifBlank { null },
-        container = j.optString("Container").ifBlank { null },
+        id = j.cleanString("Id") ?: "",
+        name = j.cleanString("Name"),
+        container = j.cleanString("Container"),
         sizeBytes = j.optLong("Size").takeIf { it > 0 },
         bitrate = j.optInt("Bitrate").takeIf { it > 0 },
         runTimeTicks = j.optLong("RunTimeTicks").takeIf { it > 0 },
         isInfiniteStream = j.optBoolean("IsInfiniteStream"),
-        liveStreamId = j.optString("LiveStreamId").ifBlank { null },
-        path = j.optString("Path").ifBlank { null },
-        streams = j.optJSONArray("MediaStreams").toList().map(::parseStream),
+        liveStreamId = j.cleanString("LiveStreamId"),
+        path = j.cleanString("Path"),
+        streams = j.optJSONArray("MediaStreams").toList()
+            .mapNotNull { runCatching { parseStream(it) }.getOrNull() },
     )
 
     private fun parseStream(j: JSONObject): MediaStream = MediaStream(
         index = j.optInt("Index"),
-        type = j.optString("Type"),
-        codec = j.optString("Codec").ifBlank { null },
-        language = j.optString("Language").ifBlank { null },
-        displayTitle = j.optString("DisplayTitle").ifBlank { null },
-        title = j.optString("Title").ifBlank { null },
+        type = j.cleanString("Type") ?: "",
+        codec = j.cleanString("Codec"),
+        language = j.cleanString("Language"),
+        displayTitle = j.cleanString("DisplayTitle"),
+        title = j.cleanString("Title"),
         isExternal = j.optBoolean("IsExternal"),
         isDefault = j.optBoolean("IsDefault"),
-        videoRangeType = j.optString("VideoRangeType").ifBlank { null },
-        videoRange = j.optString("VideoRange").ifBlank { null },
+        videoRangeType = j.cleanString("VideoRangeType"),
+        videoRange = j.cleanString("VideoRange"),
         dvProfile = when {
             j.has("DvProfile") && !j.isNull("DvProfile") ->
                 j.optString("DvProfile").toIntOrNull() ?: j.optInt("DvProfile").takeIf { it > 0 }
             else -> null
         },
-        width = j.optInt("Width").takeIf { it > 0 },
-        height = j.optInt("Height").takeIf { it > 0 },
+        width = j.optInt("Width").takeIf { it in 1..32768 },
+        height = j.optInt("Height").takeIf { it in 1..32768 },
         rotation = j.optInt("Rotation").takeIf { it != 0 },
-        channels = j.optInt("Channels").takeIf { it > 0 },
+        channels = j.optInt("Channels").takeIf { it in 1..64 },
         bitRate = j.optInt("BitRate").takeIf { it > 0 },
         // A9：Emby/Jellyfin 同字段，平均帧率优先、真实帧率兜底
         frameRate = (j.optDouble("AverageFrameRate")
-            .takeIf { it > 0 } ?: j.optDouble("RealFrameRate")
-            .takeIf { it > 0 })?.toFloat(),
+            .takeIf { it.isFinite() && it > 0 && it < 1000 }
+            ?: j.optDouble("RealFrameRate")
+                .takeIf { it.isFinite() && it > 0 && it < 1000 })
+            ?.toFloat(),
     )
 }

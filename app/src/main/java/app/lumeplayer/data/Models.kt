@@ -451,11 +451,103 @@ object DetailLogic {
             .take(limit.coerceAtLeast(0))
     }
 
+    /**
+     * 详情渲染前清洗服务器异常字段：显式 null 被解析成字符串、
+     * 重复演职员/版本/流、超长简介、异常数值都可能让某个分类
+     * 的电影详情闪退而剧集正常。清洗只动展示副本，不改服务器数据。
+     */
+    fun sanitizeForDetail(item: MediaItem): MediaItem {
+        fun clean(value: String?): String? = value?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+        val people = item.people.mapNotNull { person ->
+            val name = clean(person.name) ?: return@mapNotNull null
+            person.copy(name = name, role = clean(person.role),
+                type = clean(person.type),
+                primaryImageTag = clean(person.primaryImageTag))
+        }.distinctBy { it.id + "|" + it.name + "|" +
+            (it.role ?: it.type ?: "") }.take(100)
+        val sources = item.mediaSources.map { source ->
+            source.copy(
+                name = clean(source.name),
+                container = clean(source.container),
+                sizeBytes = source.sizeBytes?.takeIf { it > 0 },
+                bitrate = source.bitrate?.takeIf { it > 0 },
+                runTimeTicks = source.runTimeTicks?.takeIf { it > 0 },
+                liveStreamId = clean(source.liveStreamId),
+                path = clean(source.path),
+                streams = source.streams.map { stream ->
+                    stream.copy(
+                        type = clean(stream.type) ?: "Other",
+                        codec = clean(stream.codec),
+                        language = clean(stream.language),
+                        displayTitle = clean(stream.displayTitle),
+                        title = clean(stream.title),
+                        videoRangeType = clean(stream.videoRangeType),
+                        videoRange = clean(stream.videoRange),
+                        width = stream.width?.takeIf { it in 1..32768 },
+                        height = stream.height?.takeIf { it in 1..32768 },
+                        channels = stream.channels?.takeIf { it in 1..64 },
+                        bitRate = stream.bitRate?.takeIf { it > 0 },
+                        frameRate = stream.frameRate?.takeIf {
+                            it.isFinite() && it > 0f && it < 1000f },
+                    )
+                }.distinctBy { it.index.toString() + "|" + it.type +
+                    "|" + (it.codec ?: "") + "|" +
+                    (it.language ?: "") }.take(100),
+            )
+        }.distinctBy { it.id.ifBlank { it.name ?: "" } +
+            "|" + (it.path ?: "") }.take(20)
+        return item.copy(
+            name = clean(item.name) ?: "未命名",
+            type = clean(item.type) ?: "Movie",
+            overview = clean(item.overview)?.take(20_000),
+            productionYear = item.productionYear
+                ?.takeIf { it in 1..9999 },
+            communityRating = item.communityRating
+                ?.takeIf { it.isFinite() && it > 0.0 && it <= 100.0 },
+            runTimeTicks = item.runTimeTicks?.takeIf { it > 0 },
+            primaryImageTag = clean(item.primaryImageTag),
+            backdropImageTag = clean(item.backdropImageTag),
+            primaryBlurHash = clean(item.primaryBlurHash),
+            backdropBlurHash = clean(item.backdropBlurHash),
+            seriesName = clean(item.seriesName),
+            seriesId = clean(item.seriesId),
+            seasonName = clean(item.seasonName),
+            seasonId = clean(item.seasonId),
+            playbackPositionTicks = item.playbackPositionTicks
+                .coerceAtLeast(0),
+            unplayedItemCount = item.unplayedItemCount
+                ?.takeIf { it >= 0 },
+            playedPercentage = item.playedPercentage
+                ?.takeIf { it.isFinite() && it > 0.0 }
+                ?.coerceAtMost(100.0),
+            mediaSources = sources,
+            genres = item.genres.mapNotNull(::clean).distinct()
+                .take(50),
+            people = people,
+            officialRating = clean(item.officialRating),
+            chapters = item.chapters.filter { it.startTicks >= 0 }
+                .distinctBy { it.startTicks }.take(500),
+            artists = item.artists.mapNotNull(::clean).distinct(),
+            album = clean(item.album),
+            albumId = clean(item.albumId),
+            albumArtist = clean(item.albumArtist),
+            serverPath = clean(item.serverPath),
+        )
+    }
+
+    /** 横行/网格条目按服务器+id 去重，避免 Lazy 列表重复 key 闪退。 */
+    fun dedupeItems(items: List<MediaItem>): List<MediaItem> =
+        items.filter { it.id.isNotBlank() }
+            .distinctBy { it.serverKey + "|" + it.id }
+
     /** 相似推荐：去掉自己、按 id 去重，上限 20 部。 */
     fun filterSimilar(items: List<MediaItem>, selfId: String,
                       limit: Int = 20): List<MediaItem> {
-        val seen = mutableSetOf(selfId)
-        return items.filter { it.id.isNotBlank() && seen.add(it.id) }
+        val seen = mutableSetOf<String>()
+        return items.filter {
+            it.id.isNotBlank() && it.id != selfId &&
+                seen.add(it.serverKey + "|" + it.id) }
             .take(limit.coerceAtLeast(0))
     }
 

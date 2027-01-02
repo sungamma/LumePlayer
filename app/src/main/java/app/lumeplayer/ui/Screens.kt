@@ -1309,6 +1309,7 @@ private fun WidePosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                           onFocusedItem: ((MediaItem, List<MediaItem>) -> Unit)? = null,
                           onLongItem: ((MediaItem) -> Unit)? = null,
                           onItem: (MediaItem) -> Unit) {
+    val items = DetailLogic.dedupeItems(items)
     // 行滚动位置跨 LazyColumn 回收保留（saveable），上下进出行
     // 回到上次聚焦列（enter 重定向到记忆条目），不跳回第一列（A1）
     val listState = rememberSaveable(sectionKey,
@@ -1370,6 +1371,7 @@ private fun PosterRow(api: EmbyApi, items: List<MediaItem>, isTv: Boolean,
                       onFocusRestored: () -> Unit = {},
                       onLongItem: ((MediaItem) -> Unit)? = null,
                       onItem: (MediaItem) -> Unit) {
+    val items = DetailLogic.dedupeItems(items)
     // 详情页相似推荐等单服务器场景：图片走该连接、无来源角标；
     // 焦点记忆与首页行一致（滚动保留、进出行回原列、弹窗关闭回原位）
     val listState = rememberSaveable(
@@ -1428,6 +1430,7 @@ private fun PosterRow(hub: ServerHub, items: List<MediaItem>, isTv: Boolean,
                       onFocusedItem: ((MediaItem, List<MediaItem>) -> Unit)? = null,
                       onLongItem: ((MediaItem) -> Unit)? = null,
                       onItem: (MediaItem) -> Unit) {
+    val items = DetailLogic.dedupeItems(items)
     // 从详情返回时焦点回到原海报：先滚到它（懒列表没滚到就不组合），
     // 再请求焦点；原海报已被移除/刷新没了时落同位置邻居（A1）。
     // 行滚动位置 saveable 保留，上下进出行回到上次聚焦列。
@@ -2227,7 +2230,8 @@ private fun GenreChips(genres: List<String>, onGenre: (String) -> Unit) {
     if (genres.isEmpty()) return
     Spacer(Modifier.height(10.dp))
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(genres) { genre -> Chip(genre, selected = false) { onGenre(genre) } }
+        items(genres.distinct(), key = { it }) { genre ->
+            Chip(genre, selected = false) { onGenre(genre) } }
     }
 }
 
@@ -2459,9 +2463,11 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
             .get<Pair<MediaItem, List<MediaItem>>>(detailCacheKey)
     }
     var item by remember(itemId) {
-        mutableStateOf(cachedDetail?.first?.first) }
+        mutableStateOf(cachedDetail?.first?.first
+            ?.let(DetailLogic::sanitizeForDetail)) }
     var similar by remember(itemId) {
-        mutableStateOf(cachedDetail?.first?.second ?: emptyList()) }
+        mutableStateOf(DetailLogic.dedupeItems(
+            cachedDetail?.first?.second ?: emptyList())) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedSource by remember(itemId) { mutableStateOf(0) }
     var reload by remember { mutableStateOf(0) }
@@ -2516,7 +2522,8 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
                 forced = reload > 0)) {
             error = null
             runCatching { api.itemDetail(itemId) }
-                .onSuccess { loaded ->
+                .onSuccess { rawLoaded ->
+                    val loaded = DetailLogic.sanitizeForDetail(rawLoaded)
                     item = loaded
                     app.lumeplayer.data.PageCacheStore.put(
                         detailCacheKey, loaded to similar,
@@ -2547,7 +2554,7 @@ fun DetailScreen(api: EmbyApi, itemId: String, isTv: Boolean,
             val fetched = runCatching { api.similarItems(itemId) }
                 .getOrNull()
             if (fetched != null) {
-                similar = fetched
+                similar = DetailLogic.dedupeItems(fetched)
                 item?.let { loaded ->
                     app.lumeplayer.data.PageCacheStore.put(
                         detailCacheKey, loaded to fetched,
@@ -2938,7 +2945,8 @@ private fun VersionCard(source: MediaSource, index: Int, selected: Boolean,
                         listOfNotNull(
                             when (stream.type) {
                                 "Video" -> "视频"; "Audio" -> "音频"
-                                "Subtitle" -> "字幕"; else -> stream.type
+                                "Subtitle" -> "字幕"
+                                else -> stream.type.ifBlank { "其他" }
                             },
                             stream.displayTitle ?: stream.codec?.uppercase(),
                             stream.language,
@@ -2961,7 +2969,9 @@ private fun PeopleRow(api: EmbyApi, people: List<Person>, isTv: Boolean,
     Text("演职员", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 17.sp)
     Spacer(Modifier.height(10.dp))
     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        items(display) { person ->
+        items(display, key = {
+            it.id + "|" + it.name + "|" + (it.role ?: it.type ?: "")
+        }) { person ->
             Box(Modifier.width(if (isTv) 110.dp else 92.dp)) {
                 PersonCard(api, person) { onPerson(person) }
             }
@@ -2989,10 +2999,12 @@ private fun PersonCard(api: EmbyApi, person: Person,
         Spacer(Modifier.height(6.dp))
         Text(person.name, color = TextMain, fontSize = 13.sp,
             fontWeight = FontWeight.Medium, maxLines = 2,
-            overflow = TextOverflow.Ellipsis)
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 4.dp))
         person.roleLabel?.let {
             Text(it, color = TextDim, fontSize = 11.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp))
         }
     }
 }
@@ -6397,6 +6409,8 @@ fun SettingsScreen(hub: ServerHub, isTv: Boolean,
         if (category == "关于与更新") {
         SettingsSection(Icons.Filled.Info, "关于与更新")
         AboutAppCard(isTv)
+        Spacer(Modifier.height(14.dp))
+        AboutCrashLogCard()
         Spacer(Modifier.height(14.dp))
         AboutOpenSourceCard()
         Spacer(Modifier.height(14.dp))
