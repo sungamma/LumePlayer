@@ -78,11 +78,20 @@ public class DoviRenderersFactory extends NextRenderersFactory {
 
     public DoviRenderersFactory(Context context, boolean tunnelingEnabled,
                                 boolean audioPassthrough) {
+        this(context, tunnelingEnabled, audioPassthrough, true);
+    }
+
+    public DoviRenderersFactory(Context context, boolean tunnelingEnabled,
+                                boolean audioPassthrough,
+                                boolean preferHardwareDecode) {
         super(context);
         this.audioPassthrough = audioPassthrough;
-        // EXTENSION_RENDERER_MODE_ON：硬件解码优先，FFmpeg 扩展仅作兜底，
-        // 不影响杜比视界视频走硬件解码器。
-        setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON);
+        // 优先硬解：EXTENSION_RENDERER_MODE_ON 硬件解码优先、
+        // FFmpeg 扩展仅作兜底，不影响杜比视界走硬件解码器；
+        // 关时 PREFER 扩展（软件）解码优先，个别片子硬解花屏时用。
+        setExtensionRendererMode(preferHardwareDecode
+                ? EXTENSION_RENDERER_MODE_ON
+                : EXTENSION_RENDERER_MODE_PREFER);
         this.tunnelingEnabled = tunnelingEnabled;
     }
 

@@ -179,6 +179,13 @@ val TextMain: Color get() = ThemePalette.current.textMain
 val TextDim: Color get() = ThemePalette.current.textDim
 
 /** 品牌蓝深色色板（TV/低版本无动态色时的回退）。 */
+/** 高对比色板：纯黑底、白字、黄强调，远距离/弱视更清楚。 */
+val HighContrastPalette = LumePalette(
+    bg = Color(0xFF000000), surface1 = Color(0xFF101010),
+    surface2 = Color(0xFF1E1E1E), accent = Color(0xFFFFD600),
+    textMain = Color(0xFFFFFFFF), textDim = Color(0xFFE0E0E0),
+)
+
 val BrandPalette = LumePalette(
     bg = Color(0xFF0B0E14), surface1 = Color(0xFF141A26),
     surface2 = Color(0xFF1C2536), accent = Color(0xFF4DA3FF),
@@ -236,6 +243,7 @@ private val LumeTypography = Typography(
 fun LumePlayerTheme(mode: ThemeMode = ThemeMode.System,
                     dynamicColor: Boolean = true,
                     seedColor: Int = 0,
+                    highContrast: Boolean = false,
                     content: @Composable () -> Unit) {
     val context = LocalContext.current
     val isTv = rememberIsTv()
@@ -254,8 +262,17 @@ fun LumePlayerTheme(mode: ThemeMode = ThemeMode.System,
     val dynamicAvailable = dynamicColor && seedColor == 0 && !isTv &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val colorScheme = remember(mode, dynamicColor, seedColor, dark,
-        dynamicAvailable) {
+        dynamicAvailable, highContrast) {
         when {
+            highContrast -> darkColorScheme(
+                primary = HighContrastPalette.accent,
+                background = HighContrastPalette.bg,
+                surface = HighContrastPalette.surface1,
+                surfaceVariant = HighContrastPalette.surface2,
+                onBackground = HighContrastPalette.textMain,
+                onSurface = HighContrastPalette.textMain,
+                onSurfaceVariant = HighContrastPalette.textDim,
+            )
             dynamicAvailable && dark -> dynamicDarkColorScheme(context)
             dynamicAvailable -> dynamicLightColorScheme(context)
             seedColor != 0 -> {
@@ -280,6 +297,7 @@ fun LumePlayerTheme(mode: ThemeMode = ThemeMode.System,
     }
     androidx.compose.runtime.SideEffect {
         ThemePalette.current = when {
+            highContrast -> HighContrastPalette
             seedColor != 0 -> SeedColorLogic.palette(seedColor, dark)
             dynamicAvailable -> LumePalette(
                 bg = colorScheme.background,

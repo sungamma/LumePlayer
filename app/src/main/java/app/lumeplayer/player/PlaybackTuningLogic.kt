@@ -38,6 +38,40 @@ object PlaybackTuningLogic {
         }
     }
 
+    /** 缓冲档位缩放：0小=0.5倍 1标准=1倍 2大=2倍（封顶防爆内存）。 */
+    fun scaleMpvCache(cache: MpvCache, bufferTier: Int): MpvCache {
+        val factor = when (bufferTier.coerceIn(0, 2)) {
+            0 -> 0.5; 2 -> 2.0; else -> 1.0
+        }
+        if (factor == 1.0) return cache
+        return MpvCache(
+            demuxerMaxBytes = (cache.demuxerMaxBytes * factor).toLong()
+                .coerceAtMost(512L * 1024 * 1024),
+            demuxerMaxBackBytes = (cache.demuxerMaxBackBytes * factor)
+                .toLong().coerceAtMost(128L * 1024 * 1024),
+            readaheadSecs = (cache.readaheadSecs * factor).toInt()
+                .coerceIn(5, 60),
+            streamBufferSize = (cache.streamBufferSize * factor).toInt()
+                .coerceAtMost(8 * 1024 * 1024),
+        )
+    }
+
+    fun scaleDvBuffer(buffer: DvBuffer, bufferTier: Int): DvBuffer {
+        val factor = when (bufferTier.coerceIn(0, 2)) {
+            0 -> 0.5; 2 -> 2.0; else -> 1.0
+        }
+        if (factor == 1.0) return buffer
+        return DvBuffer(
+            minBufferMs = (buffer.minBufferMs * factor).toInt()
+                .coerceIn(5_000, 60_000),
+            maxBufferMs = (buffer.maxBufferMs * factor).toInt()
+                .coerceIn(10_000, 90_000),
+            bufferForPlaybackMs = buffer.bufferForPlaybackMs,
+            bufferForPlaybackAfterRebufferMs =
+                buffer.bufferForPlaybackAfterRebufferMs,
+        )
+    }
+
     /** Media3 缓冲时长（毫秒）：局域网激进起播，远程保守防卡。 */
     data class DvBuffer(
         val minBufferMs: Int,
