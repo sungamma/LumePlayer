@@ -55,6 +55,9 @@ import app.lumeplayer.data.MpMedia
 import app.lumeplayer.data.MpSubscribe
 import app.lumeplayer.data.MpTorrent
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 private fun posterUrl(path: String): String = when {
@@ -72,7 +75,7 @@ fun MoviePilotSettingsCard(isTv: Boolean) {
     var apiKey by remember { mutableStateOf(store.load().apiKey) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
 
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
@@ -137,7 +140,7 @@ fun MoviePilotSettingsCard(isTv: Boolean) {
 fun MoviePilotScreen(isTv: Boolean) {
     val context = LocalContext.current
     val config = remember { MoviePilotStore(context).load() }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     var tab by remember { mutableStateOf(0) } // 0找片 1订阅 2下载任务
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<MpMedia>>(emptyList()) }
@@ -150,6 +153,62 @@ fun MoviePilotScreen(isTv: Boolean) {
 
     fun toast(text: String) {
         Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    }
+
+    var existingPrompt by remember { mutableStateOf<List<MpMedia>>(emptyList()) }
+
+    // 搜片后逐条检测库里已有（v3 搜索结果不带 exist）：
+    // 结果先显示，检测回来更新角标；有已有的弹出提示，
+    // 避免重复订阅/下载。检测失败不阻断找片。
+    fun checkExisting(found: List<MpMedia>) {
+        if (found.isEmpty()) return
+        scope.launch {
+            val checked = coroutineScope {
+                found.map { media ->
+                    async {
+                        val exists = runCatching {
+                            MoviePilotApi(config).checkInLibrary(media)
+                        }.getOrDefault(media.inLibrary)
+                        media.copy(inLibrary = exists)
+                    }
+                }.awaitAll()
+            }
+            // 只更新仍是这一批结果时，避免旧检测覆盖新搜索
+            if (results.map { it.tmdbId to it.type } ==
+                found.map { it.tmdbId to it.type }) {
+                results = checked
+                detail?.let { current ->
+                    checked.firstOrNull {
+                        it.tmdbId == current.tmdbId &&
+                            it.type == current.type
+                    }?.let { detail = it }
+                }
+                val existing = checked.filter { it.inLibrary }
+                if (existing.isNotEmpty()) {
+                    existingPrompt = existing
+                    message = "库里已有 ${existing.size} 部：" +
+                        existing.joinToString("、") { it.title } +
+                        "，已标在海报上，订阅/下载前请确认"
+                }
+            }
+        }
+    }
+
+    fun runSearch() {
+        searchJob?.cancel()
+        searchJob = scope.launch {
+            loading = true; message = ""
+            runCatching {
+                MoviePilotApi(config).searchMedia(query.trim())
+            }.onSuccess {
+                results = it
+                if (it.isEmpty()) message = "没搜到，换个片名试试"
+                else checkExisting(it)
+            }.onFailure {
+                message = "搜索失败：${it.message}"
+            }
+            loading = false
+        }
     }
 
     fun refreshSubscribes() {
@@ -182,15 +241,20 @@ fun MoviePilotScreen(isTv: Boolean) {
                 color = TextDim, fontSize = 15.sp)
             return@Column
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 页签等宽分摊 + 刷新固定窄宽：窄屏右上角「刷新」不再被裁切
+        Row(Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             listOf("搜片订阅", "我的订阅", "下载任务").forEachIndexed { i, label ->
                 val selected = tab == i
                 Box(
-                    Modifier.clip(RoundedCornerShape(20.dp))
+                    Modifier.weight(1f)
+                        .clip(RoundedCornerShape(20.dp))
                         .background(if (selected) Accent
                             else Surface1)
                         .focusableClickable { tab = i }
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(label, maxLines = 1, softWrap = false,
                         color = if (selected) Color.White else TextMain,
@@ -198,7 +262,10 @@ fun MoviePilotScreen(isTv: Boolean) {
                 }
             }
             if (tab > 0) {
-                TextButton(modifier = Modifier.tvFocusHighlight(),
+                TextButton(
+                    modifier = Modifier.width(64.dp).tvFocusHighlight(),
+                    contentPadding = androidx.compose.foundation.layout
+                        .PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                     onClick = {
                         if (tab == 1) refreshSubscribes() else refreshTasks()
                     }) { Text("刷新", maxLines = 1, softWrap = false) }
@@ -216,40 +283,12 @@ fun MoviePilotScreen(isTv: Boolean) {
                         label = { Text("片名 / 剧名") }, colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
                         keyboardOptions = KeyboardOptions(
                             imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            searchJob?.cancel()
-                            searchJob = scope.launch {
-                                loading = true; message = ""
-                                runCatching {
-                                    MoviePilotApi(config).searchMedia(query.trim())
-                                }.onSuccess {
-                                    results = it
-                                    if (it.isEmpty()) message = "没搜到，换个片名试试"
-                                }.onFailure {
-                                    message = "搜索失败：${it.message}"
-                                }
-                                loading = false
-                            }
-                        }),
+                        keyboardActions = KeyboardActions(onSearch = { runSearch() }),
                         modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
                     Button(modifier = Modifier.tvFocusHighlight(),
                         enabled = query.isNotBlank() && !loading,
-                        onClick = {
-                            searchJob?.cancel()
-                            searchJob = scope.launch {
-                                loading = true; message = ""
-                                runCatching {
-                                    MoviePilotApi(config).searchMedia(query.trim())
-                                }.onSuccess {
-                                    results = it
-                                    if (it.isEmpty()) message = "没搜到，换个片名试试"
-                                }.onFailure {
-                                    message = "搜索失败：${it.message}"
-                                }
-                                loading = false
-                            }
-                        }) { Text("搜索", maxLines = 1, softWrap = false) }
+                        onClick = { runSearch() }) { Text("搜索", maxLines = 1, softWrap = false) }
                 }
                 Spacer(Modifier.height(12.dp))
                 if (loading) {
@@ -280,22 +319,30 @@ fun MoviePilotScreen(isTv: Boolean) {
                                     if (media.inLibrary) {
                                         Text("库里已有", color = Color.White,
                                             fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
                                             modifier = Modifier.align(Alignment.TopStart)
+                                                .padding(6.dp)
                                                 .background(Accent,
                                                     RoundedCornerShape(8.dp))
-                                                .padding(horizontal = 6.dp,
-                                                    vertical = 2.dp))
+                                                .padding(horizontal = 7.dp,
+                                                    vertical = 3.dp))
                                     }
                                 }
                                 Spacer(Modifier.height(4.dp))
+                                // 年份首字曾被卡片圆角裁切：文字留横向内边距
                                 Text(media.title, color = TextMain,
                                     fontSize = 13.sp, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis)
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 4.dp))
                                 Text("${media.year} · ${media.type}" +
                                     if (media.rating > 0)
-                                        " · ★${"%.1f".format(media.rating)}" else "",
-                                    color = TextDim, fontSize = 11.sp,
-                                    maxLines = 1, softWrap = false)
+                                        " · ★${"%.1f".format(media.rating)}" else "" +
+                                    if (media.inLibrary) " · 库里已有" else "",
+                                    color = if (media.inLibrary) Accent
+                                        else TextDim,
+                                    fontSize = 11.sp,
+                                    maxLines = 1, softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 4.dp))
                             }
                         }
                     }
@@ -413,6 +460,29 @@ fun MoviePilotScreen(isTv: Boolean) {
         }
     }
 
+    if (existingPrompt.isNotEmpty()) {
+        GlassAlertDialog(
+            onDismissRequest = { existingPrompt = emptyList() },
+            title = { Text("库里已有") },
+            text = {
+                Text("以下 ${existingPrompt.size} 部在媒体库里已经有了，" +
+                    "已在海报上标「库里已有」：\n" +
+                    existingPrompt.joinToString("\n") {
+                        "• 《${it.title}》" +
+                            if (it.year.isNotBlank())
+                                "（${it.year}）" else ""
+                    } +
+                    "\n\n订阅或下载前请确认，避免重复下载。")
+            },
+            confirmButton = {
+                TextButton(modifier = Modifier.tvFocusHighlight(),
+                    onClick = { existingPrompt = emptyList() }) {
+                    Text("知道了", maxLines = 1, softWrap = false)
+                }
+            },
+        )
+    }
+
     detail?.let { media ->
         MpDetailDialog(
             media = media,
@@ -432,7 +502,7 @@ private fun MpDetailDialog(
     onSubscribed: (String) -> Unit,
     onDownloaded: (String) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     var busy by remember { mutableStateOf(false) }
     var torrents by remember { mutableStateOf<List<MpTorrent>?>(null) }
     var error by remember { mutableStateOf("") }
@@ -448,7 +518,19 @@ private fun MpDetailDialog(
             Column {
                 Text("${media.type}" +
                     if (media.inLibrary) " · 库里已有" else "",
-                    color = TextDim, fontSize = 13.sp)
+                    color = if (media.inLibrary) Accent else TextDim,
+                    fontSize = 13.sp,
+                    fontWeight = if (media.inLibrary)
+                        FontWeight.Bold else FontWeight.Normal)
+                if (media.inLibrary) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("⚠ 库里已有这部片，订阅或下载前请确认，" +
+                        "避免重复下载。",
+                        color = Color.White, fontSize = 13.sp,
+                        modifier = Modifier.fillMaxWidth()
+                            .background(Accent, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp))
+                }
                 if (media.overview.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(media.overview, color = TextMain, fontSize = 13.sp,
@@ -550,7 +632,10 @@ private fun MpDetailDialog(
         GlassAlertDialog(
             onDismissRequest = { confirmSubscribe = false },
             title = { Text("确认订阅下载？") },
-            text = { Text("将订阅《${media.title}》" +
+            text = { Text(
+                (if (media.inLibrary)
+                    "⚠ 库里已有这部片，确定还要订阅下载吗？\n\n" else "") +
+                "将订阅《${media.title}》" +
                 if (media.year.isNotBlank()) "（${media.year}）" else "" +
                 "，MoviePilot 会自动找资源下载到 NAS 并入库。") },
             confirmButton = {
@@ -585,7 +670,10 @@ private fun MpDetailDialog(
         GlassAlertDialog(
             onDismissRequest = { confirmTorrent = null },
             title = { Text("确认下载这个资源？") },
-            text = { Text(torrent.title + "\n" + listOfNotNull(
+            text = { Text(
+                (if (media.inLibrary)
+                    "⚠ 库里已有这部片，确定还要下载吗？\n\n" else "") +
+                torrent.title + "\n" + listOfNotNull(
                 torrent.siteName.takeIf { it.isNotBlank() },
                 MoviePilotLogic.formatSize(torrent.sizeBytes)
                     .takeIf { it.isNotBlank() },

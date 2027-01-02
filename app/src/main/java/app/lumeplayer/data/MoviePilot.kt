@@ -144,6 +144,23 @@ object MoviePilotLogic {
         return 0
     }
 
+    /** exist 字段形态不一：布尔/数字/字符串/对象/数组都认。 */
+    private fun JSONObject.boolish(vararg keys: String): Boolean {
+        for (k in keys) {
+            if (!has(k) || isNull(k)) continue
+            when (val v = opt(k)) {
+                is Boolean -> if (v) return true
+                is Number -> if (v.toDouble() != 0.0) return true
+                is String -> if (v.trim().lowercase() in
+                    setOf("true", "1", "yes", "exist", "exists",
+                        "in_library", "已入库", "库里已有")) return true
+                is JSONObject -> if (v.length() > 0) return true
+                is JSONArray -> if (v.length() > 0) return true
+            }
+        }
+        return false
+    }
+
     private fun JSONObject.long(vararg keys: String): Long {
         for (k in keys) if (has(k) && !isNull(k)) return optLong(k)
         return 0L
@@ -171,8 +188,9 @@ object MoviePilotLogic {
                 poster = o.str("poster_path", "poster", "image"),
                 overview = o.str("overview"),
                 rating = o.optDouble("vote_average", 0.0),
-                inLibrary = o.optBoolean("exist", false) ||
-                    o.optBoolean("in_library", false) ||
+                inLibrary = o.boolish("exist", "exists",
+                    "in_library", "library_exist", "is_exist",
+                    "existed", "inLibrary") ||
                     o.str("library").isNotBlank(),
                 mediaSource = o.str("media_source")
                     .ifBlank { "themoviedb" },
@@ -231,6 +249,54 @@ object MoviePilotLogic {
                 tmdbId = o.int("tmdbid", "tmdb_id"),
             )
         }
+
+    /**
+     * 库里已有检测：v3 搜片结果本身不带 exist，必须逐条调
+     * mediaserver/exists。身份同时带 media_source+media_id（v3）
+     * 与 tmdbid/title/year/mtype（旧版），两边都认。
+     */
+    fun libraryExistsPath(media: MpMedia): String {
+        val mtype = if (media.type == "电视剧") "tv" else "movie"
+        val id = media.mediaId.ifBlank { media.tmdbId.toString() }
+        fun enc(v: String) = URLEncoder.encode(v, "UTF-8")
+            .replace("+", "%20")
+        return "/api/v1/mediaserver/exists" +
+            "?media_source=${enc(media.mediaSource)}" +
+            "&media_id=${enc(id)}&tmdbid=${enc(id)}" +
+            "&title=${enc(media.title)}&year=${enc(media.year)}" +
+            "&mtype=$mtype"
+    }
+
+    /**
+     * exists 响应解析：命中 data.item 非空；未命中 success=true
+     * 且 data.item 为空。也容错 exist/exists 布尔与直接条目形态。
+     */
+    fun parseLibraryExists(body: String): Boolean {
+        val obj = runCatching { JSONObject(body.trim()) }
+            .getOrNull() ?: return false
+        if (obj.has("success") && !obj.optBoolean("success")) {
+            return false
+        }
+        val data = obj.optJSONObject("data") ?: obj
+        if (data.boolish("exist", "exists", "in_library",
+                "library_exist", "is_exist")) return true
+        val item = data.opt("item")
+        when (item) {
+            is JSONObject -> if (item.length() > 0 &&
+                item.boolish("exist", "exists").not() &&
+                (item.str("id", "item_id", "title", "name",
+                    "path", "server").isNotBlank() ||
+                    item.length() > 1)) return true
+            is JSONArray -> if (item.length() > 0) return true
+            is String -> if (item.isNotBlank() &&
+                item != "null") return true
+        }
+        val items = data.optJSONArray("items")
+        if (items != null && items.length() > 0) return true
+        // data 本身就是库内条目（带 id/title/path）
+        return data !== obj && data.str("id", "item_id", "path")
+            .isNotBlank()
+    }
 
     /**
      * v3 精确搜资源：路径只放原生 ID，来源走 media_source
@@ -316,6 +382,14 @@ class MoviePilotApi(private val config: MoviePilotConfig) {
         val body = request("GET",
             "/api/v1/media/search?title=${enc(title)}&page=1&count=30")
         return MoviePilotLogic.parseMedia(MoviePilotLogic.unwrapArray(body))
+    }
+
+    /** 单条库里已有检测；失败按未检测到处理，不阻断找片。 */
+    suspend fun checkInLibrary(media: MpMedia): Boolean {
+        if (media.inLibrary) return true
+        val body = request("GET",
+            MoviePilotLogic.libraryExistsPath(media))
+        return MoviePilotLogic.parseLibraryExists(body)
     }
 
     suspend fun subscribes(): List<MpSubscribe> {
