@@ -188,7 +188,8 @@ fun Modifier.glassSurface(shape: Shape, tint: Color = glassTint(),
     if (LocalInterfaceStyle.current == InterfaceStyle.Original) {
         // 原始界面：纯色无半透明无描边高光无阴影（播放控制层
         // 传 originalSolid=false 恢复 v0.7.2 的半透明黑按钮）
-        return this.clip(shape).background(
+        // 不 clip 内容防圆角裁字，背景本身按 shape 绘制
+        return this.background(
             tint.copy(alpha = if (originalSolid) 1f else alpha), shape)
     }
     val highlight = glassHighlight(forceDark = forceDark)
@@ -202,7 +203,6 @@ fun Modifier.glassSurface(shape: Shape, tint: Color = glassTint(),
     // 八边形色块（wei 真机反馈收藏等图标里有色块）
     return this
         .shadow(if (shape == CircleShape) 0.dp else shadowDp, shape)
-        .clip(shape)
         .background(
             Brush.verticalGradient(listOf(
                 tint.copy(alpha = (alpha + 0.08f).coerceAtMost(1f)),
@@ -319,7 +319,7 @@ fun GlassAlertDialog(
         modifier = modifier
             .then(if (original) Modifier
                 else Modifier.shadow(16.dp, shape))
-            .clip(shape)
+            // 不 clip 弹窗内容，28dp 大圆角易裁标题/正文首字
             .then(if (blurEnabled && hazeState != null) {
                 // 实时模糊透背景：染色跟随动态取色，半径固定不动画
                 Modifier.glassEffectLayer(hazeState, shape)

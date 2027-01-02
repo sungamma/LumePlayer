@@ -101,7 +101,7 @@ fun MusicScreen(hub: ServerHub, isTv: Boolean,
                 onFocusRestored: () -> Unit = {},
                 onCollection: (MediaItem) -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { app.lumeplayer.CrashLog.apiExceptionHandler }
     var tab by rememberSaveable { mutableStateOf(MusicTabMemory.tab) }
     var items by remember { mutableStateOf<List<MediaItem>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -392,10 +392,11 @@ private fun MusicCard(hub: ServerHub, item: MediaItem, isTv: Boolean,
         Text(item.name, color = TextMain, fontSize = 14.sp,
             fontWeight = FontWeight.Medium, maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 6.dp))
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp))
         val sub = MusicLogic.collectionSubtitle(item)
         if (sub.isNotBlank()) Text(sub, color = TextDim, fontSize = 11.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 4.dp))
     }
 }
 

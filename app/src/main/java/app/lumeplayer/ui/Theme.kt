@@ -373,10 +373,12 @@ private fun Modifier.focusableClickableImpl(onClick: () -> Unit,
     // 一律套 12dp 圆角矩形；4dp 主文字色粗边框（与选中态的
     // 强调色填充明确区分）+ 放大 + 阴影 + 强调色底色叠层，
     // 远距离一眼看出焦点在哪，动画增强关时瞬时切换同样醒目。
+    // 不 clip 内容：卡片含海报下标题/年份时，16dp 圆角会裁掉
+    // 首字（如 2026 显示成 ?026、GitHub 的 G 被裁）。焦点底色/
+    // 边框/阴影本身已按 shape 绘制，图片卡另有自己的 clip。
     return this
         .scale(scale)
         .then(if (focused) Modifier.shadow(16.dp, shape) else Modifier)
-        .clip(shape)
         .then(if (focused) Modifier
             .background(Accent.copy(alpha = 0.18f), shape)
             .border(4.dp, TextMain, shape) else Modifier)
