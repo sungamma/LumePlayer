@@ -2,6 +2,7 @@ package app.lumeplayer.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LocalContentColor
@@ -193,8 +194,10 @@ fun Modifier.glassSurface(shape: Shape, tint: Color = glassTint(),
     } else {
         Color.White.copy(alpha = 0.45f)
     }
+    // 圆形小按钮不加阴影：阴影被圆形裁剪后会在按钮内透出
+    // 八边形色块（wei 真机反馈收藏等图标里有色块）
     return this
-        .shadow(shadowDp, shape)
+        .shadow(if (shape == CircleShape) 0.dp else shadowDp, shape)
         .clip(shape)
         .background(
             Brush.verticalGradient(listOf(

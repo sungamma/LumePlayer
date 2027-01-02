@@ -99,6 +99,7 @@ import androidx.compose.ui.unit.sp
 import app.lumeplayer.data.CollectionLogic
 import app.lumeplayer.data.DetailLogic
 import app.lumeplayer.data.DownloadManager
+import app.lumeplayer.data.DownloadLogic
 import app.lumeplayer.data.DownloadStatus
 import app.lumeplayer.data.DolbyVision
 import app.lumeplayer.data.EmbyApi
@@ -758,7 +759,7 @@ fun HomeScreen(hub: ServerHub, isTv: Boolean,
                     Text("首页", color = TextMain, fontSize = 26.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f))
-                    Chip("刷新", selected = false) { reload++ }
+                    RefreshChip { reload++ }
                 }
                 if (hub.isAggregating) {
                     Text("聚合 ${hub.visibleAccounts.size} 个服务器的内容",
@@ -1500,7 +1501,7 @@ fun LibrariesScreen(hub: ServerHub, isTv: Boolean,
                 Text("媒体库", color = TextMain, fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f))
-                Chip("刷新", selected = false) { reload++ }
+                RefreshChip { reload++ }
             }
             Text(listOfNotNull(
                 if (hub.isAggregating)
@@ -1853,7 +1854,7 @@ fun LibraryItemsScreen(api: EmbyApi, library: LibraryView, isTv: Boolean,
                     maxLines = 1, softWrap = false)
             }
             Spacer(Modifier.width(8.dp))
-            Chip("刷新", selected = false) { reload++ }
+            RefreshChip { reload++ }
         }
         Spacer(Modifier.height(8.dp))
         // 排序（Chip 遥控器可聚焦，选中态高亮）
@@ -3141,6 +3142,7 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
     var pendingJump by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var digitBuffer by remember { mutableStateOf("") }
     var locatedForSeriesId by remember { mutableStateOf<String?>(null) }
+    var downloadHint by remember(series.id) { mutableStateOf<String?>(null) }
     val episodeListState = rememberLazyListState()
     // 多版本集：点集后先选版本再播放/投屏
     var pendingEpisode by remember { mutableStateOf<Pair<MediaItem, Boolean>?>(null) }
@@ -3434,7 +3436,17 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                             Chip("⌖ ${EpisodeJumpLogic.targetBadge(continueEp)} " +
                                 episodeLabel(continueEp).substringBefore(" "),
                                 selected = false) {
-                                jumpToEpisode(continueEp, focus = isTv)
+                                // 全看完回第一集时文案是「从头看」，
+                                // 点击直接从头播放（此前只定位到已在
+                                // 眼前的第一集，像点不动，wei 真机反馈）；
+                                // 继续观看/下一集仍是定位到该集
+                                if (continueEp.played) {
+                                    playEpisode(
+                                        DetailLogic.restartItem(continueEp),
+                                        cast = false)
+                                } else {
+                                    jumpToEpisode(continueEp, focus = isTv)
+                                }
                             }
                         }
                         if (digitBuffer.isNotEmpty()) {
@@ -3458,6 +3470,68 @@ private fun SeriesDetailScreen(api: EmbyApi, series: MediaItem,
                                         episodeListState.scrollToItem(0) }
                                 }
                             }
+                        }
+                    }
+                    // 整季/多集下载（wei 要求）：已下载跳过不重复，
+                    // 顺序下载，进度在本行与下载页都可见
+                    if (seasonEpisodes.isNotEmpty()) {
+                        val seasonContext =
+                            androidx.compose.ui.platform.LocalContext.current
+                        fun batchDownload(targets: List<MediaItem>,
+                                          label: String) {
+                            DownloadManager.init(seasonContext)
+                            val result = DownloadManager.enqueueMany(api,
+                                targets.map {
+                                    it to it.mediaSources.firstOrNull() })
+                            downloadHint = buildString {
+                                append("$label：排队 ${result.queued} 集")
+                                if (result.skippedDone > 0)
+                                    append("，已下载跳过 ${result.skippedDone} 集")
+                                if (result.skippedActive > 0)
+                                    append("，进行中跳过 ${result.skippedActive} 集")
+                                append("。进度见「更多 → 下载」")
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(10.dp),
+                            verticalArrangement =
+                                Arrangement.spacedBy(8.dp)) {
+                            Chip("⬇ 下载整季", selected = false) {
+                                batchDownload(seasonEpisodes, "整季下载")
+                            }
+                            val unwatched = seasonEpisodes.filter {
+                                !it.played }
+                            if (unwatched.isNotEmpty() &&
+                                unwatched.size < seasonEpisodes.size) {
+                                Chip("⬇ 下载未看 ${unwatched.size} 集",
+                                    selected = false) {
+                                    batchDownload(unwatched, "未看集下载")
+                                }
+                            }
+                        }
+                        val seasonKeys = seasonEpisodes.map {
+                            DownloadLogic.keyFor(it.serverKey, it.id,
+                                it.mediaSources.firstOrNull()?.id)
+                        }.toSet()
+                        val seasonDownloads = DownloadManager.entries
+                            .filter { it.key in seasonKeys }
+                        if (seasonDownloads.isNotEmpty()) {
+                            val doneCount = seasonDownloads.count {
+                                it.status == DownloadStatus.Done }
+                            val activeCount = seasonDownloads.count {
+                                it.status == DownloadStatus.Downloading ||
+                                    it.status == DownloadStatus.Queued }
+                            Spacer(Modifier.height(6.dp))
+                            Text("本季已下载 $doneCount/${seasonEpisodes.size} 集" +
+                                if (activeCount > 0)
+                                    " · 下载/排队中 $activeCount 集" else "",
+                                color = TextDim, fontSize = 13.sp)
+                        }
+                        downloadHint?.let { hint ->
+                            Spacer(Modifier.height(6.dp))
+                            Text(hint, color = Accent, fontSize = 13.sp)
                         }
                     }
                     // A6 长季快速跳集：范围行（1-20/21-40…）选范围，

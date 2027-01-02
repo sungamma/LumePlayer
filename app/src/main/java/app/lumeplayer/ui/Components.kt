@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.lumeplayer.data.CollectionLogic
 import app.lumeplayer.data.MediaItem
+import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
@@ -642,12 +644,32 @@ fun Chip(text: String, selected: Boolean,
                 if (it.isFocused) onFocused?.invoke()
             }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button) { onClick() }
-            .padding(horizontal = 14.dp, vertical = 7.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
         Text(text, color = if (selected) Color.White else TextMain,
             fontSize = 13.sp, maxLines = 1, softWrap = false,
             fontWeight = if (selected || focused) FontWeight.Bold
                 else FontWeight.Normal)
+    }
+}
+
+/**
+ * 手动刷新 Chip：点击立即变「刷新中…」给可见反馈（此前点了
+ * 数据没变化时像点不动，wei 真机反馈），同时强制重拉绕过缓存。
+ */
+@Composable
+fun RefreshChip(onRefresh: () -> Unit) {
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Chip(if (busy) "刷新中…" else "刷新", selected = busy) {
+        if (!busy) {
+            busy = true
+            onRefresh()
+            scope.launch {
+                kotlinx.coroutines.delay(900)
+                busy = false
+            }
+        }
     }
 }
 
@@ -876,7 +898,10 @@ fun PosterBadge(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun ExpandableOverview(text: String) {
     var expanded by remember(text) { mutableStateOf(false) }
-    Column(Modifier.focusableClickable { expanded = !expanded }) {
+    // 文字留圆角内边距：可点击容器的 16dp 圆角裁剪会切掉
+    // 左下角「展」字（wei 真机反馈）
+    Column(Modifier.focusableClickable { expanded = !expanded }
+        .padding(horizontal = 6.dp, vertical = 6.dp)) {
         Text(text, color = TextDim, fontSize = 15.sp, lineHeight = 22.sp,
             maxLines = if (expanded) Int.MAX_VALUE else 4,
             overflow = TextOverflow.Ellipsis)
