@@ -63,6 +63,8 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.Button
@@ -120,6 +122,9 @@ import app.lumeplayer.data.SubtitleCue
 import app.lumeplayer.data.SubtitleParser
 import app.lumeplayer.data.SubtitleStyle
 import app.lumeplayer.data.SubtitleStyleLogic
+import app.lumeplayer.data.SubtitleAlignLogic
+import app.lumeplayer.data.QualityLogic
+import app.lumeplayer.data.NetworkKindDetector
 import app.lumeplayer.data.SkipLogic
 import app.lumeplayer.data.TrickplayLogic
 import app.lumeplayer.data.EndsAtLogic
@@ -289,6 +294,14 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     // DV 外挂字幕叠加层 cue（mpv 走原生 sub-add，不用此层）与当前外挂标签
     var externalCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
     var externalLabel by remember { mutableStateOf<String?>(null) }
+    // 当前外挂字幕原始来源（自动对齐/手动再对齐用；对齐后加载的是
+    // 校正副本，原始来源保留以便换参考轨重算）
+    var currentExternalSubtitle by remember {
+        mutableStateOf<ExternalSubtitle?>(null) }
+    var currentExternalChoice by remember {
+        mutableStateOf<SubtitleChoice?>(null) }
+    var subtitleAutoAlign by remember {
+        mutableStateOf(playerSettings.subtitleAutoAlign) }
     // 先按媒体源元数据（宽/高/旋转）预判宽高比与方向，竖屏视频一进来
     // 就竖屏、不先横屏闪一下；引擎报实际尺寸后校正（见 onVideoSize）
     val metadataAspect = remember(currentSource) {
@@ -302,6 +315,13 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
     var manualAudioItemId by remember { mutableStateOf<String?>(null) }
     // 当前条目是否已切到服务器转码；直连失败只自动回退一次，防死循环
     var transcodingItemId by remember { mutableStateOf<String?>(null) }
+    // 画质档位：null=按当前网络默认（Wi-Fi/移动分别默认），
+    // 播放中手动切换后本会话沿用所选档位（含连播下一集）
+    var qualityOverrideMbps by remember { mutableStateOf<Int?>(null) }
+    var qualityDialog by remember { mutableStateOf(false) }
+    val qualityButtonFocus = remember { FocusRequester() }
+    fun effectiveQualityMbps(): Int = qualityOverrideMbps
+        ?: NetworkKindDetector.defaultQualityMbps(context, playerSettings)
     var transcodeFallbackItemId by remember { mutableStateOf<String?>(null) }
     var playerDisposed by remember { mutableStateOf(false) }
     // DV 内核字幕叠加层（mpv 自渲染，不建此层）；引擎回调 cue 后直接喂给它
@@ -429,10 +449,119 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         }
     }
 
-    /** 手动选外挂字幕（服务器/本地共用）：挂载 + 整季/条目记忆。 */
+    /** 取一条外挂字幕的 cue（URL 下载或本地文件，失败返回空）。 */
+    suspend fun fetchSubtitleCues(subtitle: ExternalSubtitle):
+            List<SubtitleCue> {
+        val content = if (subtitle.location.startsWith("http")) {
+            api.downloadText(subtitle.location)
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    api.decodeSubtitleBytes(
+                        File(subtitle.location).readBytes())
+                }.getOrNull()
+            }
+        }
+        return content?.let {
+            SubtitleParser.parse(it, subtitle.format)
+        } ?: emptyList()
+    }
+
+    /**
+     * 自动对齐：用另一条服务器外挂轨作参考（优先不同语言，
+     * 其次默认标记轨），校正目标字幕偏移与漂移；匹配度达到
+     * 设置阈值（默认 85%）才套用校正副本，否则保持原字幕。
+     * 无参考轨/解析失败静默跳过（手动触发时给提示）。
+     */
+    fun alignExternalSubtitle(subtitle: ExternalSubtitle,
+                              manual: Boolean = false) {
+        val itemId = currentItem.id
+        scope.launch {
+            val targetCues = fetchSubtitleCues(subtitle)
+            if (targetCues.size < SubtitleAlignLogic.MIN_CUES) {
+                if (manual) gestureHint = "当前字幕太短或解析失败，无法自动对齐"
+                return@launch
+            }
+            val candidates = (currentSource?.subtitleStreams ?: emptyList())
+                .filter {
+                    it.isExternal &&
+                        ExternalSubtitleLogic.isTextSubtitle(it.codec) &&
+                        ExternalSubtitleLogic.label(it) != subtitle.label
+                }
+                .sortedWith(compareByDescending<app.lumeplayer.data.MediaStream> {
+                    // 不同语言的轨更可能是独立对轴的参考；同语言次之
+                    val lang = it.language?.lowercase()
+                    val targetLang = subtitle.language?.lowercase()
+                    if (lang != null && targetLang != null &&
+                        lang != targetLang) 1 else 0
+                }.thenByDescending { it.isDefault })
+            var referenceCues: List<SubtitleCue> = emptyList()
+            var referenceLabel: String? = null
+            for (stream in candidates) {
+                val url = api.externalSubtitleUrl(
+                    currentItem.id, currentSource?.id, stream) ?: continue
+                val cues = fetchSubtitleCues(ExternalSubtitle(url,
+                    ExternalSubtitleLogic.label(stream), stream.language,
+                    ExternalSubtitleLogic.streamFormat(stream.codec)))
+                if (cues.size >= SubtitleAlignLogic.MIN_CUES) {
+                    referenceCues = cues
+                    referenceLabel = ExternalSubtitleLogic.label(stream)
+                    break
+                }
+            }
+            if (referenceCues.isEmpty()) {
+                if (manual) {
+                    gestureHint = "没有可作参考的另一条外挂字幕轨，无法自动对齐"
+                }
+                return@launch
+            }
+            val result = withContext(Dispatchers.Default) {
+                SubtitleAlignLogic.align(referenceCues, targetCues,
+                    playerSettings.subtitleAlignThreshold)
+            }
+            PlaybackLog.log("subtitle align match=${result.matchPercent}% " +
+                "offset=${result.offsetMs} slope=${result.slope} " +
+                "applied=${result.applied} ref=$referenceLabel")
+            // 用户已切走/切集：结果作废，不覆盖当前字幕
+            if (currentItem.id != itemId ||
+                currentExternalSubtitle?.location != subtitle.location) {
+                return@launch
+            }
+            if (!result.applied) {
+                gestureHint = "自动对齐匹配度 ${result.matchPercent}%，" +
+                    "未达 ${playerSettings.subtitleAlignThreshold}% 阈值，未套用"
+                return@launch
+            }
+            val alignedCues = SubtitleAlignLogic.applyTo(targetCues, result)
+            val alignedFile = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.filesDir, "subtitles")
+                        .apply { mkdirs() }
+                    val name = "aligned_" +
+                        (subtitle.location + itemId).hashCode()
+                            .toUInt().toString(16) + ".srt"
+                    File(dir, name).apply {
+                        writeText(SubtitleAlignLogic.toSrt(alignedCues),
+                            Charsets.UTF_8)
+                    }
+                }.getOrNull()
+            } ?: return@launch
+            val aligned = ExternalSubtitle(alignedFile.absolutePath,
+                subtitle.label + " · 已对齐", subtitle.language, "srt")
+            externalLabel = aligned.label
+            if (engine.kind == EngineKind.DV) externalCues = alignedCues
+            engine.loadExternalSubtitle(aligned)
+            gestureHint = "字幕已自动对齐（${result.describe()}）"
+        }
+    }
+
+    /** 手动选外挂字幕（服务器/本地/在线共用）：挂载 + 整季/条目记忆
+     *  + 下载后自动对齐（设置开启时）。 */
     fun applyExternalSubtitle(subtitle: ExternalSubtitle,
                               choice: SubtitleChoice) {
         externalLabel = subtitle.label
+        currentExternalSubtitle = subtitle
+        currentExternalChoice = choice
         if (engine.kind == EngineKind.DV) loadExternalCues(subtitle)
         else externalCues = emptyList()
         engine.loadExternalSubtitle(subtitle)
@@ -444,11 +573,16 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         }
         playerSettings.setSubtitleChoice(key, choice)
         gestureHint = "已加载${subtitle.label}"
+        if (playerSettings.subtitleAutoAlign) {
+            alignExternalSubtitle(subtitle)
+        }
     }
 
     fun saveSubtitleChoice(choice: SubtitleChoice) {
         externalCues = emptyList()
         externalLabel = null
+        currentExternalSubtitle = null
+        currentExternalChoice = null
         playerSettings.setSubtitleChoice(
             SubtitleChoiceLogic.memoryKey(currentItem.seriesId,
                 currentItem.parentIndexNumber, currentItem.id), choice)
@@ -462,7 +596,13 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
 
     fun applySubtitleDelay(delayMs: Long) {
         subtitleDelayMs = SubtitleStyleLogic.clampDelayMs(delayMs)
+        // 全局默认 + 按季保存：同季各集自动套用本季延迟，
+        // 自动对齐校正后仍可用手动延迟微调（两者叠加）
         playerSettings.subtitleDelayMs = subtitleDelayMs
+        playerSettings.setSeasonSubtitleDelayMs(
+            SubtitleChoiceLogic.memoryKey(currentItem.seriesId,
+                currentItem.parentIndexNumber, currentItem.id),
+            subtitleDelayMs)
         engine.setSubtitleDelayMs(subtitleDelayMs)
     }
 
@@ -516,7 +656,8 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
      */
     fun startPlayback(target: MediaItem, targetSource: MediaSource?,
                       startPositionMs: Long, isRetry: Boolean = false,
-                      forceTranscode: Boolean = false) {
+                      forceTranscode: Boolean = false,
+                      qualityMbps: Int? = null) {
         if (!isRetry) {
             // 新一集：峰值/时长/位置立刻清零，结束判定不串集；
             // 引擎尚未加载新集前轮询不读旧集片尾位置（防连跳）
@@ -534,18 +675,35 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         }
         loadGeneration++
         val generation = loadGeneration
-        val eng = engine
         scope.launch {
             // 离线播放：本地文件直放，不协商、不上报、不转码回退
             val localPath = target.localPath
+            // 画质：手动档位优先，其次按当前网络默认；源码率超
+            // 上限才转码，低于上限仍直连原画不无谓转码
+            val mbps = qualityMbps ?: effectiveQualityMbps()
+            val transcode = localPath == null && (forceTranscode ||
+                QualityLogic.needsTranscode(mbps, targetSource?.bitrate))
+            // 转码流走 mpv（DV 内核不支持 HLS 转码，该次无杜比）；
+            // 切回原画且是杜比片时换回 DV 内核
+            val neededKind = if (transcode) EngineKind.MPV
+                else EngineSelector.select(targetSource)
+            if (neededKind != engine.kind) {
+                engine.release()
+                val newEngine = EngineSelector.create(context, neededKind)
+                engine = newEngine
+                surfaceView?.let { newEngine.attach(it) }
+                subtitleView?.setCues(emptyList())
+            }
+            val eng = engine
             val negotiation = if (localPath != null) null
-                else if (!isRetry || forceTranscode)
+                else if (!isRetry || transcode)
                 api.negotiatePlayback(target.id, targetSource?.id,
-                    forceTranscode = forceTranscode) else null
+                    forceTranscode = transcode,
+                    maxBitrateMbps = mbps) else null
             if (generation != loadGeneration) return@launch
             val url = if (localPath != null) {
                 localPath
-            } else if (forceTranscode) {
+            } else if (transcode) {
                 negotiation?.transcodingUrl
             } else {
                 api.directStreamUrl(target.id,
@@ -554,19 +712,22 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             }
             if (url.isNullOrBlank()) {
                 PlaybackLog.log("transcode unavailable ${target.id}")
-                error = "直连失败，服务器转码也不可用，可点重试"
+                error = if (mbps > 0 && !forceTranscode)
+                    "服务器转码（${QualityLogic.label(mbps)}）不可用，" +
+                        "可切回原画或点重试"
+                else "直连失败，服务器转码也不可用，可点重试"
                 buffering = false
                 return@launch
             }
-            if (forceTranscode) transcodingItemId = target.id
+            transcodingItemId = if (transcode) target.id else null
             if (!isRetry) {
                 PlaybackLog.start(context, eng.kind, url)
                 PlaybackLog.log("play ${target.id} mode=" +
-                    (if (forceTranscode) "transcode" else "direct") +
+                    (if (transcode) "transcode" else "direct") +
                     " negotiation=" +
                     if (negotiation != null) "ok" else "fallback-no-session")
             } else PlaybackLog.log("retry ${target.id} mode=" +
-                if (forceTranscode) "transcode" else "direct")
+                if (transcode) "transcode" else "direct")
             error = null; buffering = true
             // 整季记住的字幕选择：本地文件按条目、其余按整季（电影按条目）
             val itemKey = SubtitleChoiceLogic.memoryKey(null, null, target.id)
@@ -601,6 +762,12 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 else -> Unit
             }
             externalLabel = rememberedExternal?.label
+            currentExternalSubtitle = rememberedExternal
+            currentExternalChoice = remembered
+            // 本季手动延迟优先于全局默认（同季字幕源一致整季套用）
+            subtitleDelayMs = playerSettings
+                .seasonSubtitleDelayMs(seasonKey)
+                ?: playerSettings.subtitleDelayMs
             if (eng.kind == EngineKind.DV && rememberedExternal != null) {
                 loadExternalCues(rememberedExternal)
             } else if (eng.kind != EngineKind.DV) {
@@ -628,6 +795,12 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 subtitleOff = remembered == SubtitleChoice.Off,
                 audioPassthrough = playerSettings.audioPassthrough,
             ))
+            // 整季记忆的外挂字幕同样自动对齐（下载后校正偏移/漂移，
+            // 匹配度够才套用；在线字幕在下载完成挂载时对齐）
+            if (rememberedExternal != null &&
+                playerSettings.subtitleAutoAlign) {
+                alignExternalSubtitle(rememberedExternal)
+            }
             // 整季记忆在线字幕：自动按本集片名搜最佳匹配下载挂载，
             // 失败静默（不阻断播放，用户可手动再搜）
             if (remembered is SubtitleChoice.Online) {
@@ -705,15 +878,18 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 }
             }
             eng.setSpeed(speed)
-            if (localPath == null && (!isRetry || forceTranscode)) {
-                if (forceTranscode) {
+            if (localPath == null && (!isRetry || transcode || reporter == null)) {
+                if (transcode && isRetry) {
                     reporter?.stopForTranscodeFallback(startPositionMs)
                 }
                 val r = PlaybackReporter(api, target.id,
                     negotiation?.mediaSourceId ?: targetSource?.id, scope,
                     negotiation?.playSessionId,
-                    playMethod = if (forceTranscode) "Transcode"
-                    else "DirectPlay")
+                    playMethod = if (transcode) "Transcode"
+                    else "DirectPlay",
+                    context = context,
+                    accountKey = api.accountKey,
+                    retryCount = playerSettings.progressRetryCount)
                 reporter = r
                 r.start(eng)
             }
@@ -828,8 +1004,10 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             switchToEpisode(promptNext, markCurrentFinished = true)
             return
         }
-        // 连播开关现读设置（配置同步可能在播放期间改过），不用进页快照
-        val autoNext = playerSettings.autoPlayNext
+        // 播完行为现读设置（配置同步可能在播放期间改过），不用进页快照：
+        // Stop=播完停止，Direct=直接切下一集，Countdown=倒计时卡连播
+        val endBehavior = playerSettings.endBehavior
+        val autoNext = endBehavior != "Stop"
         PlaybackLog.log("ended finished pos=$pos dur=$dur " +
             "autoNext=$autoNext type=${finished.type} " +
             "series=${finished.seriesId}")
@@ -848,12 +1026,16 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
             if (currentItem.id != finished.id) return@launch
             val next = SeriesLogic.nextEpisode(eps, finished)
             PlaybackLog.log("ended next=${next?.id} eps=${eps.size}")
-            if (next == null) onBack()
-            else {
-                controlsVisible = false
-                nextCountdown = 10
-                nextPromptPreEnd = false
-                nextPrompt = next
+            when {
+                next == null -> onBack()
+                endBehavior == "Direct" ->
+                    switchToEpisode(next, markCurrentFinished = true)
+                else -> {
+                    controlsVisible = false
+                    nextCountdown = playerSettings.countdownSeconds
+                    nextPromptPreEnd = false
+                    nextPrompt = next
+                }
             }
         }
     }
@@ -1842,6 +2024,30 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     PlayerControlButton("重试", requester = retryButtonFocus,
                         primary = true) { retryCount++ }
+                    if (playerSettings.externalPlayerFallback &&
+                        currentItem.localPath == null) {
+                        PlayerControlButton("外部播放器") {
+                            // 兜底：把直连地址交给外部播放器（带鉴权头），
+                            // 进度不回传服务器，仅作播不了时的退路
+                            runCatching {
+                                val url = api.directStreamUrl(
+                                    currentItem.id, currentSource?.id)
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(Uri.parse(url), "video/*")
+                                    putExtra("title",
+                                        currentItem.displayTitle)
+                                    putExtra("headers",
+                                        api.streamHeaders().entries
+                                            .flatMap { listOf(it.key, it.value) }
+                                            .toTypedArray())
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }.onFailure {
+                                gestureHint = "没有找到外部播放器"
+                            }
+                        }
+                    }
                     PlayerControlButton("返回") { onBack() }
                 }
             }
@@ -1884,6 +2090,28 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                         }
                         Spacer(Modifier.width(8.dp))
                     }
+                    PlayerIconButton(Icons.Filled.PhotoCamera, "截图") {
+                        controlsInteraction++
+                        val title = currentItem.displayTitle
+                        val file = File(File(context.cacheDir, "exports")
+                            .apply { mkdirs() },
+                            ImageExportLogic.fileName(title,
+                                System.currentTimeMillis()))
+                        engine.captureScreenshot(file) { ok ->
+                            if (!ok) {
+                                gestureHint = "截图失败（画面未就绪或受保护）"
+                            } else {
+                                scope.launch {
+                                    val uri = saveImageToAlbum(
+                                        context, file, file.name)
+                                    gestureHint = if (uri != null)
+                                        "截图已保存到相册 Pictures/LumePlayer"
+                                    else "截图保存失败"
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
                     if (!isTv) {
                         PlayerIconButton(Icons.Filled.ScreenRotation,
                             "方向·${orientationMode.label}") {
@@ -2073,6 +2301,14 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                             }
                         }
                         Spacer(Modifier.weight(1f))
+                        if (currentItem.localPath == null) {
+                            PlayerIconButton(Icons.Filled.HighQuality,
+                                "画质·${QualityLogic.label(effectiveQualityMbps())}",
+                                requester = qualityButtonFocus) {
+                                qualityDialog = true
+                                controlsInteraction++
+                            }
+                        }
                         PlayerIconButton(Icons.Filled.MusicNote, "音轨",
                             requester = audioButtonFocus) {
                             lastTrackDialogKind = "audio"
@@ -2267,6 +2503,62 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
         }
     }
 
+    if (qualityDialog) {
+        val currentMbps = effectiveQualityMbps()
+        val networkKind = NetworkKindDetector.current(context)
+        val defaultMbps = NetworkKindDetector
+            .defaultQualityMbps(context, playerSettings)
+        GlassAlertDialog(
+            onDismissRequest = { qualityDialog = false },
+            title = { Text("画质 / 码率") },
+            text = {
+                Column {
+                    Text("当前网络：" + when (networkKind) {
+                        QualityLogic.NetworkKind.Wifi -> "Wi-Fi / 有线"
+                        QualityLogic.NetworkKind.Mobile -> "移动数据"
+                        QualityLogic.NetworkKind.Unknown -> "未知"
+                    } + "，默认 ${QualityLogic.label(defaultMbps)}" +
+                        "（设置→播放可分别改 Wi-Fi 与移动数据默认）。" +
+                        "源码率低于上限时仍直连原画，超过才让服务器转码。",
+                        color = TextDim, fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                    QualityLogic.TIERS_MBPS.forEach { mbps ->
+                        DialogChoiceRow(
+                            TrackSelectionLogic.displayLabel(
+                                QualityLogic.label(mbps) +
+                                    if (mbps == defaultMbps &&
+                                        qualityOverrideMbps == null)
+                                        "（当前网络默认）" else "",
+                                mbps == currentMbps),
+                            selected = mbps == currentMbps,
+                        ) {
+                            qualityDialog = false
+                            if (mbps != currentMbps ||
+                                qualityOverrideMbps == null) {
+                                qualityOverrideMbps = mbps
+                                val pos = engine.positionMs()
+                                    .takeIf { it > 0 } ?: positionMs
+                                reporter?.stopForTranscodeFallback(pos)
+                                reporter = null
+                                endedItemId = null
+                                error = null; buffering = true
+                                gestureHint = "画质切换为 " +
+                                    QualityLogic.label(mbps) + "…"
+                                startPlayback(currentItem, currentSource,
+                                    pos, isRetry = true, qualityMbps = mbps)
+                            }
+                            controlsInteraction++
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(modifier = Modifier.tvFocusHighlight(),
+                    onClick = { qualityDialog = false }) { Text("关闭") }
+            },
+        )
+    }
+
     trackDialog?.let { kind ->
         val tracks = if (kind == "audio") engine.audioTracks() else engine.subtitleTracks()
         // 对话框打开时焦点先落到当前选中条目（遥控器上下移动、确认选择）；
@@ -2373,8 +2665,40 @@ fun PlayerScreen(api: EmbyApi, item: MediaItem, source: MediaSource?, isTv: Bool
                             }
                         }
                         item {
+                            DialogChoiceRow(
+                                "🎯 自动对齐当前字幕（用另一轨校正偏移/漂移）",
+                                selected = false,
+                            ) {
+                                val target = currentExternalSubtitle
+                                if (target == null) {
+                                    gestureHint =
+                                        "先加载一条外挂/在线/本地字幕再自动对齐"
+                                } else {
+                                    alignExternalSubtitle(target,
+                                        manual = true)
+                                    trackDialog = null
+                                }
+                            }
+                        }
+                        item {
+                            DialogChoiceRow(
+                                "下载字幕后自动对齐：" +
+                                    if (playerSettings.subtitleAutoAlign)
+                                        "开（匹配度≥" +
+                                            "${playerSettings.subtitleAlignThreshold}% 才套用）"
+                                    else "关",
+                                selected = subtitleAutoAlign,
+                            ) {
+                                subtitleAutoAlign = !subtitleAutoAlign
+                                playerSettings.subtitleAutoAlign =
+                                    subtitleAutoAlign
+                                controlsInteraction++
+                            }
+                        }
+                        item {
                             Spacer(Modifier.height(8.dp))
-                            Text("字幕样式与延迟（双内核生效，自动记住）",
+                            Text("字幕样式与延迟（双内核生效，自动记住；" +
+                                "手动延迟按季保存）",
                                 color = TextDim, fontSize = 13.sp)
                         }
                         item {
