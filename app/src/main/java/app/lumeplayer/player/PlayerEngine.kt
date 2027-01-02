@@ -86,6 +86,13 @@ interface PlayerEngine {
     fun setSubtitleDelayMs(delayMs: Long)
     /** 当前下载速度（字节/秒），未知返回 0；缓冲提示显示用。 */
     fun downloadSpeedBps(): Long = 0
+    /**
+     * 播放截图：把当前画面写到 file（PNG），结果回调。
+     * mpv 走 screenshot-to-file，DV 走 PixelCopy；
+     * 受保护内容/画面未就绪时回调 false，不崩。
+     */
+    fun captureScreenshot(file: java.io.File,
+                          callback: (Boolean) -> Unit) = callback(false)
     fun release()
 }
 

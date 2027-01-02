@@ -133,8 +133,13 @@ class MpvEngine(private val context: Context) : PlayerEngine {
                 ?: throw IllegalStateException("MPVLib.create 返回空")
             m.setOptionString("vo", "gpu")
             m.setOptionString("gpu-context", "android")
-            // mediacodec-copy 与 vo=gpu 兼容性更好；直通 mediacodec 在部分机型黑屏/失败
-            m.setOptionString("hwdec", "mediacodec-copy")
+            // 优先硬解（设置→播放→视频）：开=mediacodec-copy
+            // （与 vo=gpu 兼容性更好；直通 mediacodec 部分机型黑屏），
+            // 关=软件解码（个别片子硬解花屏/卡顿时用，CPU 占用高）
+            val playerSettings = app.lumeplayer.data.PlayerSettings(context)
+            m.setOptionString("hwdec",
+                if (playerSettings.preferHardwareDecode)
+                    "mediacodec-copy" else "no")
             m.setOptionString("ao", "audiotrack")
             m.setOptionString("keep-open", "yes")
             m.setOptionString("network-timeout", "30")
@@ -144,7 +149,9 @@ class MpvEngine(private val context: Context) : PlayerEngine {
             val memInfo = ActivityManager.MemoryInfo()
             (context.getSystemService(Context.ACTIVITY_SERVICE)
                 as? ActivityManager)?.getMemoryInfo(memInfo)
-            val cache = PlaybackTuningLogic.mpvCache(memInfo.totalMem)
+            val cache = PlaybackTuningLogic.scaleMpvCache(
+                PlaybackTuningLogic.mpvCache(memInfo.totalMem),
+                playerSettings.bufferTier)
             m.setOptionString("demuxer-max-bytes",
                 cache.demuxerMaxBytes.toString())
             m.setOptionString("demuxer-max-back-bytes",
@@ -325,6 +332,32 @@ class MpvEngine(private val context: Context) : PlayerEngine {
             .flatMap { it.encodings.toList() }
             .mapNotNull { names[it] }.distinct()
     }.getOrDefault(emptyList())
+
+    override fun captureScreenshot(file: java.io.File,
+                                   callback: (Boolean) -> Unit) {
+        val m = mpv
+        if (m == null) { callback(false); return }
+        runCatching {
+            file.parentFile?.mkdirs()
+            if (file.exists()) file.delete()
+            // video=只截画面不带字幕/界面；截图文件异步落盘，轮询等它
+            m.command(arrayOf("screenshot-to-file",
+                file.absolutePath, "video"))
+        }.onFailure { callback(false); return }
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        var waitedMs = 0
+        fun check() {
+            if (file.exists() && file.length() > 0) {
+                callback(true)
+            } else if (waitedMs >= 3000) {
+                callback(false)
+            } else {
+                waitedMs += 150
+                handler.postDelayed({ check() }, 150)
+            }
+        }
+        handler.postDelayed({ check() }, 150)
+    }
 
     override fun release() {
         mpv?.removeObserver(observer)

@@ -73,8 +73,11 @@ class DvEngine(private val context: Context) : PlayerEngine {
         // 4K 杜比码率极高：默认缓冲（50 秒）内存占用过大易被系统杀掉，
         // 收紧缓冲窗口并给目标缓冲字节数封顶。局域网起播更激进，
         // 远程保守（见 PlaybackTuningLogic）。
-        val buffer = PlaybackTuningLogic.dvBuffer(
-            PlaybackTuningLogic.isLanUrl(request.url))
+        val playerSettings = app.lumeplayer.data.PlayerSettings(context)
+        val buffer = PlaybackTuningLogic.scaleDvBuffer(
+            PlaybackTuningLogic.dvBuffer(
+                PlaybackTuningLogic.isLanUrl(request.url)),
+            playerSettings.bufferTier)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(buffer.minBufferMs, buffer.maxBufferMs,
                 buffer.bufferForPlaybackMs,
@@ -92,7 +95,8 @@ class DvEngine(private val context: Context) : PlayerEngine {
                     .getCapabilities(context).toString()
             }.getOrDefault("unknown"))
         val exo = ExoPlayer.Builder(context,
-            DoviRenderersFactory(context, false, request.audioPassthrough))
+            DoviRenderersFactory(context, false, request.audioPassthrough,
+                playerSettings.preferHardwareDecode))
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
             .setLoadControl(loadControl)
             .setBandwidthMeter(meter)
@@ -251,6 +255,40 @@ class DvEngine(private val context: Context) : PlayerEngine {
     // DV 样式/延迟由界面 SubtitleView 与外挂叠加层应用，引擎无需动作
     override fun setSubtitleStyle(style: SubtitleStyle) = Unit
     override fun setSubtitleDelayMs(delayMs: Long) = Unit
+
+    override fun captureScreenshot(file: java.io.File,
+                                   callback: (Boolean) -> Unit) {
+        val view = surfaceView
+        if (view == null || view.width <= 0 || view.height <= 0 ||
+            android.os.Build.VERSION.SDK_INT < 26) {
+            callback(false); return
+        }
+        runCatching {
+            val bitmap = android.graphics.Bitmap.createBitmap(
+                view.width, view.height,
+                android.graphics.Bitmap.Config.ARGB_8888)
+            val handler = android.os.Handler(
+                android.os.Looper.getMainLooper())
+            android.view.PixelCopy.request(view, bitmap, { result ->
+                if (result != android.view.PixelCopy.SUCCESS) {
+                    callback(false)
+                } else {
+                    Thread {
+                        val ok = runCatching {
+                            file.parentFile?.mkdirs()
+                            file.outputStream().use { out ->
+                                bitmap.compress(
+                                    android.graphics.Bitmap.CompressFormat.PNG,
+                                    100, out)
+                            }
+                            file.length() > 0
+                        }.getOrDefault(false)
+                        handler.post { callback(ok) }
+                    }.start()
+                }
+            }, handler)
+        }.onFailure { callback(false) }
+    }
 
     override fun release() {
         releasePlayer(); surfaceView = null
