@@ -55,6 +55,7 @@ jobs:
       # 无权写 workflow 文件）。同步产生的推送不命中上面的 paths，
       # 不会循环触发；本次运行仍按旧版逻辑跑完，下次运行用新版。
       - name: 同步 workflow 自更新
+        continue-on-error: true
         if: github.ref == 'refs/heads/master'
         shell: bash
         env:
