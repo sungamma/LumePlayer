@@ -77,7 +77,13 @@ class SessionStore(context: Context) {
                     displayName: String? = null): Pair<List<SavedServer>, String?> {
         val (accounts, _) = loadAccounts()
         val updated = ServerAccountsLogic.upsert(accounts, session, displayName)
-        val key = ServerAccountsLogic.keyFor(session)
+        // 待连接占位若同地址已有已登录账号，当前键落到已登录那条
+        val key = updated.firstOrNull {
+            it.key == ServerAccountsLogic.keyFor(session) }?.key
+            ?: updated.firstOrNull {
+                it.session.serverUrl.trim().trimEnd('/')
+                    .equals(session.serverUrl.trim().trimEnd('/'), true)
+            }?.key ?: ServerAccountsLogic.keyFor(session)
         persist(updated, key)
         return updated to key
     }

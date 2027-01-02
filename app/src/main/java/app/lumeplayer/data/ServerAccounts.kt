@@ -28,7 +28,8 @@ data class SavedServer(
 
     /** 列表副标题：类型 · 账号 · 地址，一眼分清 Emby/Jellyfin 与账号。 */
     val subtitle: String
-        get() = listOf(session.kind.label, session.userName, session.serverUrl)
+        get() = listOf(session.kind.label, session.userName, session.serverUrl,
+            if (ServerAccountsLogic.isPending(session)) "未登录（待连接）" else "")
             .filter { it.isNotBlank() }.joinToString(" · ")
 }
 
@@ -50,8 +51,29 @@ object ServerAccountsLogic {
      * 加入或更新一个账号：同键已存在时原地更新 token/服务器信息
      * （备注名保留，除非新登录带了备注名），顺序不变；新账号追加到末尾。
      */
-    fun upsert(accounts: List<SavedServer>, session: ServerSession,
+    /** 待连接占位：扫码添加时暂时连不上先保存（无 userId/token）。 */
+    fun isPending(session: ServerSession): Boolean =
+        session.userId.isBlank() || session.accessToken.isBlank()
+
+    private fun sameUrl(a: String, b: String): Boolean =
+        a.trim().trimEnd('/').equals(b.trim().trimEnd('/'), ignoreCase = true)
+
+    fun upsert(accountsIn: List<SavedServer>, session: ServerSession,
                displayName: String? = null): List<SavedServer> {
+        // 待连接占位不覆盖同地址已登录账号（只更新备注名）；
+        // 登录成功则清掉同地址的待连接占位，避免同一台服务器出现两条。
+        if (isPending(session)) {
+            val logged = accountsIn.indexOfFirst {
+                !isPending(it.session) && sameUrl(it.session.serverUrl, session.serverUrl) }
+            if (logged >= 0) {
+                if (displayName.isNullOrBlank()) return accountsIn
+                return accountsIn.mapIndexed { i, old ->
+                    if (i == logged) old.copy(displayName = displayName) else old }
+            }
+        }
+        val accounts = if (isPending(session)) accountsIn else
+            accountsIn.filterNot {
+                isPending(it.session) && sameUrl(it.session.serverUrl, session.serverUrl) }
         val key = keyFor(session)
         val index = accounts.indexOfFirst { it.key == key }
         return if (index >= 0) {
@@ -149,10 +171,9 @@ object ServerAccountsLogic {
             val obj = array.optJSONObject(i) ?: continue
             val url = obj.optString("serverUrl").takeIf { it.isNotBlank() }
                 ?: continue
-            val userId = obj.optString("userId").takeIf { it.isNotBlank() }
-                ?: continue
+            // 待连接占位（扫码时连不上先保存）userId/token 为空，也要保留
+            val userId = obj.optString("userId")
             val token = obj.optString("accessToken")
-                .takeIf { it.isNotBlank() } ?: continue
             val session = ServerSession(
                 serverUrl = url,
                 userId = userId,

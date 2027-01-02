@@ -1796,6 +1796,30 @@ class NativeLogicTest {
             ServerAccountsLogic.pickCurrent(remaining, c.key)?.key)
     }
 
+    @Test fun serverAccountsPendingPlaceholder() {
+        // 扫码连不上先保存待连接占位：编解码不丢、副标题标未登录
+        val pending = ServerSession("https://emby.example.com:5443", "",
+            "wei", "")
+        var accounts = ServerAccountsLogic.upsert(emptyList(), pending, "家里")
+        assertEquals(1, accounts.size)
+        assertTrue(ServerAccountsLogic.isPending(accounts[0].session))
+        assertTrue(accounts[0].subtitle.contains("未登录"))
+        val decoded = ServerAccountsLogic.decode(
+            ServerAccountsLogic.encode(accounts))
+        assertEquals(1, decoded.size)
+        assertEquals("家里", decoded[0].displayName)
+        // 之后登录成功：占位被替换，不出现两条同服务器
+        val logged = ServerSession("https://emby.example.com:5443",
+            "u1", "wei", "tok")
+        accounts = ServerAccountsLogic.upsert(accounts, logged)
+        assertEquals(1, accounts.size)
+        assertEquals("tok", accounts[0].session.accessToken)
+        // 再次扫码连不上：不覆盖已登录账号的 token
+        accounts = ServerAccountsLogic.upsert(accounts, pending)
+        assertEquals(1, accounts.size)
+        assertEquals("tok", accounts[0].session.accessToken)
+    }
+
     @Test fun serverAccountsEncodeDecodeAndLegacyMigration() {
         val a = account("http://a:8096", "u1", "wei", name = "A服")
         val b = account("http://b:8096", "u2", "家人", ServerKind.JELLYFIN)

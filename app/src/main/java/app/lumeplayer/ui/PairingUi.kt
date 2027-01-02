@@ -132,6 +132,10 @@ fun PairingDialog(
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var doneMessage by remember { mutableStateOf<String?>(null) }
+    // 连不上时先保存的待连接服务器：点「完成」时才交给上层落盘，
+    // 保证提示先被看到，不再自动生成新二维码循环
+    var pendingAdded by remember {
+        mutableStateOf<Pair<ServerSession, String?>?>(null) }
     var generation by remember { mutableStateOf(0) }
     var remainingSec by remember { mutableStateOf(0) }
     val confirmFocus = remember { FocusRequester() }
@@ -206,12 +210,26 @@ fun PairingDialog(
                         busy = false
                         onServerLoggedIn(loggedIn, current.displayName)
                         onDismiss()
-                    }.onFailure {
+                    }.onFailure { failure ->
+                        // wei 要求：即使连不上也先添加服务器并给出提示，
+                        // 不要循环出二维码。先存待连接占位（无 token，
+                        // 不存密码），之后连通重新登录会自动替换占位。
                         busy = false
-                        error = "登录失败，请检查手机填写的服务器地址和账号密码，" +
-                            "然后重新扫码发送"
+                        pendingAdded = ServerSession(
+                            serverUrl = current.serverUrl,
+                            userId = "",
+                            userName = current.userName,
+                            accessToken = "",
+                        ) to current.displayName
                         payload = null
-                        generation++
+                        doneMessage = "已添加服务器，但暂时连不上"
+                        error = "原因：" +
+                            (failure.message?.takeIf { it.isNotBlank() }
+                                ?: "连接失败") +
+                            "。服务器已先保存（未登录状态），请检查" +
+                            "地址、端口和账号密码，网络恢复后在" +
+                            "设置→服务器里重新登录，或再次扫码发送。" +
+                            "点「完成」关闭，不会再自动出新二维码。"
                     }
                 }
                 is PairPayload.Settings -> {
@@ -232,7 +250,7 @@ fun PairingDialog(
                 modifier = Modifier.fillMaxWidth()) {
                 when {
                     doneMessage != null -> {
-                        Text("✓ $doneMessage", color = Accent,
+                        Text((if (pendingAdded != null) "⚠ " else "✓ ") + doneMessage, color = Accent,
                             fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     }
                     payload != null -> {
@@ -368,7 +386,12 @@ fun PairingDialog(
         confirmButton = {
             when {
                 doneMessage != null -> Button(
-                    onClick = onDismiss,
+                    onClick = {
+                        pendingAdded?.let { (pending, name) ->
+                            onServerLoggedIn(pending, name) }
+                        pendingAdded = null
+                        onDismiss()
+                    },
                     modifier = Modifier.tvFocusHighlight()
                         .focusRequester(confirmFocus)) { Text("完成") }
                 payload != null -> Button(
