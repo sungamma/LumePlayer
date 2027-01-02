@@ -228,6 +228,11 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
     var showPairing by remember { mutableStateOf(false) }
     var pairHint by remember { mutableStateOf<String?>(null) }
     var server by remember { mutableStateOf("") }
+    // 协议切换（自动/https/http）+ 端口单独框：TV 上不用打
+    // 「https://」和冒号；地址写全时自动拆出协议/端口填入
+    var protocolChoice by remember {
+        mutableStateOf(app.lumeplayer.data.ServerAddressLogic.CHOICE_AUTO) }
+    var portText by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -240,6 +245,7 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
     // 上下键逐项走，不靠空间搜索猜（此前密码框下键到不了登录按钮：
     // 按钮在字段为空时 enabled=false，禁用控件不可聚焦被直接跳过）。
     val serverFocus = remember { FocusRequester() }
+    val portFocus = remember { FocusRequester() }
     val userFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     val submitFocus = remember { FocusRequester() }
@@ -263,7 +269,8 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
         }
         busy = true; error = null
         scope.launch {
-            runCatching { EmbyApi(null).login(server, user, password) }
+            runCatching { EmbyApi(null).login(
+                server, protocolChoice, portText, user, password) }
                 .onSuccess(onLoggedIn)
                 .onFailure {
                     error = "登录失败，请检查服务器地址和账号密码"
@@ -304,18 +311,76 @@ fun LoginScreen(onLoggedIn: (ServerSession) -> Unit,
                 SyncAccountLoginForm(onImported = onSyncImported)
                 return@Column
             }
-            OutlinedTextField(server, { server = it }, label = { Text("服务器地址") },
-                placeholder = { Text("http://192.168.1.10:8096") }, singleLine = true,
-                colors = lumeTextFieldColors(), shape = LumeTextFieldShape,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                keyboardActions = KeyboardActions(
-                    onNext = { runCatching { userFocus.requestFocus() } }),
-                modifier = Modifier.fillMaxWidth()
-                    .focusRequester(serverFocus)
-                    .focusProperties { down = userFocus })
+            // 协议切换：自动=域名优先 https、本地/IP 优先 http，
+            // 不通自动试另一个；手选则先试选的
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("协议", color = TextDim, fontSize = 13.sp)
+                Chip("自动", selected = protocolChoice ==
+                    app.lumeplayer.data.ServerAddressLogic.CHOICE_AUTO) {
+                    protocolChoice =
+                        app.lumeplayer.data.ServerAddressLogic.CHOICE_AUTO }
+                Chip("https", selected = protocolChoice == "https") {
+                    protocolChoice = "https" }
+                Chip("http", selected = protocolChoice == "http") {
+                    protocolChoice = "http" }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(server, { input ->
+                    // 地址写全自动解析：https://域名：5443 → 协议/端口
+                    // 填入对应控件，地址框只留主机（中文冒号也认）
+                    val parsed = app.lumeplayer.data
+                        .ServerAddressLogic.parse(input)
+                    if (parsed.scheme != null || parsed.port != null) {
+                        if (parsed.scheme != null)
+                            protocolChoice = parsed.scheme
+                        if (parsed.port != null)
+                            portText = parsed.port.toString()
+                        server = parsed.host + parsed.path
+                    } else server = input
+                }, label = { Text("服务器地址") },
+                    placeholder = { Text("192.168.1.10 或域名") },
+                    singleLine = true,
+                    colors = lumeTextFieldColors(),
+                    shape = LumeTextFieldShape,
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(
+                        onNext = {
+                            runCatching { portFocus.requestFocus() } }),
+                    modifier = Modifier.weight(1f)
+                        .focusRequester(serverFocus)
+                        .focusProperties { down = userFocus })
+                OutlinedTextField(portText, { input ->
+                    portText = input.filter { it.isDigit() }.take(5)
+                }, label = { Text("端口") },
+                    placeholder = { Text("8096") }, singleLine = true,
+                    colors = lumeTextFieldColors(),
+                    shape = LumeTextFieldShape,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType =
+                            androidx.compose.ui.text.input.KeyboardType.Number,
+                        imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(
+                        onNext = {
+                            runCatching { userFocus.requestFocus() } }),
+                    modifier = Modifier.width(110.dp)
+                        .focusRequester(portFocus)
+                        .focusProperties { down = userFocus })
+            }
+            Text("端口留空默认 8096；地址也可直接写全，" +
+                "如 https://域名:5443，会自动拆分。",
+                color = TextDim, fontSize = 12.sp)
             if (server.isNotBlank() &&
                 PlayerSettings(context).cleartextWarning &&
-                NetworkIdentityLogic.isCleartext(server)) {
+                (protocolChoice == "http" ||
+                    (protocolChoice ==
+                        app.lumeplayer.data.ServerAddressLogic
+                            .CHOICE_AUTO &&
+                        app.lumeplayer.data.ServerAddressLogic
+                            .isLocalHost(app.lumeplayer.data
+                                .ServerAddressLogic.parse(server).host)))) {
                 Spacer(Modifier.height(8.dp))
                 Text("⚠ 这是 http 明文连接：局域网可用；公网建议用 " +
                     "https 或 VPN，避免账号密码被窃听。",

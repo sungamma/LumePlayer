@@ -1,6 +1,7 @@
 package app.lumeplayer
 
 import app.lumeplayer.data.CollectionLogic
+import app.lumeplayer.data.ServerAddressLogic
 import app.lumeplayer.data.MoviePilotConfig
 import app.lumeplayer.data.MoviePilotLogic
 import app.lumeplayer.data.DetailLogic
@@ -3803,5 +3804,37 @@ class NativeLogicTest {
         assertEquals(dv, PlaybackTuningLogic.scaleDvBuffer(dv, 1))
         assertTrue(PlaybackTuningLogic.scaleDvBuffer(dv, 2)
             .maxBufferMs > dv.maxBufferMs)
+    }
+
+    @Test fun serverAddressLogic() {
+        // 写全地址解析（含中文冒号）
+        val p = ServerAddressLogic.parse("https://example.com：5443/emby")
+        assertEquals("https", p.scheme)
+        assertEquals("example.com", p.host)
+        assertEquals(5443, p.port)
+        assertEquals("/emby", p.path)
+        // 自动：域名优先 https（443 不写端口），不通试 http:8096
+        assertEquals(listOf("https://example.com",
+            "http://example.com:8096"),
+            ServerAddressLogic.candidates("example.com"))
+        // 自动：本地/IP 优先 http:8096，不通试 https:8920
+        assertEquals(listOf("http://192.168.1.10:8096",
+            "https://192.168.1.10:8920"),
+            ServerAddressLogic.candidates("192.168.1.10"))
+        assertEquals(listOf("http://nas.local:8096",
+            "https://nas.local:8920"),
+            ServerAddressLogic.candidates("nas.local"))
+        // 手选协议先试选的，端口框优先
+        assertEquals(listOf("https://example.com:5443",
+            "http://example.com:5443"),
+            ServerAddressLogic.candidates("example.com", "https", "5443"))
+        assertEquals(listOf("http://example.com:8096",
+            "https://example.com"),
+            ServerAddressLogic.candidates("example.com", "http", ""))
+        // 写全协议尊重所写，不回退
+        assertEquals(listOf("https://example.com:5443"),
+            ServerAddressLogic.candidates("https://example.com：5443"))
+        assertTrue(ServerAddressLogic.isLocalHost("10.0.0.5"))
+        assertTrue(!ServerAddressLogic.isLocalHost("8.8.8.8"))
     }
 }

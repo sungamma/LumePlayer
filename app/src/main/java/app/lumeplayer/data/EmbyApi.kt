@@ -55,11 +55,9 @@ class EmbyApi(private val session: ServerSession?) {
             return if (token.isNullOrBlank()) base else "$base, Token=\"$token\""
         }
 
-        fun normalizeServerUrl(raw: String): String {
-            var url = raw.trim().trimEnd('/')
-            if (!url.startsWith("http://") && !url.startsWith("https://")) url = "http://$url"
-            return url
-        }
+        fun normalizeServerUrl(raw: String): String =
+            ServerAddressLogic.candidates(raw).firstOrNull()
+                ?: raw.trim().replace('：', ':').trimEnd('/')
     }
 
     // 与 DV 内核共用连接池（SharedHttp），起播复用已建连接
@@ -113,15 +111,45 @@ class EmbyApi(private val session: ServerSession?) {
      * 登录：先取 /System/Info/Public 识别 Emby/Jellyfin（失败不阻断，
      * 按 Emby 兼容处理），再 AuthenticateByName（两边同接口同响应）。
      */
-    suspend fun login(serverUrlRaw: String, userName: String, password: String): ServerSession {
-        val base = normalizeServerUrl(serverUrlRaw)
-        val publicInfo = runCatching {
-            Parser.parsePublicInfo(
-                requestRaw("GET", "/System/Info/Public", null, base, null))
-        }.getOrNull()
+    suspend fun login(serverUrlRaw: String, userName: String,
+                      password: String): ServerSession =
+        login(serverUrlRaw, ServerAddressLogic.CHOICE_AUTO, "",
+            userName, password)
+
+    /**
+     * 按候选地址依次登录：先探 /System/Info/Public，连通才发
+     * 账号密码（避免错协议上反复试密码）；探活不通自动试下一个
+     * 协议；全部探活失败时在首选地址直试一次登录。成功后实际
+     * 连通的完整地址写入 session 落盘保存。
+     */
+    suspend fun login(serverRaw: String, protocolChoice: String,
+                      portText: String, userName: String,
+                      password: String): ServerSession {
+        val candidates = ServerAddressLogic.candidates(
+            serverRaw, protocolChoice, portText)
+        require(candidates.isNotEmpty()) { "请填写服务器地址" }
+        var lastError: Throwable? = null
+        for (base in candidates) {
+            val publicInfo = runCatching {
+                Parser.parsePublicInfo(requestRaw(
+                    "GET", "/System/Info/Public", null, base, null))
+            }.onFailure { lastError = it }.getOrNull()
+                ?: continue
+            return authenticate(base, publicInfo, userName, password)
+        }
+        // 探活全失败（个别服务器关了公开信息）：首选地址直试登录
+        return runCatching {
+            authenticate(candidates.first(), null, userName, password)
+        }.getOrElse { throw lastError ?: it }
+    }
+
+    private suspend fun authenticate(
+        base: String, publicInfo: PublicServerInfo?,
+        userName: String, password: String): ServerSession {
         val body = JSONObject().put("Username", userName).put("Pw", password)
         val json = request("POST", "/Users/AuthenticateByName", body, base, null)
-        val user = json.optJSONObject("User") ?: throw ApiException(0, "登录响应缺少用户信息")
+        val user = json.optJSONObject("User")
+            ?: throw ApiException(0, "登录响应缺少用户信息")
         return ServerSession(
             serverUrl = base,
             userId = user.optString("Id"),
