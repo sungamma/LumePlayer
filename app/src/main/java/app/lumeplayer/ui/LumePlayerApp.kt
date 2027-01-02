@@ -339,8 +339,10 @@ fun LumePlayerApp() {
         val glassBottomInset = when {
             inPlayer -> 0.dp
             isTv -> if (showMiniBar) 64.dp else 0.dp
-            else -> 68.dp + navBarBottomDp +
-                (if (glassLiquidEnabled) 12.dp else 0.dp) +
+            // 液态浮岛贴近屏幕底部（不再叠加导航栏 inset），
+            // 内容留白按浮岛实际高度算，避免底部空一大截
+            else -> (if (glassLiquidEnabled) 64.dp
+                else 68.dp + navBarBottomDp) +
                 if (showMiniBar) 64.dp else 0.dp
         }
         CompositionLocalProvider(
@@ -601,7 +603,7 @@ fun LumePlayerApp() {
                         .padding(start = if (isTv && !inPlayer)
                             176.dp else if (floating) 16.dp else 0.dp,
                             end = if (floating) 16.dp else 0.dp,
-                            bottom = if (floating) 12.dp else 0.dp)
+                            bottom = if (floating) 6.dp else 0.dp)
                         .then(if (floating) Modifier
                             .shadow(18.dp,
                                 RoundedCornerShape(28.dp))
@@ -616,7 +618,8 @@ fun LumePlayerApp() {
                         }
                         if (!isTv && !inPlayer) {
                             PhoneBottomNav(current,
-                                onSelect = ::switchTab)
+                                onSelect = ::switchTab,
+                                floating = floating)
                         }
                     }
                 }
@@ -722,7 +725,8 @@ private fun TvSideNav(current: Screen, onSelect: (Screen) -> Unit) {
 }
 
 @Composable
-private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
+private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit,
+    floating: Boolean = false) {
     // 底部只留 4 个高频入口（首页/媒体库/搜索/更多），音乐/下载/设置
     // 收进「更多」面板：6 个并排太挤、误触多。TV 侧边栏竖排空间够，
     // 保留全部入口遥控器直达。
@@ -741,8 +745,12 @@ private fun PhoneBottomNav(current: Screen, onSelect: (Screen) -> Unit) {
     val moreEntries = navEntries.drop(3)
     val moreSelected = moreEntries.any { it.screen == current }
     Row(
-        Modifier.fillMaxWidth().navigationBarsPadding()
-            .padding(vertical = 6.dp)
+        // 浮岛模式外层已留底部边距，内层不再叠 navigationBarsPadding，
+        // 否则浮岛被顶得过高、遮挡内容且下方空一大截
+        Modifier.fillMaxWidth()
+            .then(if (floating) Modifier
+                else Modifier.navigationBarsPadding())
+            .padding(vertical = if (floating) 4.dp else 6.dp)
     ) {
         mainEntries.forEach { entry ->
             val selected = current == entry.screen
