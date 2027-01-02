@@ -7,18 +7,27 @@ name: 编译并发布 LumePlayer
 #     若该文件改了但版本号没变、标签已存在，会自动跳过，不重复发布）
 # 2. 手动：在 Actions 页面点 Run workflow，填版本号，可选是否发布 Release
 #    （勾选发布时会自动创建 v版本号 标签）
+#
+# 自更新：仓库里 docs/workflow/build-release.yml 是本文件的副本（真源）。
+# 每次运行先对比副本与 .github/workflows/build-release.yml，不一致就自动
+# 用 GitHub API 把副本同步过去，以后改 workflow 只改副本、推送即可，
+# 不用再手动替换本文件。注意：GitHub 自带的 GITHUB_TOKEN 按平台规则
+# 不能写 workflow 文件，必须配一个细粒度 PAT 存为仓库 Secret
+# WORKFLOW_PAT（只选本仓库，权限 Contents + Workflows 均为 Read and write）。
+# 没配这个 Secret 时自更新只警告不拦截编译发布。
 on:
   push:
     branches:
       - master
     paths:
       - "app/build.gradle.kts"
+      - "docs/workflow/build-release.yml"
   workflow_dispatch:
     inputs:
       version:
         description: "版本号（不带 v，如 0.2.0）"
         required: true
-        default: "0.1.1"
+        default: "0.8.2"
       publish_release:
         description: "编译后发布到 GitHub Release（自动打标签）"
         type: boolean
@@ -39,6 +48,44 @@ jobs:
     steps:
       - name: 拉取代码
         uses: actions/checkout@v4
+
+      # workflow 自更新：副本 docs/workflow/build-release.yml 与当前文件
+      # 不一致时，用 WORKFLOW_PAT 经 GitHub API 自动同步（GITHUB_TOKEN
+      # 无权写 workflow 文件）。同步产生的推送不命中上面的 paths，
+      # 不会循环触发；本次运行仍按旧版逻辑跑完，下次运行用新版。
+      - name: 同步 workflow 自更新
+        if: github.ref == 'refs/heads/master'
+        shell: bash
+        env:
+          WORKFLOW_PAT: ${{ secrets.WORKFLOW_PAT }}
+        run: |
+          COPY="docs/workflow/build-release.yml"
+          CUR=".github/workflows/build-release.yml"
+          if [ ! -f "$COPY" ]; then
+            echo "::warning::仓库里没有 $COPY 副本，跳过 workflow 自更新"
+            exit 0
+          fi
+          if cmp -s "$COPY" "$CUR"; then
+            echo "workflow 已是最新，无需同步"
+            exit 0
+          fi
+          if ! grep -q "^jobs:" "$COPY"; then
+            echo "::warning::$COPY 内容不像 workflow 文件，拒绝同步"
+            exit 0
+          fi
+          if [ -z "$WORKFLOW_PAT" ]; then
+            echo "::warning::workflow 副本已更新但未配置 WORKFLOW_PAT Secret，无法自动同步，请手动替换 $CUR 或配置 Secret（细粒度 PAT：只选本仓库，Contents + Workflows 读写）"
+            exit 0
+          fi
+          export GH_TOKEN="$WORKFLOW_PAT"
+          SHA=$(gh api "repos/${{ github.repository }}/contents/$CUR" --jq .sha)
+          CONTENT=$(base64 -w0 "$COPY")
+          gh api -X PUT "repos/${{ github.repository }}/contents/$CUR" \
+            -f message="build: 自动同步 workflow（docs/workflow 副本）" \
+            -f content="$CONTENT" \
+            -f sha="$SHA" \
+            -f branch="master" > /dev/null
+          echo "workflow 已自动同步为副本内容，下次运行生效"
 
       - name: 确定版本号
         id: version
@@ -150,7 +197,7 @@ jobs:
             cp "$apk" "dist/LumePlayer-v${VERSION}-${abi}.apk"
           done
           ls -lh dist/
-          # arm64-v8a 版已包含在全部 APK 中（手机和小米盒子装这个）
+          # arm64-v8a 版已包含在全部 APK 中（手机装这个，盒子一般装 v7a）
 
       - name: 上传编译产物（全部版本）
         if: steps.version.outputs.should_run == 'true'
@@ -187,6 +234,6 @@ jobs:
             gh release create "$TAG" dist/*.apk \
               --target "$GITHUB_SHA" \
               --title "LumePlayer $TAG" \
-              --notes "下载说明：手机和小米盒子等 64 位设备装 arm64-v8a 版（LumePlayer-$TAG-arm64-v8a.apk），体积最小；老 32 位设备装 armeabi-v7a 版；不确定就装 universal 版。"
+              --notes "下载说明：手机装 arm64-v8a 版（LumePlayer-$TAG-arm64-v8a.apk）；电视盒子一般装 armeabi-v7a 版（小米盒子 5 是 v7a）；不确定就装 universal 版。"
           fi
           echo "已发布：https://github.com/${{ github.repository }}/releases/tag/$TAG"
