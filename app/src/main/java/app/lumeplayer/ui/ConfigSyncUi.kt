@@ -101,7 +101,7 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
             Text("登录后把服务器列表与设置加密同步到云端，换手机/盒子" +
                 "登录即可恢复。配置在本地加密后才上传，服务器只存密文。" +
                 "同步服务地址由你自己填写（自部署后端），" +
-                "只存本机，App 不内置任何个人域名。",
+                "只存本机。",
                 color = TextDim, fontSize = 13.sp)
             Spacer(Modifier.height(12.dp))
             SettingsEditField(

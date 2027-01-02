@@ -160,7 +160,7 @@ class SyncAccountStore(context: Context) {
             prefs.edit().putString("mk", v?.let { SyncCrypto.b64(it) }).apply()
         }
 
-    /** 同步服务地址（用户自设、只存本机，不内置任何个人域名）。 */
+    /** 同步服务地址（用户自设、只存本机）。 */
     var baseUrl: String?
         get() = prefs.getString("base_url", null)
         set(v) { prefs.edit().putString("base_url", v).apply() }
@@ -200,8 +200,8 @@ class ConfigSyncClient(private val context: Context) {
 
     private fun request(method: String, path: String, body: JSONObject?,
                         auth: Boolean = true): Pair<Int, JSONObject> {
-        // 同步服务地址由用户自己填写（自部署后端），App 不内置
-        // 任何个人域名；没填先提示去填，不发请求。
+        // 同步服务地址由用户自己填写（自部署后端）；
+        // 没填先提示去填，不发请求。
         val base = SyncEndpointLogic.normalizeBase(store.baseUrl)
             ?: error("请先填写同步服务地址（你自己部署的同步后端地址，" +
                 "如 ${SyncEndpointLogic.PLACEHOLDER}）")
@@ -438,7 +438,7 @@ class ConfigSyncClient(private val context: Context) {
 
 /**
  * 同步服务地址纯逻辑（可单测）：地址由用户自己填写并只存本机，
- * App 不内置任何个人域名。填域名或完整地址都可，缺协议头自动
+ * 填域名或完整地址都可，缺协议头自动
  * 补 https://，末尾斜杠去掉；局域网地址（如 http://192.168.1.10:端口）
  * 也可填。没填/填错时不发请求，先提示用户去填。
  */

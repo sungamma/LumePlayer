@@ -306,7 +306,7 @@ fun PairingDialog(
                             textAlign = TextAlign.Center)
                     }
                     SyncEndpointLogic.normalizeBase(baseUrl) == null -> {
-                        // 两种方式用户自选自填，App 不内置任何域名：
+                        // 两种方式用户自选自填：
                         // 局域网内网地址（服务跑在自己内网机器上）或
                         // 自设域名（自己部署的同步后端）
                         var useLan by remember {
