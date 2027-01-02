@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.lumeplayer.data.ConfigSyncClient
 import app.lumeplayer.data.SyncMode
+import app.lumeplayer.data.SyncEndpointLogic
 import app.lumeplayer.data.SyncSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -57,6 +58,9 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
     var loggedIn by remember { mutableStateOf(client.accountStore.loggedIn) }
     var email by remember {
         mutableStateOf(client.accountStore.email ?: "")
+    }
+    var baseUrl by remember {
+        mutableStateOf(client.accountStore.baseUrl ?: "")
     }
     var password by remember { mutableStateOf("") }
     var recoveryText by remember { mutableStateOf("") }
@@ -95,8 +99,17 @@ fun ConfigSyncCard(onSynced: () -> Unit) {
                 fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             Text("登录后把服务器列表与设置加密同步到云端，换手机/盒子" +
-                "登录即可恢复。配置在本地加密后才上传，服务器只存密文。",
+                "登录即可恢复。配置在本地加密后才上传，服务器只存密文。" +
+                "同步服务地址由你自己填写（自部署后端），" +
+                "只存本机，App 不内置任何个人域名。",
                 color = TextDim, fontSize = 13.sp)
+            Spacer(Modifier.height(12.dp))
+            SettingsEditField(
+                "同步服务地址（如 ${SyncEndpointLogic.PLACEHOLDER}）",
+                baseUrl, rememberIsTv()) {
+                baseUrl = it
+                client.accountStore.baseUrl = it.trim()
+            }
             Spacer(Modifier.height(12.dp))
             if (!loggedIn) {
                 androidx.compose.foundation.layout.FlowRow(
@@ -257,6 +270,9 @@ fun SyncAccountLoginForm(onImported: () -> Unit) {
     var email by remember {
         mutableStateOf(client.accountStore.email ?: "")
     }
+    var baseUrl by remember {
+        mutableStateOf(client.accountStore.baseUrl ?: "")
+    }
     var password by remember { mutableStateOf("") }
     var recoveryText by remember { mutableStateOf("") }
     var useKeyLogin by remember { mutableStateOf(false) }
@@ -270,6 +286,10 @@ fun SyncAccountLoginForm(onImported: () -> Unit) {
     fun submit() {
         if (busy) return
         when {
+            SyncEndpointLogic.normalizeBase(baseUrl) == null -> {
+                error = "请先填写同步服务地址（你自己部署的同步后端地址）"
+                return
+            }
             email.isBlank() -> {
                 error = "请填写同步账号邮箱"
                 runCatching { emailFocus.requestFocus() }
@@ -325,6 +345,13 @@ fun SyncAccountLoginForm(onImported: () -> Unit) {
             Chip("恢复密钥登录", selected = useKeyLogin) {
                 useKeyLogin = true
             }
+        }
+        Spacer(Modifier.height(14.dp))
+        SettingsEditField(
+            "同步服务地址（如 ${SyncEndpointLogic.PLACEHOLDER}）",
+            baseUrl, rememberIsTv()) {
+            baseUrl = it
+            client.accountStore.baseUrl = it.trim()
         }
         Spacer(Modifier.height(14.dp))
         OutlinedTextField(email, { email = it },

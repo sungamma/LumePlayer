@@ -2174,41 +2174,32 @@ class NativeLogicTest {
         assertTrue(row1 != row2 && row1 != row3)
     }
 
-    @Test fun syncEndpointFallbackLogic() {
-        // 主域名在前、备用在后
-        assertEquals(listOf("https://lumeplayer.870413.xyz",
-            "https://lumeplayer-sync.vercel.app"), SyncEndpointLogic.bases)
-        // 网络层失败回退备用：DNS 未生效/连接不上/超时
-        assertTrue(SyncEndpointLogic.shouldFallback(
-            java.net.UnknownHostException("lumeplayer.870413.xyz")))
-        assertTrue(SyncEndpointLogic.shouldFallback(
-            java.net.ConnectException("refused")))
-        assertTrue(SyncEndpointLogic.shouldFallback(
-            java.net.SocketTimeoutException("timeout")))
-        // 被包装在 cause 链里也认
-        assertTrue(SyncEndpointLogic.shouldFallback(
-            RuntimeException("wrap",
-                java.io.IOException("io",
-                    java.net.UnknownHostException("dns")))))
-        // 其它异常不回退（HTTP 错误码不抛异常、天然不回退）
-        assertFalse(SyncEndpointLogic.shouldFallback(
+    @Test fun syncEndpointCustomBaseLogic() {
+        // 地址由用户自设：补协议头、去末尾斜杠，局域网也可
+        assertEquals("https://sync.example.com",
+            SyncEndpointLogic.normalizeBase("sync.example.com/"))
+        assertEquals("https://sync.example.com",
+            SyncEndpointLogic.normalizeBase(" https://sync.example.com "))
+        assertEquals("http://192.168.1.10:3000",
+            SyncEndpointLogic.normalizeBase("http://192.168.1.10:3000/"))
+        // 空/不合法不发请求
+        assertEquals(null, SyncEndpointLogic.normalizeBase(null))
+        assertEquals(null, SyncEndpointLogic.normalizeBase(""))
+        assertEquals(null, SyncEndpointLogic.normalizeBase("没点"))
+        assertEquals(null, SyncEndpointLogic.normalizeBase("ftp://x.example.com"))
+        // 网络层失败判定（错误文案不带具体域名）
+        assertTrue(SyncEndpointLogic.isNetworkError(
+            java.net.UnknownHostException("sync.example.com")))
+        assertTrue(SyncEndpointLogic.isNetworkError(
+            RuntimeException("wrap", java.io.IOException("io",
+                java.net.SocketTimeoutException("timeout")))))
+        assertFalse(SyncEndpointLogic.isNetworkError(
             IllegalStateException("编程错误")))
-        assertFalse(SyncEndpointLogic.shouldFallback(
-            java.io.IOException("其它 IO 错误")))
-        // DNS 污染解析到异常 IP 常表现为 SSL 失败：也要回退
-        assertTrue(SyncEndpointLogic.shouldFallback(
-            javax.net.ssl.SSLHandshakeException("cert mismatch")))
-        // 主域名 8 秒快速失败、备用 15 秒
-        assertEquals(8L, SyncEndpointLogic.PRIMARY_TIMEOUT_SEC)
-        assertEquals(15L, SyncEndpointLogic.FALLBACK_TIMEOUT_SEC)
-        // 两边都失败：错误信息同时写明两个域名及各自原因
-        val combined = SyncEndpointLogic.combinedError(
-            java.net.SocketTimeoutException("timeout"),
-            java.net.UnknownHostException("lumeplayer-sync.vercel.app"))
-        assertTrue(combined.contains("lumeplayer.870413.xyz"))
-        assertTrue(combined.contains("连接超时"))
-        assertTrue(combined.contains("lumeplayer-sync.vercel.app"))
-        assertTrue(combined.contains("DNS 解析失败"))
+        val msg = SyncEndpointLogic.errorMessage(
+            java.net.SocketTimeoutException("timeout"))
+        assertTrue(msg.contains("连接超时"))
+        assertTrue(msg.contains("同步服务地址"))
+        assertEquals(15L, SyncEndpointLogic.TIMEOUT_SEC)
     }
 
     @Test fun quickMenuLogic() {
@@ -3702,7 +3693,7 @@ class NativeLogicTest {
         assertFalse(values.containsKey("qualityWifiMbps"))
         assertTrue(PairingLogic.isValidCode("012345"))
         assertFalse(PairingLogic.isValidCode("12345"))
-        assertTrue(PairingLogic.qrContent("abc", "pk")
+        assertTrue(PairingLogic.qrContent("https://sync.example.com", "abc", "pk")
             .contains("/pair?pair=abc&pk=pk"))
     }
 

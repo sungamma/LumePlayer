@@ -46,6 +46,8 @@ import app.lumeplayer.data.PairingClient
 import app.lumeplayer.data.PairingLogic
 import app.lumeplayer.data.PlayerSettings
 import app.lumeplayer.data.ServerSession
+import app.lumeplayer.data.SyncAccountStore
+import app.lumeplayer.data.SyncEndpointLogic
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -121,7 +123,10 @@ fun PairingDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val client = remember { PairingClient() }
+    var baseUrl by remember {
+        mutableStateOf(SyncAccountStore(context).baseUrl ?: "")
+    }
+    val client = remember(baseUrl) { PairingClient(baseUrl) }
     var session by remember { mutableStateOf<PairSession?>(null) }
     var payload by remember { mutableStateOf<PairPayload?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -298,6 +303,52 @@ fun PairingDialog(
                         Text("内容在手机上加密，服务器看不到你的密码；" +
                             "发送后还要在电视上确认。",
                             color = TextDim, fontSize = 12.sp,
+                            textAlign = TextAlign.Center)
+                    }
+                    SyncEndpointLogic.normalizeBase(baseUrl) == null -> {
+                        // 两种方式用户自选自填，App 不内置任何域名：
+                        // 局域网内网地址（服务跑在自己内网机器上）或
+                        // 自设域名（自己部署的同步后端）
+                        var useLan by remember {
+                            mutableStateOf(
+                                PlayerSettings(context).pairUseLan) }
+                        Text("扫码配置走你自己部署的同步后端，" +
+                            "先选方式并填地址（只存本机）：",
+                            color = TextDim, fontSize = 14.sp,
+                            textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement =
+                            Arrangement.spacedBy(10.dp)) {
+                            Chip("局域网内网", selected = useLan) {
+                                useLan = true
+                                PlayerSettings(context).pairUseLan = true
+                            }
+                            Chip("自设域名", selected = !useLan) {
+                                useLan = false
+                                PlayerSettings(context).pairUseLan = false
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        SettingsEditField(
+                            if (useLan)
+                                "局域网地址（如 http://192.168.1.10:3000）"
+                            else
+                                "自设域名（如 " +
+                                    "${SyncEndpointLogic.PLACEHOLDER}）",
+                            baseUrl, rememberIsTv()) {
+                            baseUrl = it
+                            SyncAccountStore(context).baseUrl = it.trim()
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            if (useLan)
+                                "手机与电视需在同一局域网；地址填你内网" +
+                                    "机器上同步服务的地址。填好后点" +
+                                    "「重新生成二维码」。"
+                            else
+                                "填你自己部署的同步后端域名（建议 " +
+                                    "https）。填好后点「重新生成二维码」。",
+                            color = TextDim, fontSize = 13.sp,
                             textAlign = TextAlign.Center)
                     }
                     error == null -> {
